@@ -2332,7 +2332,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		};
 	}
 
-	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; linkedSessions?: Map<string, AuthenticationSession[]>; failLinkedLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
+	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; linkedSessions?: Map<string, AuthenticationSession[]>; failLinkedLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; entitlementUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
 		const preferences = new Map<string, string>();
 		const preferenceKey = (extensionId: string, providerId: string) => `${ExtensionIdentifier.toKey(extensionId)}|${providerId}`;
 		const configuration = new TestConfigurationService({ [AgentHostCopilotM365EnabledSettingId]: options.enabled ?? true });
@@ -2477,7 +2477,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 				scopes: [githubScopes],
 			},
 			tokenEntitlementUrl: '',
-			entitlementUrl: 'https://api.github.com/copilot_internal/user',
+			entitlementUrl: options.entitlementUrl ?? 'https://api.github.com/copilot_internal/user',
 			mcpRegistryDataUrl: '',
 			managedSettingsUrl: options.managedSettingsUrl ?? '',
 		}));
@@ -2498,6 +2498,16 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			policyData: null,
 			requests: [],
 		});
+	});
+
+	test('a GitHub account is the default account without any request when the product has no Copilot URLs', async () => {
+		const withUrl = await createWorld({ githubSessions: [githubSession('octocat')] });
+		const withoutUrl = await createWorld({ githubSessions: [githubSession('octocat')], entitlementUrl: '' });
+
+		assert.deepStrictEqual([withUrl, withoutUrl].map(({ world, provider }) => ({ accountName: provider.defaultAccount?.accountName, requests: world.requests })), [
+			{ accountName: 'octocat', requests: ['https://api.github.com/copilot_internal/user'] },
+			{ accountName: 'octocat', requests: [] },
+		]);
 	});
 
 	test('without a remembered account the Microsoft sessions are never read', async () => {

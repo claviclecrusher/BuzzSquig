@@ -948,9 +948,6 @@ importers:
       '@vscode/extension-telemetry':
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
-      vscode-tas-client:
-        specifier: ^0.1.84
-        version: 0.1.84
     devDependencies:
       '@types/mocha':
         specifier: ^10.0.10
@@ -1455,9 +1452,6 @@ importers:
       semver:
         specifier: 7.5.2
         version: 7.5.2
-      vscode-tas-client:
-        specifier: ^0.1.84
-        version: 0.1.84
       vscode-uri:
         specifier: ^3.0.3
         version: 3.0.3
@@ -9127,9 +9121,6 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
-  tas-client@0.2.33:
-    resolution: {integrity: sha512-V+uqV66BOQnWxvI6HjDnE4VkInmYZUQ4dgB7gzaDyFyFSK1i1nF/j7DpS9UbQAgV9NaF1XpcyuavnM1qOeiEIg==}
-
   tas-client@0.4.6:
     resolution: {integrity: sha512-mmefC5nu8YZ5zGY4IyeXWnvK6YWv2YCz60/7q5banNU+R8JGZT2Q4lOS4g4xJyvnQIbqBFXzMFPsIitI8kVXqA==}
     engines: {node: '>=22'}
@@ -9681,10 +9672,6 @@ packages:
   vscode-regexpp@3.1.0:
     resolution: {integrity: sha512-pqtN65VC1jRLawfluX4Y80MMG0DHJydWhe5ZwMHewZD6sys4LbU6lHwFAHxeuaVE6Y6+xZOtAw+9hvq7/0ejkg==}
     engines: {node: '>=8'}
-
-  vscode-tas-client@0.1.84:
-    resolution: {integrity: sha512-rUTrUopV+70hvx1hW5ebdw1nd6djxubkLvVxjGdyD/r5v/wcVF41LIfiAtbm5qLZDtQdsMH1IaCuDoluoIa88w==}
-    engines: {vscode: ^1.85.0}
 
   vscode-textmate@9.4.1:
     resolution: {integrity: sha512-E783VjU3LhOf9CPCZno+lL/zLtLJzFCBaCXobHiOW1Z6PdWeW0RQy3StXtuEUWyklSbXj2e623EOe7utDmQGOg==}
@@ -17860,8 +17847,6 @@ snapshots:
       minizlib: 3.1.0
       yallist: 5.0.0
 
-  tas-client@0.2.33: {}
-
   tas-client@0.4.6: {}
 
   teex@1.0.1:
@@ -18482,10 +18467,6 @@ snapshots:
   vscode-oniguruma@1.7.0: {}
 
   vscode-regexpp@3.1.0: {}
-
-  vscode-tas-client@0.1.84:
-    dependencies:
-      tas-client: 0.2.33
 
   vscode-textmate@9.4.1: {}
 

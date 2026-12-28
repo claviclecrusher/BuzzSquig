@@ -404,8 +404,11 @@ const steps: Record<string, () => Promise<void>> = {
 			await sleep(2000);
 			await assistant.send('Rename in app.js');
 			await assistant.answered('Renamed.');
+			// Without this the editor can be back before anybody sees that it was gone.
+			relay.refusing = true;
 			relay.drop();
 			await editor.until('reconnecting shown', async () => /Reconnecting|Disconnected/i.test(await editor.status()));
+			relay.refusing = false;
 			await editor.until('reconnected', async () => !/Reconnecting|Disconnected/i.test(await editor.status()));
 			await assistant.waitsFor(['app.js src +2 −2', 'NOTES.md docs new +1']);
 			await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
