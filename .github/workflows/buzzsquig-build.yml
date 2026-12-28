@@ -314,8 +314,6 @@ jobs:
       - name: Install the editor
         shell: pwsh
         run: |
-          # WSL ends a distribution without a foreground process
-          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/sbin/sshd', '-D', '-e' -RedirectStandardError sshd.log
           $setup = Get-ChildItem packages\BuzzSquigUserSetup-*.exe | Select-Object -First 1
           $install = Start-Process -Wait -PassThru $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor", "/LOG=$PWD\install.log"
           if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "the installer failed: $($install.ExitCode)" }
@@ -324,14 +322,16 @@ jobs:
           "NODE_PATH=$env:RUNNER_TEMP\playwright\node_modules" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "EDITOR_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Test the connection
+      - name: Test the connection and AI Assist on the server
         shell: pwsh
-        run: node extensions/open-remote-ssh/test/e2e/run.mts --app $env:EDITOR_EXE --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --password $env:SSH_TEST_PASSWORD --out ssh-test
-
-      - name: Test AI Assist on the server
-        if: success() || failure()
-        shell: pwsh
-        run: node extensions/ai-assist/test/e2e/packaged.mts --app $env:EDITOR_EXE --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --out ai-ssh-test
+        run: |
+          # WSL ends a distribution without a foreground process, and the runner ends the processes of a step with it
+          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/sbin/sshd', '-D', '-e' -RedirectStandardError sshd.log
+          $server = '--server', 'packages/buzzsquig-server-linux-x64.tar.gz', '--port', '2222', '--user', 'tester', '--key', "$env:RUNNER_TEMP\key"
+          node extensions/open-remote-ssh/test/e2e/run.mts --app $env:EDITOR_EXE @server --password $env:SSH_TEST_PASSWORD --out ssh-test
+          $connection = $LASTEXITCODE
+          node extensions/ai-assist/test/e2e/packaged.mts --app $env:EDITOR_EXE @server --out ai-ssh-test
+          if ($connection -ne 0 -or $LASTEXITCODE -ne 0) { throw "failed" }
 
       # Scripts are not allowed, as Windows has it without any settings.
       - name: Test AI Assist on Windows
