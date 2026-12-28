@@ -18,5 +18,6 @@ export async function getServerConfig(): Promise<IServerConfig> {
         serverDataFolderName: productJson.serverDataFolderName as string,
         serverDownloadUrlTemplate: productJson.serverDownloadUrlTemplate as string,
         serverValidation,
+        serverChecksums: productJson.serverChecksums as Record<string, string> | undefined,
     };
 }

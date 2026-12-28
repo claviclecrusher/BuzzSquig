@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 // Run after compiling the extension: `node --test test/*.test.mts`.
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import Module, { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -16,6 +19,7 @@ const loader = Module as unknown as { _load(request: string, ...rest: unknown[])
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
 const { generateBashInstallScript } = require('../out/serverSetup.js');
+const { withoutToken } = require('../out/common/logger.js');
 const { findOtherTypes, matchHostKey } = require('../out/ssh/knownHosts.js');
 
 /** The command lines of all processes, which every user of a Linux machine can read. */
@@ -65,4 +69,48 @@ test('a host that is recorded with keys of other types is told from one that is 
 	const entries = [entry('server', 'ssh-rsa'), entry('other', 'ssh-ed25519'), entry('server', 'ecdsa-sha2-nistp256', true)];
 	const types = (host: string) => ({ verdict: matchHostKey(entries, host, 22, 'ssh-ed25519', 'BBBB').status, others: findOtherTypes(entries, host, 22, 'ssh-ed25519').map(({ keyType }: { keyType: string }) => keyType) });
 	assert.deepStrictEqual({ server: types('server'), unknown: types('unknown') }, { server: { verdict: 'unknown', others: ['ssh-rsa'] }, unknown: { verdict: 'unknown', others: [] } });
+});
+
+test('a server that was not built with the editor is not installed', { skip: process.platform !== 'linux' }, async () => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-checksum-'));
+	const commit = 'b'.repeat(40);
+	const server = path.join(home, 'server');
+	fs.mkdirSync(path.join(server, 'bin'), { recursive: true });
+	fs.writeFileSync(path.join(server, 'product.json'), `{\n\t"commit": "${commit}",\n}`);
+	fs.writeFileSync(path.join(server, 'bin', 'fake-server'), '#!/bin/sh\necho "Extension host agent listening on 12345"\nsleep 1\n', { mode: 0o755 });
+	execFileSync('tar', ['-czf', 'server.tar.gz', 'server'], { cwd: home });
+	const archive = fs.readFileSync(path.join(home, 'server.tar.gz'));
+	const downloads = http.createServer((_request, response) => response.end(archive)).listen(0, '127.0.0.1');
+	await new Promise(resolve => downloads.once('listening', resolve));
+	const install = async (name: string, serverChecksum: string | undefined) => {
+		const data = path.join(home, name);
+		const script = generateBashInstallScript({
+			id: 'test', quality: 'stable', version: '1.0.0', commit, extensionIds: [], envVariables: [], sendEnvVars: {}, useSocketPath: false,
+			serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: `http://127.0.0.1:${(downloads.address() as AddressInfo).port}/server`, customInstallPath: data,
+			serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', serverChecksum, scriptPreventExit: false,
+		});
+		const child = spawn('bash', ['-c', script], { env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, no_proxy: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'ignore'] });
+		let output = '';
+		child.stdout.setEncoding('utf8').on('data', chunk => output += chunk);
+		await new Promise(resolve => child.on('exit', resolve));
+		return { exitCode: /exitCode==(.*)==/.exec(output)?.[1], refused: /^Error: the downloaded server is not the one that was built with this editor/m.test(output), installed: fs.existsSync(path.join(data, 'bin', commit)) };
+	};
+	try {
+		assert.deepStrictEqual({
+			same: await install('same', crypto.createHash('sha256').update(archive).digest('hex')),
+			other: await install('other', '0'.repeat(64)),
+			unknown: await install('unknown', undefined),
+		}, {
+			same: { exitCode: '0', refused: false, installed: true },
+			other: { exitCode: '1', refused: true, installed: false },
+			unknown: { exitCode: '0', refused: false, installed: true },
+		});
+	} finally {
+		downloads.close();
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test('the log does not have the connection token', () => {
+	assert.deepStrictEqual(['exitCode==0==\nconnectionToken==0123abcd==\nlogFile==x==', '$ct="0f-1a"\n$x="1"'].map(withoutToken), ['exitCode==0==\nconnectionToken==***==\nlogFile==x==', '$ct="***"\n$x="1"']);
 });

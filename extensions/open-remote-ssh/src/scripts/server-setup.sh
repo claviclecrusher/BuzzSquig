@@ -33,6 +33,7 @@ SERVER_PIDFILE="$SERVER_DATA_DIR/.$DISTRO_COMMIT.$HOST_ID.pid"
 SERVER_TOKENFILE="$SERVER_DATA_DIR/.$DISTRO_COMMIT.$HOST_ID.token"
 SERVER_PLATFORM="%%SERVER_PLATFORM%%"
 SERVER_ARCH="%%SERVER_ARCH%%"
+SERVER_CHECKSUM="%%SERVER_CHECKSUM%%"
 SERVER_CONNECTION_TOKEN=
 SERVER_DOWNLOAD_URL=
 SERVER_VALIDATION_FLAG="%%SERVER_VALIDATION_FLAG%%"
@@ -81,6 +82,17 @@ print_local_download_request() {
   echo "serverArch==$SERVER_ARCH=="
   echo "serverDir==$STAGING_DIR=="
   echo "%%SCRIPT_ID%%: local-download-request-end"
+}
+
+# Prints the SHA-256 checksum of a file, or nothing without a tool for that
+checksum() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | sed 's/.* //'
+  fi
 }
 
 await_local_download() {
@@ -262,6 +274,18 @@ if [[ ! -f $SERVER_SCRIPT ]]; then
     rm -rf "$STAGING_DIR"
     fail_and_exit 1
   }
+
+  # The checksum was put into the editor when both were built. It does not come from where the archive comes from.
+  if [[ -n "$SERVER_CHECKSUM" ]]; then
+    ACTUAL_CHECKSUM="$(checksum vscode-server.tar.gz)"
+    if [[ -z "$ACTUAL_CHECKSUM" ]]; then
+      echo "Warning: no tool to check the server archive (sha256sum, shasum or openssl)"
+    elif [[ "$ACTUAL_CHECKSUM" != "$SERVER_CHECKSUM" ]]; then
+      echo "Error: the downloaded server is not the one that was built with this editor: its SHA-256 is $ACTUAL_CHECKSUM and not $SERVER_CHECKSUM. It was not installed. If you chose another server yourself, set remote.SSH.serverValidation to skip."
+      rm -rf "$STAGING_DIR"
+      fail_and_exit 1
+    fi
+  fi
 
   # Most often the disk or the quota is full: show what tar says
   tar -xf vscode-server.tar.gz --strip-components 1 2> tar-errors || {

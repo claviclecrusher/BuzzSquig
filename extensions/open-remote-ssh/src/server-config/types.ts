@@ -10,4 +10,6 @@ export type IServerConfig = {
     serverDataFolderName: string;
     serverDownloadUrlTemplate?: string;
     serverValidation: ServerValidation;
+    /** SHA-256 of the archives of the server that was built together with this editor, by platform and architecture, such as `linux-x64`. */
+    serverChecksums?: Record<string, string>;
 };
