@@ -31,6 +31,7 @@ class ManageLanguageModelAuthenticationAction extends Action2 {
 			precondition: ChatContextKeys.enabled,
 			menu: [{
 				id: MenuId.AccountsContext,
+				when: ChatContextKeys.Setup.hidden.negate(),
 				order: 100,
 			}],
 			f1: true

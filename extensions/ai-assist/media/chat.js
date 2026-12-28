@@ -18,6 +18,8 @@
 	let status = '';
 	let tokens = 0;
 
+	const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+	const modeNames = { edit: 'Edit', read: 'Read', search: 'Search' };
 	const modeHelp = {
 		edit: 'Edit: may change files. Changes wait for you to accept or reject.',
 		read: 'Read: answers only, changes nothing.',
@@ -38,6 +40,27 @@
 			node.append(child);
 		}
 		return node;
+	}
+
+	/** Shapes of the icons, drawn on a 16 by 16 grid. */
+	const icons = {
+		send: 'M8 13V3.5M3.8 7.7 8 3.5l4.2 4.2',
+		stop: 'M4.5 4.5h7v7h-7z',
+		accept: 'm3.5 8.5 3 3 6-7',
+		reject: 'm4 4 8 8M12 4l-8 8',
+		sparkle: 'M8 2.5 9.4 6.6 13.5 8 9.4 9.4 8 13.5 6.6 9.4 2.5 8l4.1-1.4z',
+	};
+
+	/** @param {keyof typeof icons} name */
+	function icon(name) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', '0 0 16 16');
+		svg.setAttribute('class', `icon ${name}`);
+		svg.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', icons[name]);
+		svg.append(path);
+		return svg;
 	}
 
 	// ------------------------------------------------------------------ markdown ---
@@ -159,7 +182,9 @@
 				node.append(el('div', { class: 'chips' }, [fileLink(reference.path, reference.startLine, reference.endLine)]));
 			}
 			node.append(el('div', { class: 'text' }, [message.content]));
-			node.append(el('div', { class: 'meta' }, [message.mode ?? 'edit']));
+			if (message.mode && message.mode !== 'edit') {
+				node.append(el('div', { class: 'meta' }, [modeNames[/** @type {'read'|'search'} */ (message.mode)] ?? message.mode]));
+			}
 			return node;
 		}
 		if (message.content) {
@@ -186,7 +211,7 @@
 			node.append(el('div', { class: 'error' }, [message.error]));
 		}
 		if (message.model) {
-			node.append(el('div', { class: 'meta' }, [message.model]));
+			node.append(el('div', { class: 'meta' }, [state.models.find(model => model.id.endsWith(`:${message.model}`))?.label ?? message.model]));
 		}
 		return node;
 	}
@@ -196,23 +221,30 @@
 	const statusLine = el('div', { class: 'status' });
 	const pendingBar = el('div', { class: 'pending' });
 	const chips = el('div', { class: 'chips' });
-	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '3', placeholder: 'Ask about the project, or ask for a change…' }));
+	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '2', placeholder: 'Ask about the project, or ask for a change…' }));
 	const modelSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Model' }));
 	const modeSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Mode' }, [
 		el('option', { value: 'edit' }, ['Edit']),
 		el('option', { value: 'read' }, ['Read']),
 		el('option', { value: 'search' }, ['Search']),
 	]));
-	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }, ['Send']));
+	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
 
 	app.append(
 		messages,
 		pendingBar,
 		el('div', { class: 'composer' }, [
-			chips,
-			input,
-			el('div', { class: 'controls' }, [modeSelect, modelSelect, usage, sendButton]),
+			el('div', { class: 'input-box' }, [
+				chips,
+				input,
+				el('div', { class: 'controls' }, [
+					el('span', { class: 'select mode' }, [modeSelect]),
+					el('span', { class: 'select model' }, [modelSelect]),
+					usage,
+					sendButton,
+				]),
+			]),
 		]),
 	);
 
@@ -251,9 +283,9 @@
 		};
 		pendingBar.append(el('div', { class: 'pending-header' }, [
 			el('span', { class: 'title', title: 'Files with changes that wait for review' }, [state.pending.length === 1 ? '1 file' : `${state.pending.length} files`]),
-			action('Review', 'aiReview.reviewAll', 'Show all changes side by side'),
-			action('Reject All', 'aiReview.rejectAll', 'Reject the changes in all files'),
+			action('Review', 'aiReview.reviewAll', 'Show all changes side by side', 'quiet'),
 			action('Accept All', 'aiReview.acceptAll', 'Accept the changes in all files', 'primary'),
+			action('Reject All', 'aiReview.rejectAll', 'Reject the changes in all files', 'quiet'),
 		]));
 		const list = el('div', { class: 'pending-files' });
 		for (const file of state.pending) {
@@ -268,11 +300,11 @@
 				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
 			]);
 			open.addEventListener('click', () => send('open'));
-			const reject = el('button', { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, ['✕']);
+			const reject = el('button', { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, [icon('reject')]);
 			reject.addEventListener('click', () => send('reject'));
-			const accept = el('button', { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, ['✓']);
+			const accept = el('button', { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, [icon('accept')]);
 			accept.addEventListener('click', () => send('accept'));
-			list.append(el('div', { class: 'pending-row' }, [open, reject, accept]));
+			list.append(el('div', { class: 'pending-row' }, [open, accept, reject]));
 		}
 		pendingBar.append(list);
 	}
@@ -281,8 +313,13 @@
 		messages.replaceChildren();
 		if (!state.history.length && !state.busy) {
 			const empty = el('div', { class: 'empty' }, [
-				el('p', {}, ['Ask a question about this project, or ask for a change.']),
-				el('p', {}, ['Ctrl+L adds the selected lines to the message. Ctrl+I rewrites the selected lines in place.']),
+				icon('sparkle'),
+				el('p', { class: 'lead' }, ['Ask about this project, or ask for a change.']),
+				el('p', {}, ['You accept or reject each change before it stays.']),
+				el('div', { class: 'keys' }, [
+					el('kbd', {}, [`${modifier}L`]), el('span', {}, ['Add the selected lines to the message']),
+					el('kbd', {}, [`${modifier}I`]), el('span', {}, ['Rewrite the selected lines in place']),
+				]),
 			]);
 			if (!state.hasFolder) {
 				empty.append(el('p', { class: 'notice' }, ['Open a folder to let the assistant read and change files.']));
@@ -321,11 +358,23 @@
 		modelSelect.disabled = !state.models.length;
 		modeSelect.value = state.mode;
 		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
-		sendButton.textContent = state.busy ? 'Stop' : 'Send';
+		sendButton.replaceChildren(icon(state.busy ? 'stop' : 'send'));
+		sendButton.title = state.busy ? 'Stop' : 'Send (Enter)';
+		sendButton.setAttribute('aria-label', state.busy ? 'Stop' : 'Send');
 		sendButton.classList.toggle('stop', state.busy);
-		usage.textContent = tokens ? `${tokens.toLocaleString()} tokens` : '';
+		updateSend();
+		showUsage();
 		renderPending();
 		scrollDown();
+	}
+
+	function showUsage() {
+		usage.textContent = tokens ? new Intl.NumberFormat('en', { notation: 'compact' }).format(tokens) : '';
+		usage.title = `${tokens.toLocaleString()} tokens`;
+	}
+
+	function updateSend() {
+		sendButton.disabled = !state.busy && !input.value.trim();
 	}
 
 	function send() {
@@ -338,10 +387,12 @@
 			return;
 		}
 		input.value = '';
+		updateSend();
 		vscode.postMessage({ type: 'send', text });
 	}
 
 	sendButton.addEventListener('click', send);
+	input.addEventListener('input', updateSend);
 	input.addEventListener('keydown', event => {
 		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
 			event.preventDefault();
@@ -387,7 +438,7 @@
 				break;
 			case 'usage':
 				tokens = message.tokens;
-				usage.textContent = `${tokens.toLocaleString()} tokens`;
+				showUsage();
 				break;
 			case 'pending':
 				state.pending = message.files;

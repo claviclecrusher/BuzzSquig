@@ -53,6 +53,34 @@ suite('DefaultSettings', () => {
 		}, { severity: 'info', showInSettings: true });
 	});
 
+	test('leaves out the settings of the built-in chat while it is turned off', async () => {
+		const keys = ['chat.test', 'inlineChat.test', 'accessibility.verbosity.testChat', 'aiAssist.chat.test', 'chatter.test'];
+		const config: IConfigurationNode = {
+			id: 'chatSettings',
+			title: 'Chat Settings',
+			type: 'object',
+			properties: Object.fromEntries(keys.map(key => [key, { type: 'boolean', default: false }]))
+		};
+		configurationRegistry.registerConfiguration(config);
+		disposables.add(toDisposable(() => configurationRegistry.deregisterConfigurations([config])));
+
+		const defaultSettings = disposables.add(new DefaultSettings([], ConfigurationTarget.USER, configurationService));
+		const shown = () => defaultSettings.getRegisteredGroups()
+			.flatMap(group => group.sections)
+			.flatMap(section => section.settings)
+			.map(setting => setting.key)
+			.filter(key => keys.includes(key));
+
+		const whileOn = shown();
+		await configurationService.setUserConfiguration('chat.disableAIFeatures', true);
+		const whileOff = shown();
+
+		assert.deepStrictEqual({ whileOn, whileOff }, {
+			whileOn: [...keys].sort((a, b) => a.localeCompare(b)),
+			whileOff: ['aiAssist.chat.test', 'chatter.test'],
+		});
+	});
+
 	test('groups settings by title when they share the same extension id', () => {
 		const extensionId = 'test.extension';
 		const config1: IConfigurationNode = {

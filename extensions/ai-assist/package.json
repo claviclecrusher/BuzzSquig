@@ -203,9 +203,6 @@
           "description": "How many rounds of lookups and edits the assistant may make for one message."
         }
       }
-    },
-    "configurationDefaults": {
-      "chat.disableAIFeatures": true
     }
   },
   "dependencies": {
