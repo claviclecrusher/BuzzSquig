@@ -281,7 +281,8 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		this.emptyPaneMessageElement = $('.empty-pane-message-area');
 
 		const messageElement = $('.empty-pane-message');
-		messageElement.textContent = localize('pane.emptyMessage', "Drag a view here to display.");
+		// Views of extensions come late, above all while a connection to a server is set up: until then nothing is missing.
+		this.extensionService.whenInstalledExtensionsRegistered().then(() => messageElement.textContent = localize('pane.emptyMessage', "Drag a view here to display."));
 
 		this.emptyPaneMessageElement.appendChild(messageElement);
 		parent.appendChild(this.emptyPaneMessageElement);

@@ -220,7 +220,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 			})));
 		}
 
-		// Accept and Reject of the change at the mouse or the cursor.
+		// Accept and Reject of the change at the mouse or the cursor, or else of the first one.
 		this._hoveredHunk.set(undefined, undefined);
 		const hunkAt = (line: number) => hunks.find(hunk => {
 			const { first, last } = hunkLines(hunk, file.modified);
@@ -245,7 +245,10 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}));
 
 		store.add(autorun(reader => {
-			const shown = new Set([this._hoveredHunk.read(reader), this.currentHunk(reader)]);
+			const hovered = this._hoveredHunk.read(reader);
+			const current = this.currentHunk(reader);
+			// Away from all changes, as in a file that has just been opened, the first one shows what can be done.
+			const shown = new Set(hovered || current ? [hovered, current] : [hunks.at(0)]);
 			for (const hunk of shown) {
 				if (hunk && hunks.includes(hunk) && file.modified.getVersionId() === versionId) {
 					this._renderHunkButtons(hunk, zoneHeights.get(hunk) ?? 0, reader.store);

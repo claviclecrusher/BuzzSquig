@@ -934,7 +934,7 @@ export class GettingStartedPage extends EditorPane {
 		const showOnStartupCheckbox = new Toggle({
 			icon: Codicon.check,
 			actionClassName: 'getting-started-checkbox',
-			isChecked: this.configurationService.getValue(configurationKey) === 'welcomePage',
+			isChecked: ['welcomePage', 'welcomePageInEmptyWorkbench'].includes(this.configurationService.getValue<string>(configurationKey)),
 			title: localize('checkboxTitle', "When checked, this page will be shown on startup."),
 			...defaultToggleStyles
 		});
@@ -943,7 +943,7 @@ export class GettingStartedPage extends EditorPane {
 		const onShowOnStartupChanged = () => {
 			if (showOnStartupCheckbox.checked) {
 				this.telemetryService.publicLog2<GettingStartedActionEvent, GettingStartedActionClassification>('gettingStarted.ActionExecuted', { command: 'showOnStartupChecked', argument: undefined, walkthroughId: this.currentWalkthrough?.id });
-				this.configurationService.updateValue(configurationKey, 'welcomePage');
+				this.configurationService.updateValue(configurationKey, 'welcomePageInEmptyWorkbench');
 			} else {
 				this.telemetryService.publicLog2<GettingStartedActionEvent, GettingStartedActionClassification>('gettingStarted.ActionExecuted', { command: 'showOnStartupUnchecked', argument: undefined, walkthroughId: this.currentWalkthrough?.id });
 				this.configurationService.updateValue(configurationKey, 'none');
