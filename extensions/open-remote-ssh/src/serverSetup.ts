@@ -496,7 +496,6 @@ export function generateBashInstallScript({ id, quality, version, commit, releas
         ENV_VAR_LINES: envVarLines,
         SEND_ENV_VAR_LINES: sendEnvVarLines,
         MODIFY_PRODUCT_JSON: serverValidation === 'force' ? 'true' : 'false',
-        SERVER_CONNECTION_TOKEN: crypto.randomUUID(),
         SERVER_PLATFORM: serverPlatform,
         SERVER_ARCH: serverArch,
         SCRIPT_PREVENT_EXIT: String(scriptPreventExit),

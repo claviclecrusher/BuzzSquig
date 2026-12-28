@@ -14,7 +14,7 @@ import { ILogger } from './common/logger';
 import { SocksClient, SocksClientOptions } from 'socks';
 import SSHDestination from './ssh/sshDestination';
 import SSHConnection, { SSHTunnelConfig } from './ssh/sshConnection';
-import { loadKnownHosts, matchHostKey, appendHostKey, replaceHostKey, removeHostFromEntry, findConflictingEntries, keyFingerprint, keyTypeOf, KnownHosts, KnownHostsEntry, KnownHostsFilesConfig } from './ssh/knownHosts';
+import { loadKnownHosts, matchHostKey, appendHostKey, replaceHostKey, removeHostFromEntry, findConflictingEntries, findOtherTypes, keyFingerprint, keyTypeOf, KnownHosts, KnownHostsEntry, KnownHostsFilesConfig } from './ssh/knownHosts';
 import type { SSHClient, SSHExecChannel } from './ssh/sshClient';
 import SSHConfiguration, { type HostConfiguration } from './ssh/sshConfig';
 import { gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
@@ -780,7 +780,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 // 'unknown' cannot be trusted: never auto-accept it
                 const trustStoreIncomplete = knownHosts.readFailures.length > 0;
 
-                if (unknownPolicy === 'accept' && !trustStoreIncomplete) {
+                const otherTypes = findOtherTypes(knownHosts.entries, hostname, port, keyType, alias);
+
+                if (unknownPolicy === 'accept' && !trustStoreIncomplete && !otherTypes.length) {
                     await this.rememberHostKey(knownHosts.userFile, hostname, port, keyType, keyBase64, alias);
                     return true;
                 }
@@ -793,9 +795,12 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const readFailureNote = trustStoreIncomplete
                     ? `\n\nNote: ${knownHosts.readFailures.join(', ')} could not be read, so this host may in fact be recorded there.`
                     : '';
+                const otherTypesNote = otherTypes.length
+                    ? `\n\nWARNING: this host is known by another key (${[...new Set(otherTypes.map(entry => entry.keyType))].join(', ')} in ${otherTypes[0].file}:${otherTypes[0].line + 1}). The server may only prefer another type now, but the connection can also be intercepted. Compare the fingerprint before you connect.`
+                    : '';
                 const connect = 'Connect';
                 const answer = await this.waitForUser(() => vscode.window.showWarningMessage(
-                    `"${hostname}" has an unknown ${keyType} host key.\n\nFingerprint:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect and remember this key?' : 'Connect? UserKnownHostsFile is \'none\', so this key will not be remembered.'}${readFailureNote}`,
+                    `"${hostname}" has an unknown ${keyType} host key.\n\nFingerprint:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect and remember this key?' : 'Connect? UserKnownHostsFile is \'none\', so this key will not be remembered.'}${otherTypesNote}${readFailureNote}`,
                     { modal: true },
                     connect
                 ));
