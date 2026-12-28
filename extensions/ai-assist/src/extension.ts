@@ -5,45 +5,26 @@
 
 import * as fs from 'fs';
 import * as vscode from 'vscode';
+import { setApiKey } from './apiKey';
 import { BackgroundCommands } from './background';
 import { ChatView } from './chatView';
 import { generateCommitMessage } from './commitMessage';
 import { Completion } from './completion';
 import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
-import { listModels } from './model';
+import { hasClaudeCredentials, listModels } from './model';
 import { PendingEdits } from './pendingEdits';
-import { Provider, providerNames, providers, Settings } from './settings';
+import { choosePlace } from './place';
+import { whenTrusted } from './restricted';
+import { Settings } from './settings';
 import { Marks, Mode, WorkspaceTools } from './tools';
 
-/** Asks which connection, then for its key. An empty key removes the stored one. */
-async function setApiKey(settings: Settings): Promise<boolean> {
-	const picked = await vscode.window.showQuickPick(
-		providers.map(provider => ({
-			label: providerNames[provider],
-			description: provider === 'local' ? vscode.l10n.t("optional: most local servers need no key") : undefined,
-			provider,
-		})),
-		{ placeHolder: vscode.l10n.t("Which connection is the key for?") },
-	);
-	if (!picked) {
-		return false;
+export function activate(context: vscode.ExtensionContext): void {
+	if (vscode.workspace.isTrusted) {
+		start(context);
+	} else {
+		whenTrusted(context, () => start(context));
 	}
-	const provider: Provider = picked.provider;
-	const has = !!(await settings.key(provider));
-	const key = await vscode.window.showInputBox({
-		title: vscode.l10n.t("{0} API Key", providerNames[provider]),
-		prompt: has
-			? vscode.l10n.t("A key is stored. Enter a new one, or leave empty to remove it.")
-			: vscode.l10n.t("The key is kept in this computer's secret storage."),
-		password: true,
-		ignoreFocusOut: true,
-	});
-	if (key === undefined) {
-		return false;
-	}
-	await settings.setKey(provider, key.trim());
-	return true;
 }
 
 /** Conversations, earlier states of files and outputs of commands are kept there: not for other users of a server. */
@@ -56,9 +37,9 @@ async function keepStoragePrivate({ globalStorageUri }: vscode.ExtensionContext)
 	}
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+function start(context: vscode.ExtensionContext): void {
 	keepStoragePrivate(context);
-	const settings = new Settings(context, listModels);
+	const settings = new Settings(context, listModels, hasClaudeCredentials);
 	const pending = new PendingEdits();
 	const marks = new Marks();
 	const background = new BackgroundCommands(context);
@@ -120,6 +101,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				await chat.refresh();
 			}
 		}),
+		vscode.commands.registerCommand('aiAssist.choosePlace', () => choosePlace()),
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('aiAssist')) {
 				chat.refresh();

@@ -17,13 +17,14 @@
     "findFiles2",
     "findTextInFiles2",
     "terminalSelection",
-    "textSearchProvider2"
+    "textSearchProvider2",
+    "workspaceTrust"
   ],
   "capabilities": {
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
-      "supported": false,
-      "description": "The assistant reads and edits workspace files."
+      "supported": "limited",
+      "description": "The assistant reads and edits the files of the folder, so it only starts after you trust it."
     }
   },
   "activationEvents": [
@@ -51,10 +52,23 @@
           "id": "aiAssist.chat",
           "name": "AI Assist",
           "type": "webview",
-          "icon": "$(sparkle)"
+          "icon": "$(sparkle)",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "id": "aiAssist.restricted",
+          "name": "AI Assist",
+          "icon": "$(sparkle)",
+          "when": "!isWorkspaceTrusted"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "aiAssist.restricted",
+        "contents": "AI Assist is off, because you have not said that you trust this folder.\n[Trust This Folder…](command:aiAssist.trustFolder)\nIt reads and changes the files here, and runs commands when you allow them. Only trust folders whose content you know."
+      }
+    ],
     "commands": [
       {
         "command": "aiAssist.openChat",
@@ -147,6 +161,16 @@
         "icon": "$(key)"
       },
       {
+        "command": "aiAssist.choosePlace",
+        "title": "Choose Where AI Assist Runs…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.trustFolder",
+        "title": "Trust This Folder…",
+        "category": "AI Assist"
+      },
+      {
         "command": "aiAssist.openSettings",
         "title": "Open Settings",
         "category": "AI Assist",
@@ -213,6 +237,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "aiAssist.choosePlace",
+          "when": "remoteName"
+        },
+        {
+          "command": "aiAssist.trustFolder",
+          "when": "!isWorkspaceTrusted"
+        },
         {
           "command": "aiAssist.runWaitingCommand",
           "when": "aiAssist.commandWaiting"

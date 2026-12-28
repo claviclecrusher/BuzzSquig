@@ -56,6 +56,7 @@ export class Settings {
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly listLocalModels: (baseUrl: string, key: string | undefined) => Promise<string[]>,
+		private readonly hasClaudeCredentials: () => Promise<boolean>,
 	) { }
 
 	private get config(): vscode.WorkspaceConfiguration {
@@ -92,6 +93,21 @@ export class Settings {
 		} else {
 			await this.context.secrets.delete(secretName(provider));
 		}
+	}
+
+	/** Whether the settings name models of `provider`. */
+	hasModels(provider: Provider): boolean {
+		return this.configured(provider).length > 0;
+	}
+
+	setModels(provider: Provider, models: readonly string[]): Thenable<void> {
+		return this.config.update(`${provider}.models`, models, vscode.ConfigurationTarget.Global);
+	}
+
+	/** The provider that needs a key before the chat can start, if any. */
+	async missingKey(): Promise<Provider | undefined> {
+		const choices = await this.choices();
+		return choices.length && this.preferred('chat', choices).provider === 'claude' && !await this.key('claude') && !await this.hasClaudeCredentials() ? 'claude' : undefined;
 	}
 
 	private configured(provider: Provider): string[] {

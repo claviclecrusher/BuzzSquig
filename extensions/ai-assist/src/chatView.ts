@@ -5,16 +5,18 @@
 
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
+import { setApiKey } from './apiKey';
 import { Attachments, Reference, referenceText } from './attachments';
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
-import { agentLoop, ChatImage, ChatTurn, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
+import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ProblemKind, ToolInput, ToolOutcome } from './model';
 import { fileOf, isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
+import { choosePlace, runsOnServer } from './place';
 import { chatPrompt } from './prompts';
 import { projectRules } from './rules';
-import { Settings } from './settings';
+import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { Approval, Marks, Mode, ToolLog, toolsFor, WorkspaceTools } from './tools';
 
@@ -79,6 +81,8 @@ interface ChatMessage {
 	notices?: string[];
 	/** Assistant: why the request failed. */
 	error?: string;
+	/** Assistant: what can be done about that. */
+	problem?: { readonly kind: ProblemKind; readonly provider: Provider };
 	/** Assistant: it ended before it was done, so it can go on. */
 	unfinished?: boolean;
 }
@@ -105,7 +109,7 @@ interface Run {
 	readonly questions: Map<Step, (allowed: boolean) => void>;
 }
 
-const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings'] as const;
+const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'workbench.action.files.openFolder'] as const;
 type ViewCommand = typeof viewCommands[number];
 
 export type CommandAnswer = 'run' | 'always' | 'skip';
@@ -132,6 +136,8 @@ type FromView =
 	| { readonly type: 'open'; readonly path: string; readonly line?: number; readonly endLine?: number }
 	| { readonly type: 'review'; readonly action: 'open' | 'accept' | 'reject'; readonly uri: string }
 	| { readonly type: 'background'; readonly action: 'show' | 'stop' | 'remove'; readonly id: number }
+	| { readonly type: 'setKey'; readonly provider: Provider }
+	| { readonly type: 'choosePlace' }
 	| { readonly type: 'command'; readonly command: ViewCommand };
 
 /** Where the one conversation was kept before there were several. */
@@ -236,7 +242,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	private async postState(): Promise<void> {
 		await this.loaded;
-		const [models, model] = await Promise.all([this.settings.choices(), this.settings.current('chat')]);
+		const [models, model, missingKey] = await Promise.all([this.settings.choices(), this.settings.current('chat'), this.settings.missingKey()]);
 		this.post({
 			type: 'state',
 			history: this.history,
@@ -247,6 +253,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			references: this.references,
 			models: models.map(choice => ({ id: choice.id, label: choice.label })),
 			model,
+			missingKey,
+			onServer: runsOnServer(),
 			mode: this.mode,
 			busy: !!this.running,
 			pending: this.pendingFiles(),
@@ -472,6 +480,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				break;
 			case 'setModel':
 				await this.settings.remember('chat', message.id);
+				this.post({ type: 'missingKey', provider: await this.settings.missingKey() });
 				break;
 			case 'setMode':
 				if (modes.includes(message.mode)) {
@@ -497,6 +506,19 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			}
 			case 'background':
 				await this.actOnBackground(message.action, message.id);
+				break;
+			case 'setKey':
+				if (await setApiKey(this.settings, message.provider)) {
+					await this.refresh();
+					const last = this.history[this.history.length - 1];
+					if ((last?.problem?.kind === 'noKey' || last?.problem?.kind === 'badKey') && await this.settings.key(message.provider)) {
+						// What was asked could not be sent for lack of the key.
+						await this.continue();
+					}
+				}
+				break;
+			case 'choosePlace':
+				await choosePlace();
 				break;
 			case 'command':
 				if (viewCommands.includes(message.command)) {
@@ -744,8 +766,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			}
 			post({ type: 'delta', kind, text: delta });
 		};
+		let provider: Provider = 'claude';
 		try {
 			const pick = await this.settings.resolve('chat');
+			provider = pick.provider;
 			run.answer.model = pick.model;
 			if (mode === 'search') {
 				this.marks.clear();
@@ -779,7 +803,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			if (isCancellation(err) || run.source.token.isCancellationRequested) {
 				run.answer.notices!.push(vscode.l10n.t("Stopped."));
 			} else {
-				run.answer.error = friendly(err);
+				const { kind, message } = describeProblem(err, provider);
+				run.answer.error = message;
+				run.answer.problem = { kind, provider };
 			}
 		} finally {
 			run.source.dispose();

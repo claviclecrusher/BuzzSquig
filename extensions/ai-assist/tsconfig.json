@@ -14,6 +14,7 @@
 		"../../src/vscode-dts/vscode.proposed.findFiles2.d.ts",
 		"../../src/vscode-dts/vscode.proposed.findTextInFiles2.d.ts",
 		"../../src/vscode-dts/vscode.proposed.terminalSelection.d.ts",
-		"../../src/vscode-dts/vscode.proposed.textSearchProvider2.d.ts"
+		"../../src/vscode-dts/vscode.proposed.textSearchProvider2.d.ts",
+		"../../src/vscode-dts/vscode.proposed.workspaceTrust.d.ts"
 	]
 }
