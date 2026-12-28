@@ -12,12 +12,14 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean}} */
-	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], mode: 'edit', busy: false, pending: [], background: [], hasFolder: true };
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean}} */
+	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
 
 	const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+	/** @type {Record<string, string>} */
+	const providerNames = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
 	const modeNames = { edit: 'Edit', read: 'Read', search: 'Search' };
 	const modeHelp = {
 		edit: 'Edit: may change files and run commands. Changes wait for you to accept or reject; commands wait for your approval.',
@@ -347,6 +349,25 @@
 		return out;
 	}
 
+	/** @param {string} label @param {object} message @param {string} [kind] */
+	function actionButton(label, message, kind) {
+		const button = el('button', kind ? { class: kind } : {}, [label]);
+		button.addEventListener('click', () => vscode.postMessage(message));
+		return button;
+	}
+
+	/** The button that leads out of a problem. @param {{kind: string, provider: string} | undefined} problem */
+	function solution(problem) {
+		switch (problem?.kind) {
+			case 'noKey': return actionButton(`Add ${providerNames[problem.provider]} API Key…`, { type: 'setKey', provider: problem.provider }, 'primary');
+			case 'badKey': return actionButton('Change API Key…', { type: 'setKey', provider: problem.provider }, 'primary');
+			case 'noModel': return actionButton('Open Settings', { type: 'command', command: 'aiAssist.openSettings' });
+			case 'unreachable': return problem.provider === 'local' ? actionButton('Open Settings', { type: 'command', command: 'aiAssist.openSettings' })
+				: state.onServer ? actionButton('Run on This Computer…', { type: 'choosePlace' }) : undefined;
+		}
+		return undefined;
+	}
+
 	/** @param {any} message @param {number} index */
 	function renderMessage(message, index) {
 		const node = el('div', { class: `message ${message.role}` });
@@ -397,9 +418,12 @@
 			node.append(el('div', { class: 'error' }, [message.error]));
 		}
 		if (message.unfinished && !state.busy && index === state.history.length - 1) {
+			const fix = message.error ? solution(message.problem) : undefined;
 			const goOn = el('button', {}, [message.content || message.parts?.length ? 'Continue' : 'Try Again']);
 			goOn.addEventListener('click', () => vscode.postMessage({ type: 'continue' }));
-			node.append(el('div', { class: 'question' }, [goOn]));
+			// Without a key, trying again only gives the same answer; with a new one it goes on by itself.
+			const useless = message.problem?.kind === 'noKey' && state.missingKey === message.problem.provider;
+			node.append(el('div', { class: 'question' }, [...(fix ? [fix] : []), ...(useless ? [] : [goOn])]));
 		}
 		if (message.model) {
 			node.append(el('div', { class: 'meta' }, [state.models.find(model => model.id.endsWith(`:${message.model}`))?.label ?? message.model]));
@@ -680,25 +704,35 @@
 		messages.append(...nodes.filter(node => node.parentElement !== messages));
 		shown = nodes;
 		if (!state.history.length && !state.busy) {
-			const empty = el('div', { class: 'empty' }, [
-				icon('sparkle'),
-				el('p', { class: 'lead' }, ['Ask about this project, or ask for a change.']),
-				el('p', {}, ['You accept or reject each change before it stays.']),
-				el('div', { class: 'keys' }, [
-					el('kbd', {}, [`${modifier}L`]), el('span', {}, ['Add the selected lines to the message']),
-					el('kbd', {}, [`${modifier}I`]), el('span', {}, ['Rewrite the selected lines in place']),
-					el('kbd', {}, ['@']), el('span', {}, ['Attach files, folders, problems or changes']),
-				]),
-			]);
-			if (!state.hasFolder) {
-				empty.append(el('p', { class: 'notice' }, ['Open a folder to let the assistant read and change files.']));
+			const empty = el('div', { class: 'empty' }, [icon('sparkle')]);
+			if (state.missingKey || !state.models.length) {
+				// The first start: nothing works before this.
+				empty.append(
+					el('p', { class: 'lead' }, ['Add an API key to start']),
+					el('p', {}, ['AI Assist talks to the model with your own key. The provider bills you for what you use.']),
+					el('div', { class: 'actions' }, [
+						actionButton('Add Claude API Key…', { type: 'setKey', provider: 'claude' }, 'primary'),
+						actionButton('Use OpenAI or a Local Model…', { type: 'command', command: 'aiAssist.setApiKey' }, 'quiet'),
+					]),
+				);
+			} else {
+				empty.append(
+					el('p', { class: 'lead' }, ['Ask about this project, or ask for a change']),
+					el('p', {}, ['You accept or reject each change before it stays.']),
+				);
+				if (state.hasFolder) {
+					empty.append(el('div', { class: 'keys' }, [
+						el('kbd', {}, [`${modifier}L`]), el('span', {}, ['Add the selected lines to the message']),
+						el('kbd', {}, [`${modifier}I`]), el('span', {}, ['Rewrite the selected lines in place']),
+						el('kbd', {}, ['@']), el('span', {}, ['Attach files, folders, problems or changes']),
+					]));
+				}
 			}
-			if (!state.models.length) {
-				const setup = el('button', {}, ['Set API Key…']);
-				setup.addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'aiAssist.setApiKey' }));
-				const settings = el('button', {}, ['Open Settings']);
-				settings.addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'aiAssist.openSettings' }));
-				empty.append(el('p', { class: 'notice' }, ['No model is configured.']), el('p', {}, [setup, ' ', settings]));
+			if (!state.hasFolder) {
+				empty.append(
+					el('p', { class: 'notice' }, ['Without an open folder the assistant cannot read or change files.']),
+					el('div', { class: 'actions' }, [actionButton('Open Folder…', { type: 'command', command: 'workbench.action.files.openFolder' })]),
+				);
 			}
 			messages.append(empty);
 		}
@@ -908,6 +942,12 @@
 			case 'usage':
 				tokens = message.tokens;
 				renderUsage();
+				break;
+			case 'missingKey':
+				state.missingKey = message.provider;
+				if (!state.history.length && !state.busy) {
+					render(0);
+				}
 				break;
 			case 'queue':
 				state.queue = message.queue;
