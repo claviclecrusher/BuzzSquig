@@ -8,10 +8,10 @@
 AppId={#AppId}
 AppName={#NameLong}
 AppVerName={#NameVersion}
-AppPublisher=Microsoft Corporation
-AppPublisherURL=https://code.visualstudio.com/
-AppSupportURL=https://code.visualstudio.com/
-AppUpdatesURL=https://code.visualstudio.com/
+AppPublisher=BuzzSquig contributors
+AppPublisherURL=https://github.com/claviclecrusher/BuzzSquig
+AppSupportURL=https://github.com/claviclecrusher/BuzzSquig
+AppUpdatesURL=https://github.com/claviclecrusher/BuzzSquig
 DefaultGroupName={#NameLong}
 AllowNoIcons=yes
 OutputDir={#OutputDir}
