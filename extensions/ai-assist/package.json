@@ -1,0 +1,276 @@
+{
+  "name": "ai-assist",
+  "displayName": "AI Assist",
+  "description": "AI assistant for the editor: chat about the workspace, reviewable AI edits and inline edits, with Claude, OpenAI or a local OpenAI-compatible server.",
+  "version": "10.0.0",
+  "publisher": "vscode",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "The assistant reads and edits workspace files."
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension",
+  "scripts": {
+    "compile": "gulp compile-extension:ai-assist",
+    "watch": "gulp watch-extension:ai-assist",
+    "test": "node --test test/*.test.mjs"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "aiAssist",
+          "title": "AI Assist",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "aiAssist": [
+        {
+          "id": "aiAssist.chat",
+          "name": "AI Assist",
+          "type": "webview",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aiAssist.openChat",
+        "title": "Open Chat",
+        "category": "AI Assist",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "aiAssist.newChat",
+        "title": "New Chat",
+        "category": "AI Assist",
+        "icon": "$(add)"
+      },
+      {
+        "command": "aiAssist.ask",
+        "title": "Ask…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.addSelectionToChat",
+        "title": "Add Selection to Chat",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.inlineEdit",
+        "title": "Edit Selection with AI…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.selectEditModel",
+        "title": "Choose Model for Inline Edits…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.setApiKey",
+        "title": "Set API Key…",
+        "category": "AI Assist",
+        "icon": "$(key)"
+      },
+      {
+        "command": "aiAssist.openSettings",
+        "title": "Open Settings",
+        "category": "AI Assist",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "aiAssist.acceptEdit",
+        "title": "Accept AI Edit",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.rejectEdit",
+        "title": "Reject AI Edit",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.showEditDiff",
+        "title": "Show AI Edit as Diff",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.acceptAllEdits",
+        "title": "Accept All AI Edits",
+        "category": "AI Assist",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "aiAssist.rejectAllEdits",
+        "title": "Reject All AI Edits",
+        "category": "AI Assist",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "aiAssist.reviewEdits",
+        "title": "Review AI Edits…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.clearMarks",
+        "title": "Clear Search Highlights",
+        "category": "AI Assist"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "aiAssist.newChat",
+          "when": "view == aiAssist.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aiAssist.setApiKey",
+          "when": "view == aiAssist.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "aiAssist.openSettings",
+          "when": "view == aiAssist.chat",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "aiAssist.inlineEdit",
+          "group": "1_aiAssist@1"
+        },
+        {
+          "command": "aiAssist.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "1_aiAssist@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "aiAssist.acceptAllEdits",
+          "when": "aiAssist.activeEditorHasEdits",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aiAssist.rejectAllEdits",
+          "when": "aiAssist.activeEditorHasEdits",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "aiAssist.acceptEdit",
+          "when": "false"
+        },
+        {
+          "command": "aiAssist.rejectEdit",
+          "when": "false"
+        },
+        {
+          "command": "aiAssist.showEditDiff",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "aiAssist.inlineEdit",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "aiAssist.addSelectionToChat",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "editorTextFocus && editorHasSelection"
+      },
+      {
+        "command": "aiAssist.openChat",
+        "key": "ctrl+alt+i",
+        "mac": "ctrl+cmd+i"
+      }
+    ],
+    "configuration": {
+      "title": "AI Assist",
+      "properties": {
+        "aiAssist.claude.models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5"
+          ],
+          "description": "Claude models offered in the model menu. The API key is stored with the command \"AI Assist: Set API Key…\"; without one, the credentials of the Anthropic SDK are used (ANTHROPIC_API_KEY, or the sign-in of `ant auth login`)."
+        },
+        "aiAssist.claude.effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium",
+          "description": "How much Claude thinks before it answers. Higher is slower and costs more."
+        },
+        "aiAssist.openai.models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "OpenAI models offered in the model menu."
+        },
+        "aiAssist.local.baseUrl": {
+          "type": "string",
+          "default": "http://localhost:11434/v1",
+          "description": "Address of a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp)."
+        },
+        "aiAssist.local.models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Local models offered in the model menu. Leave empty to list the models the local server reports."
+        },
+        "aiAssist.chat.maxToolRounds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "How many rounds of lookups and edits the assistant may make for one message."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "chat.disableAIFeatures": true
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.0.0",
+    "openai": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.x"
+  }
+}

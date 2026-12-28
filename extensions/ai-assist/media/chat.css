@@ -1,0 +1,275 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+html, body {
+	height: 100%;
+	padding: 0;
+	margin: 0;
+}
+
+body {
+	color: var(--vscode-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+}
+
+#app {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.messages {
+	flex: 1;
+	overflow-y: auto;
+	padding: 8px 12px;
+}
+
+.empty {
+	color: var(--vscode-descriptionForeground);
+	padding: 12px 4px;
+}
+
+.message {
+	margin: 0 0 12px;
+	overflow-wrap: anywhere;
+}
+
+.message.user {
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 6px;
+	padding: 6px 8px;
+}
+
+.message.user .text {
+	white-space: pre-wrap;
+}
+
+.meta {
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.85em;
+	margin-top: 4px;
+}
+
+.markdown p {
+	margin: 0 0 8px;
+	white-space: pre-wrap;
+}
+
+.markdown h3, .markdown h4, .markdown h5, .markdown h6 {
+	margin: 12px 0 6px;
+	font-size: 1em;
+	font-weight: 600;
+}
+
+.markdown ul, .markdown ol {
+	margin: 0 0 8px;
+	padding-left: 20px;
+}
+
+.markdown code {
+	font-family: var(--vscode-editor-font-family);
+	font-size: var(--vscode-editor-font-size);
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 3px;
+	padding: 0 3px;
+}
+
+.markdown code.link {
+	color: var(--vscode-textLink-foreground);
+	cursor: pointer;
+}
+
+.markdown pre {
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 4px;
+	margin: 0 0 8px;
+	overflow-x: auto;
+	padding: 8px;
+}
+
+.markdown pre code {
+	background: none;
+	padding: 0;
+}
+
+.markdown a {
+	color: var(--vscode-textLink-foreground);
+}
+
+button {
+	background: var(--vscode-button-secondaryBackground);
+	border: none;
+	border-radius: 2px;
+	color: var(--vscode-button-secondaryForeground);
+	cursor: pointer;
+	font: inherit;
+	padding: 2px 8px;
+}
+
+button:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+button.file {
+	background: none;
+	color: var(--vscode-textLink-foreground);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.9em;
+	padding: 0;
+	text-align: left;
+}
+
+button.file:hover {
+	background: none;
+	text-decoration: underline;
+}
+
+.edited, .marks {
+	border-left: 2px solid var(--vscode-editorOverviewRuler-addedForeground, var(--vscode-focusBorder));
+	margin: 6px 0;
+	padding-left: 8px;
+}
+
+.marks {
+	border-left-color: var(--vscode-editorOverviewRuler-findMatchForeground, var(--vscode-focusBorder));
+}
+
+.edited {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+}
+
+.edited .label {
+	color: var(--vscode-descriptionForeground);
+}
+
+.mark {
+	margin: 2px 0;
+}
+
+.mark span {
+	color: var(--vscode-descriptionForeground);
+	margin-left: 8px;
+}
+
+.notice, .status {
+	color: var(--vscode-descriptionForeground);
+	font-style: italic;
+}
+
+.error {
+	color: var(--vscode-errorForeground);
+}
+
+.pending {
+	align-items: center;
+	border-top: 1px solid var(--vscode-panel-border, transparent);
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 12px;
+}
+
+.pending[hidden] {
+	display: none;
+}
+
+.pending span {
+	flex: 1;
+}
+
+.composer {
+	border-top: 1px solid var(--vscode-panel-border, transparent);
+	padding: 8px 12px 10px;
+}
+
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-bottom: 4px;
+}
+
+.chip {
+	background: var(--vscode-badge-background);
+	border-radius: 3px;
+	padding: 0 2px 0 6px;
+}
+
+.chip button.file {
+	color: var(--vscode-badge-foreground);
+}
+
+.chip .remove {
+	background: none;
+	color: var(--vscode-badge-foreground);
+	padding: 0 4px;
+}
+
+textarea {
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 2px;
+	box-sizing: border-box;
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	padding: 6px;
+	resize: vertical;
+	width: 100%;
+}
+
+textarea:focus, select:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.controls {
+	align-items: center;
+	display: flex;
+	gap: 6px;
+	margin-top: 6px;
+}
+
+select {
+	background: var(--vscode-dropdown-background);
+	border: 1px solid var(--vscode-dropdown-border, transparent);
+	border-radius: 2px;
+	color: var(--vscode-dropdown-foreground);
+	font: inherit;
+	min-width: 0;
+	padding: 2px;
+}
+
+.controls select:nth-child(2) {
+	flex: 0 1 auto;
+	max-width: 50%;
+}
+
+.usage {
+	color: var(--vscode-descriptionForeground);
+	flex: 1;
+	font-size: 0.85em;
+	overflow: hidden;
+	text-align: right;
+	white-space: nowrap;
+}
+
+button.send {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	padding: 3px 12px;
+}
+
+button.send:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+button.send.stop {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+}

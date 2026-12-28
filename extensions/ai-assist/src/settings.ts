@@ -1,0 +1,155 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as vscode from 'vscode';
+
+/** The connections a model can come from. */
+export type Provider = 'claude' | 'openai' | 'local';
+
+export const providers: readonly Provider[] = ['claude', 'openai', 'local'];
+
+export const providerNames: Record<Provider, string> = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
+
+/** What a model is picked for. The choice is remembered per purpose. */
+export type Purpose = 'chat' | 'edit';
+
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** A model the user can pick: one model of one connection. */
+export interface ModelChoice {
+	/** `provider:model` */
+	readonly id: string;
+	readonly provider: Provider;
+	readonly model: string;
+	readonly label: string;
+}
+
+/** A resolved model with what is needed to call it. */
+export interface ModelPick extends ModelChoice {
+	/** The stored API key, if any. */
+	readonly key: string | undefined;
+	/** Base address, for the local connection. */
+	readonly baseUrl: string | undefined;
+	readonly effort: Effort;
+}
+
+const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
+const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
+
+/** Settings, stored API keys and the list of models on offer. */
+export class Settings {
+
+	private localModels: { readonly at: number; readonly baseUrl: string; readonly models: string[] } | undefined;
+
+	constructor(
+		private readonly context: vscode.ExtensionContext,
+		private readonly listLocalModels: (baseUrl: string, key: string | undefined) => Promise<string[]>,
+	) { }
+
+	private get config(): vscode.WorkspaceConfiguration {
+		return vscode.workspace.getConfiguration('aiAssist');
+	}
+
+	get effort(): Effort {
+		return this.config.get<Effort>('claude.effort', 'medium');
+	}
+
+	get maxToolRounds(): number {
+		return Math.max(1, this.config.get<number>('chat.maxToolRounds', 30));
+	}
+
+	get localBaseUrl(): string {
+		return this.config.get<string>('local.baseUrl', 'http://localhost:11434/v1').trim();
+	}
+
+	key(provider: Provider): Thenable<string | undefined> {
+		return this.context.secrets.get(secretName(provider));
+	}
+
+	async setKey(provider: Provider, key: string): Promise<void> {
+		if (key) {
+			await this.context.secrets.store(secretName(provider), key);
+		} else {
+			await this.context.secrets.delete(secretName(provider));
+		}
+	}
+
+	private configured(provider: Provider): string[] {
+		const models = this.config.get<string[]>(`${provider}.models`, []);
+		return models.map(model => String(model).trim()).filter(model => model.length > 0);
+	}
+
+	/** Models of the local server: the configured ones, or else what the server reports (cached for a minute). */
+	private async local(): Promise<string[]> {
+		const configured = this.configured('local');
+		if (configured.length) {
+			return configured;
+		}
+		const baseUrl = this.localBaseUrl;
+		if (!baseUrl) {
+			return [];
+		}
+		const cached = this.localModels;
+		if (cached && cached.baseUrl === baseUrl && Date.now() - cached.at < 60_000) {
+			return cached.models;
+		}
+		let models: string[] = [];
+		try {
+			models = await this.listLocalModels(baseUrl, await this.key('local'));
+		} catch {
+			// No local server running: it offers no models.
+		}
+		this.localModels = { at: Date.now(), baseUrl, models };
+		return models;
+	}
+
+	/** Every model of every connection that can be used. */
+	async choices(): Promise<ModelChoice[]> {
+		const out: ModelChoice[] = [];
+		const add = (provider: Provider, models: string[]) => {
+			for (const model of models) {
+				out.push({ id: `${provider}:${model}`, provider, model, label: `${providerNames[provider]} · ${model}` });
+			}
+		};
+		add('claude', this.configured('claude'));
+		if (await this.key('openai')) {
+			add('openai', this.configured('openai'));
+		}
+		add('local', await this.local());
+		return out;
+	}
+
+	/** The model to use for `purpose`: the one asked for, else the one used last, else the first on offer. */
+	async resolve(purpose: Purpose, choiceId?: string): Promise<ModelPick> {
+		const choices = await this.choices();
+		if (!choices.length) {
+			throw new Error(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
+		}
+		const remembered = this.context.globalState.get<string>(rememberedName(purpose));
+		const choice = choices.find(c => c.id === choiceId) ?? choices.find(c => c.id === remembered) ?? choices[0];
+		return {
+			...choice,
+			key: await this.key(choice.provider),
+			baseUrl: choice.provider === 'local' ? this.localBaseUrl : undefined,
+			effort: this.effort,
+		};
+	}
+
+	/** The id of the model `resolve` would return for `purpose`, or undefined when none is on offer. */
+	async current(purpose: Purpose): Promise<string | undefined> {
+		const choices = await this.choices();
+		const remembered = this.context.globalState.get<string>(rememberedName(purpose));
+		return (choices.find(c => c.id === remembered) ?? choices[0])?.id;
+	}
+
+	remember(purpose: Purpose, choiceId: string): Thenable<void> {
+		return this.context.globalState.update(rememberedName(purpose), choiceId);
+	}
+
+	/** Forgets the cached model list of the local server. */
+	refresh(): void {
+		this.localModels = undefined;
+	}
+}

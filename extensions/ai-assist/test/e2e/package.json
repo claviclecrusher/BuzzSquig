@@ -1,0 +1,12 @@
+{
+  "name": "ai-assist-e2e",
+  "displayName": "AI Assist end-to-end test",
+  "description": "Runs AI Assist inside the editor against a mock model server.",
+  "version": "0.0.1",
+  "publisher": "vscode",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  }
+}

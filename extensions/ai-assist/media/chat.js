@@ -1,0 +1,383 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+// @ts-check
+
+// The chat panel. It shows what the extension sends (state, streamed text, status) and sends
+// back what the user does. It keeps no conversation of its own.
+
+(function () {
+	// @ts-ignore
+	const vscode = acquireVsCodeApi();
+	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
+
+	/** @type {{history: any[], references: any[], models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: number, hasFolder: boolean}} */
+	let state = { history: [], references: [], models: [], mode: 'edit', busy: false, pending: 0, hasFolder: true };
+	let streaming = '';
+	let status = '';
+	let tokens = 0;
+
+	const modeHelp = {
+		edit: 'Edit: may change files. Changes wait for you to accept or reject.',
+		read: 'Read: answers only, changes nothing.',
+		search: 'Search: highlights the related places in yellow.',
+	};
+
+	/**
+	 * @param {string} tag
+	 * @param {Record<string, string>} [attributes]
+	 * @param {(Node | string)[]} [children]
+	 */
+	function el(tag, attributes, children) {
+		const node = document.createElement(tag);
+		for (const [name, value] of Object.entries(attributes ?? {})) {
+			node.setAttribute(name, value);
+		}
+		for (const child of children ?? []) {
+			node.append(child);
+		}
+		return node;
+	}
+
+	// ------------------------------------------------------------------ markdown ---
+
+	/** @param {string} text */
+	function inline(text) {
+		const out = document.createDocumentFragment();
+		// `code`, **bold**, *italic*, [text](url), path:line
+		const pattern = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\([^)\s]+\))/g;
+		let last = 0;
+		for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+			out.append(text.slice(last, match.index));
+			const token = match[0];
+			if (match[1]) {
+				const body = token.slice(1, -1);
+				const code = el('code', {}, [body]);
+				const place = body.match(/^([\w./\\@-]+\.[\w]+)(?::(\d+)(?:-(\d+))?)?$/);
+				if (place) {
+					code.classList.add('link');
+					code.addEventListener('click', () => vscode.postMessage({ type: 'open', path: place[1], line: place[2] ? Number(place[2]) : undefined, endLine: place[3] ? Number(place[3]) : undefined }));
+				}
+				out.append(code);
+			} else if (match[2]) {
+				out.append(el('strong', {}, [inline(token.slice(2, -2))]));
+			} else if (match[3]) {
+				out.append(el('em', {}, [inline(token.slice(1, -1))]));
+			} else {
+				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\(([^)]+)\)$/));
+				const safe = /^https?:\/\//.test(parts[2]);
+				out.append(safe ? el('a', { href: parts[2], title: parts[2] }, [parts[1]]) : parts[1]);
+			}
+			last = match.index + token.length;
+		}
+		out.append(text.slice(last));
+		return out;
+	}
+
+	/** @param {string} source */
+	function markdown(source) {
+		const root = el('div', { class: 'markdown' });
+		const lines = source.replace(/\r\n/g, '\n').split('\n');
+		/** @type {string[]} */
+		let paragraph = [];
+		/** @type {HTMLElement | undefined} */
+		let list;
+		const flush = () => {
+			if (paragraph.length) {
+				root.append(el('p', {}, [inline(paragraph.join('\n'))]));
+				paragraph = [];
+			}
+		};
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i];
+			const fence = line.match(/^\s*```\s*([\w+#.-]*)\s*$/);
+			if (fence) {
+				flush();
+				list = undefined;
+				const body = [];
+				for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) {
+					body.push(lines[i]);
+				}
+				const pre = el('pre', {}, [el('code', {}, [body.join('\n')])]);
+				if (fence[1]) {
+					pre.setAttribute('data-language', fence[1]);
+				}
+				root.append(pre);
+				continue;
+			}
+			const heading = line.match(/^(#{1,4})\s+(.*)$/);
+			if (heading) {
+				flush();
+				list = undefined;
+				root.append(el(`h${heading[1].length + 2}`, {}, [inline(heading[2])]));
+				continue;
+			}
+			const item = line.match(/^\s*(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+			if (item) {
+				flush();
+				const tag = item[1] ? 'ul' : 'ol';
+				if (!list || list.tagName.toLowerCase() !== tag) {
+					list = el(tag);
+					root.append(list);
+				}
+				list.append(el('li', {}, [inline(item[3])]));
+				continue;
+			}
+			if (!line.trim()) {
+				flush();
+				list = undefined;
+				continue;
+			}
+			if (list && /^\s+\S/.test(line) && list.lastElementChild) {
+				// Continuation of a list item.
+				list.lastElementChild.append(' ', inline(line.trim()));
+				continue;
+			}
+			list = undefined;
+			paragraph.push(line);
+		}
+		flush();
+		return root;
+	}
+
+	// -------------------------------------------------------------------- render ---
+
+	/** @param {string} path @param {number} [line] @param {number} [endLine] */
+	function fileLink(path, line, endLine) {
+		const label = line ? `${path}:${line}${endLine && endLine !== line ? `-${endLine}` : ''}` : path;
+		const link = el('button', { class: 'file', title: 'Open' }, [label]);
+		link.addEventListener('click', () => vscode.postMessage({ type: 'open', path, line, endLine }));
+		return link;
+	}
+
+	/** @param {any} message */
+	function renderMessage(message) {
+		const node = el('div', { class: `message ${message.role}` });
+		if (message.role === 'user') {
+			for (const reference of message.references ?? []) {
+				node.append(el('div', { class: 'chips' }, [fileLink(reference.path, reference.startLine, reference.endLine)]));
+			}
+			node.append(el('div', { class: 'text' }, [message.content]));
+			node.append(el('div', { class: 'meta' }, [message.mode ?? 'edit']));
+			return node;
+		}
+		if (message.content) {
+			node.append(markdown(message.content));
+		}
+		if (message.marks?.length) {
+			const marks = el('div', { class: 'marks' });
+			for (const mark of message.marks) {
+				marks.append(el('div', { class: 'mark' }, [fileLink(mark.path, mark.startLine, mark.endLine), el('span', {}, [mark.note])]));
+			}
+			node.append(marks);
+		}
+		if (message.edited?.length) {
+			const edited = el('div', { class: 'edited' }, [el('span', { class: 'label' }, ['Edited'])]);
+			for (const path of message.edited) {
+				edited.append(fileLink(path));
+			}
+			node.append(edited);
+		}
+		for (const notice of message.notices ?? []) {
+			node.append(el('div', { class: 'notice' }, [notice]));
+		}
+		if (message.error) {
+			node.append(el('div', { class: 'error' }, [message.error]));
+		}
+		if (message.model) {
+			node.append(el('div', { class: 'meta' }, [message.model]));
+		}
+		return node;
+	}
+
+	const messages = el('div', { class: 'messages' });
+	const live = el('div', { class: 'message assistant live' });
+	const statusLine = el('div', { class: 'status' });
+	const pendingBar = el('div', { class: 'pending' });
+	const chips = el('div', { class: 'chips' });
+	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '3', placeholder: 'Ask about the project, or ask for a change…' }));
+	const modelSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Model' }));
+	const modeSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Mode' }, [
+		el('option', { value: 'edit' }, ['Edit']),
+		el('option', { value: 'read' }, ['Read']),
+		el('option', { value: 'search' }, ['Search']),
+	]));
+	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }, ['Send']));
+	const usage = el('span', { class: 'usage' });
+
+	app.append(
+		messages,
+		pendingBar,
+		el('div', { class: 'composer' }, [
+			chips,
+			input,
+			el('div', { class: 'controls' }, [modeSelect, modelSelect, usage, sendButton]),
+		]),
+	);
+
+	function atBottom() {
+		return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40;
+	}
+
+	function scrollDown() {
+		messages.scrollTop = messages.scrollHeight;
+	}
+
+	function renderLive() {
+		const stick = atBottom();
+		live.replaceChildren();
+		if (streaming) {
+			live.append(markdown(streaming));
+		}
+		statusLine.textContent = status;
+		live.append(statusLine);
+		if (stick) {
+			scrollDown();
+		}
+	}
+
+	function renderPending() {
+		pendingBar.replaceChildren();
+		pendingBar.hidden = !state.pending;
+		if (!state.pending) {
+			return;
+		}
+		/** @param {string} label @param {string} command */
+		const action = (label, command) => {
+			const button = el('button', {}, [label]);
+			button.addEventListener('click', () => vscode.postMessage({ type: 'command', command }));
+			return button;
+		};
+		pendingBar.append(
+			el('span', {}, [state.pending === 1 ? '1 edit waits for review' : `${state.pending} edits wait for review`]),
+			action('Review', 'aiAssist.reviewEdits'),
+			action('Accept All', 'aiAssist.acceptAllEdits'),
+			action('Reject All', 'aiAssist.rejectAllEdits'),
+		);
+	}
+
+	function render() {
+		messages.replaceChildren();
+		if (!state.history.length && !state.busy) {
+			const empty = el('div', { class: 'empty' }, [
+				el('p', {}, ['Ask a question about this project, or ask for a change.']),
+				el('p', {}, ['Ctrl+L adds the selected lines to the message. Ctrl+I rewrites the selected lines in place.']),
+			]);
+			if (!state.hasFolder) {
+				empty.append(el('p', { class: 'notice' }, ['Open a folder to let the assistant read and change files.']));
+			}
+			if (!state.models.length) {
+				const setup = el('button', {}, ['Set API Key…']);
+				setup.addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'aiAssist.setApiKey' }));
+				const settings = el('button', {}, ['Open Settings']);
+				settings.addEventListener('click', () => vscode.postMessage({ type: 'command', command: 'aiAssist.openSettings' }));
+				empty.append(el('p', { class: 'notice' }, ['No model is configured.']), el('p', {}, [setup, ' ', settings]));
+			}
+			messages.append(empty);
+		}
+		for (const message of state.history) {
+			messages.append(renderMessage(message));
+		}
+		if (state.busy) {
+			messages.append(live);
+			renderLive();
+		}
+
+		chips.replaceChildren();
+		state.references.forEach((reference, index) => {
+			const remove = el('button', { class: 'remove', title: 'Remove' }, ['×']);
+			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeReference', index }));
+			chips.append(el('span', { class: 'chip' }, [fileLink(reference.path, reference.startLine, reference.endLine), remove]));
+		});
+
+		modelSelect.replaceChildren(...state.models.map(model => {
+			const option = el('option', { value: model.id }, [model.label]);
+			return option;
+		}));
+		if (state.model) {
+			modelSelect.value = state.model;
+		}
+		modelSelect.disabled = !state.models.length;
+		modeSelect.value = state.mode;
+		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
+		sendButton.textContent = state.busy ? 'Stop' : 'Send';
+		sendButton.classList.toggle('stop', state.busy);
+		usage.textContent = tokens ? `${tokens.toLocaleString()} tokens` : '';
+		renderPending();
+		scrollDown();
+	}
+
+	function send() {
+		if (state.busy) {
+			vscode.postMessage({ type: 'stop' });
+			return;
+		}
+		const text = input.value.trim();
+		if (!text) {
+			return;
+		}
+		input.value = '';
+		vscode.postMessage({ type: 'send', text });
+	}
+
+	sendButton.addEventListener('click', send);
+	input.addEventListener('keydown', event => {
+		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+			event.preventDefault();
+			if (!state.busy) {
+				send();
+			}
+		}
+	});
+	modelSelect.addEventListener('change', () => {
+		state.model = modelSelect.value;
+		vscode.postMessage({ type: 'setModel', id: modelSelect.value });
+	});
+	modeSelect.addEventListener('change', () => {
+		state.mode = modeSelect.value;
+		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
+		vscode.postMessage({ type: 'setMode', mode: modeSelect.value });
+	});
+
+	window.addEventListener('message', event => {
+		const message = event.data;
+		switch (message.type) {
+			case 'state':
+				state = message;
+				if (!state.busy) {
+					streaming = '';
+					status = '';
+				}
+				render();
+				break;
+			case 'begin':
+				streaming = '';
+				status = '';
+				tokens = 0;
+				break;
+			case 'delta':
+				streaming += message.text;
+				status = '';
+				renderLive();
+				break;
+			case 'status':
+				status = message.text;
+				renderLive();
+				break;
+			case 'usage':
+				tokens = message.tokens;
+				usage.textContent = `${tokens.toLocaleString()} tokens`;
+				break;
+			case 'pending':
+				state.pending = message.count;
+				renderPending();
+				break;
+			case 'focus':
+				input.focus();
+				break;
+		}
+	});
+
+	vscode.postMessage({ type: 'ready' });
+})();

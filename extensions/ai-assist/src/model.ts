@@ -1,0 +1,380 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
+import * as vscode from 'vscode';
+import { ModelPick } from './settings';
+
+// Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
+// Claude goes through the Anthropic SDK; OpenAI and the local server through the OpenAI SDK.
+
+/** JSON schema of a tool input: a flat object. */
+export interface ToolSchema {
+	readonly type: 'object';
+	readonly properties: Record<string, { readonly type: 'string' | 'integer' | 'boolean'; readonly description: string }>;
+	readonly required: readonly string[];
+	readonly additionalProperties: false;
+}
+
+export interface ToolDefinition {
+	readonly name: string;
+	readonly description: string;
+	readonly input_schema: ToolSchema;
+}
+
+/** Input of a tool call after it passed `checkInput`. */
+export type ToolInput = Record<string, string | number | boolean | undefined>;
+
+export interface ToolOutcome {
+	readonly ok: boolean;
+	readonly text: string;
+}
+
+export interface ChatTurn {
+	readonly role: 'user' | 'assistant';
+	readonly content: string;
+}
+
+export interface LoopRequest {
+	readonly pick: ModelPick;
+	/** Instructions: the same for every request. */
+	readonly system: string;
+	/** Description of the workspace: changes rarely, cached after the instructions. */
+	readonly workspace: string;
+	readonly turns: readonly ChatTurn[];
+	readonly tools: readonly ToolDefinition[];
+	readonly maxRounds: number;
+	runTool(name: string, input: ToolInput): Promise<ToolOutcome>;
+	/** A short line for the user about a tool call that is starting. */
+	describeTool(name: string, input: ToolInput): string;
+	onText(delta: string): void;
+	onStatus(text: string): void;
+	onNotice(text: string): void;
+	onUsage(tokens: number): void;
+}
+
+export interface LoopResult {
+	readonly text: string;
+	readonly rounds: number;
+}
+
+/** Models that take a server-side fallback when a safety classifier declines the request. */
+const fallbackModels = /^claude-(fable-5-[12]|opus-5(-[56])?|sonnet-5-[56])$/;
+/** Models that take an effort level. */
+const effortModels = /^claude-(fable|mythos|opus-5|opus-4-[5-8]|sonnet-5|sonnet-4-6|haiku-5)/;
+
+class QuietError extends Error { }
+
+function anthropicClient(pick: ModelPick): Anthropic {
+	// Without a stored key the SDK finds its own credentials (environment, `ant auth login`).
+	return pick.key ? new Anthropic({ apiKey: pick.key }) : new Anthropic();
+}
+
+function openaiClient(pick: ModelPick): OpenAI {
+	if (pick.provider === 'openai' && !pick.key) {
+		throw new QuietError(vscode.l10n.t("No OpenAI API key. Set one with \"AI Assist: Set API Key…\"."));
+	}
+	return new OpenAI({ apiKey: pick.key || 'local', ...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}) });
+}
+
+function claudeOptions(pick: ModelPick): { output_config?: { effort: ModelPick['effort'] }; betas?: string[]; fallbacks?: 'default' } {
+	return {
+		...(effortModels.test(pick.model) ? { output_config: { effort: pick.effort } } : {}),
+		// A declined request is run again on a fallback model inside the same call.
+		...(fallbackModels.test(pick.model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
+	};
+}
+
+/** Runs `run` with an abort signal that follows `token`. */
+async function withSignal<T>(token: vscode.CancellationToken, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+	const controller = new AbortController();
+	if (token.isCancellationRequested) {
+		controller.abort();
+	}
+	const subscription = token.onCancellationRequested(() => controller.abort());
+	try {
+		return await run(controller.signal);
+	} finally {
+		subscription.dispose();
+	}
+}
+
+/** An error message for the user. */
+export function friendly(err: unknown): string {
+	if (err instanceof Anthropic.APIUserAbortError || err instanceof OpenAI.APIUserAbortError || (err instanceof Error && err.name === 'AbortError')) {
+		return vscode.l10n.t("Cancelled.");
+	}
+	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
+		return vscode.l10n.t("The API key was rejected. Set it again with \"AI Assist: Set API Key…\".");
+	}
+	if (err instanceof Anthropic.RateLimitError || err instanceof OpenAI.RateLimitError) {
+		return vscode.l10n.t("Rate limited by the provider. Try again in a moment.");
+	}
+	if (err instanceof Anthropic.NotFoundError || err instanceof OpenAI.NotFoundError) {
+		return vscode.l10n.t("Model not found. Check the model lists in the AI Assist settings.");
+	}
+	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) {
+		return vscode.l10n.t("Could not reach the AI service. Check the network, or that the local server is running.");
+	}
+	if (err instanceof Error && /Could not resolve authentication|apiKey|authToken/i.test(err.message) && !(err instanceof Anthropic.APIError)) {
+		return vscode.l10n.t("No Claude credentials. Set a key with \"AI Assist: Set API Key…\", or sign in with `ant auth login`.");
+	}
+	const message = err instanceof Error ? err.message : String(err);
+	return message.slice(0, 500);
+}
+
+export function isCancellation(err: unknown): boolean {
+	return err instanceof Anthropic.APIUserAbortError || err instanceof OpenAI.APIUserAbortError || (err instanceof Error && err.name === 'AbortError');
+}
+
+/** The models an OpenAI-compatible server reports. */
+export async function listModels(baseUrl: string, key: string | undefined): Promise<string[]> {
+	const client = new OpenAI({ apiKey: key || 'local', baseURL: baseUrl, timeout: 3000, maxRetries: 0 });
+	const out: string[] = [];
+	for await (const model of client.models.list()) {
+		out.push(model.id);
+	}
+	return out.sort();
+}
+
+/** One request, one answer, no tools. */
+export function complete(pick: ModelPick, system: string, user: string, token: vscode.CancellationToken): Promise<string> {
+	return withSignal(token, async signal => {
+		if (pick.provider === 'claude') {
+			const stream = anthropicClient(pick).beta.messages.stream({
+				model: pick.model,
+				max_tokens: 64000,
+				system,
+				messages: [{ role: 'user', content: user }],
+				...claudeOptions(pick),
+			}, { signal });
+			const final = await stream.finalMessage();
+			if (final.stop_reason === 'refusal') {
+				throw new QuietError(vscode.l10n.t("The model declined this request."));
+			}
+			if (final.stop_reason === 'max_tokens') {
+				throw new QuietError(vscode.l10n.t("The answer was cut off (too long). Try a shorter selection."));
+			}
+			return final.content.map(block => block.type === 'text' ? block.text : '').join('');
+		}
+		const response = await openaiClient(pick).chat.completions.create({
+			model: pick.model,
+			messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+		}, { signal });
+		const choice = response.choices[0];
+		if (!choice?.message) {
+			throw new QuietError(vscode.l10n.t("The model returned no answer."));
+		}
+		if (choice.finish_reason === 'length') {
+			throw new QuietError(vscode.l10n.t("The answer was cut off (too long). Try a shorter selection."));
+		}
+		return choice.message.content ?? '';
+	});
+}
+
+/** Checks a tool input against its schema. Returns the problem, or undefined when it is valid. */
+export function checkInput(definition: ToolDefinition, input: unknown): string | undefined {
+	if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+		return 'input must be an object';
+	}
+	const values = input as Record<string, unknown>;
+	for (const name of definition.input_schema.required) {
+		if (values[name] === undefined || values[name] === null) {
+			return `missing "${name}"`;
+		}
+	}
+	for (const [name, value] of Object.entries(values)) {
+		const property = definition.input_schema.properties[name];
+		if (!property) {
+			return `unknown field "${name}"`;
+		}
+		if (value === undefined || value === null) {
+			continue;
+		}
+		const ok = property.type === 'integer' ? Number.isInteger(value) : typeof value === property.type;
+		if (!ok) {
+			return `"${name}" must be ${property.type === 'integer' ? 'an integer' : `a ${property.type}`}`;
+		}
+	}
+	return undefined;
+}
+
+async function callTool(request: LoopRequest, name: string, input: unknown): Promise<ToolOutcome> {
+	const definition = request.tools.find(tool => tool.name === name);
+	if (!definition) {
+		return { ok: false, text: `Unknown tool: ${name}` };
+	}
+	const problem = checkInput(definition, input);
+	if (problem) {
+		return { ok: false, text: `Invalid input: ${problem}` };
+	}
+	const checked = input as ToolInput;
+	request.onStatus(request.describeTool(name, checked));
+	try {
+		return await request.runTool(name, checked);
+	} catch (err) {
+		return { ok: false, text: `Tool failed: ${err instanceof Error ? err.message : String(err)}` };
+	}
+}
+
+async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<LoopResult> {
+	const client = anthropicClient(request.pick);
+	const messages: Anthropic.Beta.BetaMessageParam[] = request.turns.map(turn => ({ role: turn.role, content: turn.content }));
+	// Tool inputs stream as they are written; each is validated before it runs.
+	const tools = request.tools.map(tool => ({ ...tool, input_schema: { ...tool.input_schema, required: [...tool.input_schema.required] }, eager_input_streaming: true }));
+	let text = '';
+	let used = 0;
+	let rounds = 0;
+	for (; ;) {
+		const stream = client.beta.messages.stream({
+			model: request.pick.model,
+			max_tokens: 64000,
+			cache_control: { type: 'ephemeral' },
+			system: [
+				{ type: 'text', text: request.system },
+				{ type: 'text', text: request.workspace, cache_control: { type: 'ephemeral' } },
+			],
+			tools,
+			messages,
+			...claudeOptions(request.pick),
+		}, { signal });
+		stream.on('text', delta => {
+			text += delta;
+			request.onText(delta);
+		});
+		const final = await stream.finalMessage();
+		const usage = final.usage;
+		used += (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.output_tokens ?? 0);
+		request.onUsage(used);
+		if (final.stop_reason === 'refusal') {
+			throw new QuietError(vscode.l10n.t("The model declined this request."));
+		}
+		if (final.stop_reason === 'max_tokens') {
+			request.onNotice(vscode.l10n.t("The answer was cut off at the length limit."));
+			break;
+		}
+		// Thinking and tool blocks go back unchanged.
+		messages.push({ role: 'assistant', content: final.content });
+		// Tool calls run only when the turn stopped for them: any other stop can leave an input cut off.
+		if (final.stop_reason !== 'tool_use') {
+			break;
+		}
+		if (++rounds > request.maxRounds) {
+			request.onNotice(vscode.l10n.t("Stopped after {0} rounds of lookups and edits.", request.maxRounds));
+			break;
+		}
+		const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+		for (const block of final.content) {
+			if (block.type !== 'tool_use') {
+				continue;
+			}
+			const outcome = await callTool(request, block.name, block.input);
+			results.push({ type: 'tool_result', tool_use_id: block.id, content: outcome.text, ...(outcome.ok ? {} : { is_error: true }) });
+			if (signal.aborted) {
+				throw new Anthropic.APIUserAbortError();
+			}
+		}
+		messages.push({ role: 'user', content: results });
+		if (text && !text.endsWith('\n')) {
+			text += '\n\n';
+			request.onText('\n\n');
+		}
+		request.onStatus(vscode.l10n.t("Thinking…"));
+	}
+	return { text, rounds };
+}
+
+async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<LoopResult> {
+	const client = openaiClient(request.pick);
+	const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = request.tools.map(tool => ({
+		type: 'function',
+		function: { name: tool.name, description: tool.description, parameters: { ...tool.input_schema } },
+	}));
+	const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+		{ role: 'system', content: `${request.system}\n\n${request.workspace}` },
+		...request.turns.map(turn => ({ role: turn.role, content: turn.content })),
+	];
+	let text = '';
+	let used = 0;
+	let rounds = 0;
+	for (; ;) {
+		// Streamed: text appears as it comes; tool calls are assembled from their pieces.
+		const stream = await client.chat.completions.create({
+			model: request.pick.model,
+			messages,
+			tools,
+			stream: true,
+			stream_options: { include_usage: true },
+		}, { signal });
+		let content = '';
+		let finish: string | null = null;
+		const calls: { id: string; name: string; arguments: string }[] = [];
+		for await (const chunk of stream) {
+			if (chunk.usage) {
+				used += (chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0);
+				request.onUsage(used);
+			}
+			const choice = chunk.choices?.[0];
+			if (!choice) {
+				continue;
+			}
+			finish = choice.finish_reason ?? finish;
+			const delta = choice.delta;
+			if (delta?.content) {
+				const piece = !content && text && !text.endsWith('\n') ? `\n\n${delta.content}` : delta.content;
+				content += delta.content;
+				text += piece;
+				request.onText(piece);
+			}
+			for (const call of delta?.tool_calls ?? []) {
+				const slot = (calls[call.index] ??= { id: '', name: '', arguments: '' });
+				slot.id = call.id ?? slot.id;
+				slot.name += call.function?.name ?? '';
+				slot.arguments += call.function?.arguments ?? '';
+			}
+		}
+		const list = calls.filter(call => call !== undefined);
+		messages.push({
+			role: 'assistant',
+			content,
+			...(list.length ? { tool_calls: list.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
+		});
+		if (!list.length || finish === 'length') {
+			if (finish === 'length') {
+				request.onNotice(vscode.l10n.t("The answer was cut off at the length limit."));
+			}
+			break;
+		}
+		if (++rounds > request.maxRounds) {
+			request.onNotice(vscode.l10n.t("Stopped after {0} rounds of lookups and edits.", request.maxRounds));
+			break;
+		}
+		for (const call of list) {
+			let input: unknown;
+			let outcome: ToolOutcome;
+			try {
+				input = JSON.parse(call.arguments || '{}');
+				outcome = await callTool(request, call.name, input);
+			} catch {
+				outcome = { ok: false, text: 'Invalid input: the arguments are not valid JSON' };
+			}
+			messages.push({ role: 'tool', tool_call_id: call.id, content: outcome.text });
+			if (signal.aborted) {
+				throw new OpenAI.APIUserAbortError();
+			}
+		}
+		request.onStatus(vscode.l10n.t("Thinking…"));
+	}
+	return { text, rounds };
+}
+
+/** Runs the chat: the model answers, calls tools, sees their results, until it is done. */
+export function agentLoop(request: LoopRequest, token: vscode.CancellationToken): Promise<LoopResult> {
+	return withSignal(token, signal => {
+		request.onStatus(vscode.l10n.t("Thinking…"));
+		return request.pick.provider === 'claude' ? claudeLoop(request, signal) : openaiLoop(request, signal);
+	});
+}
