@@ -9,6 +9,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { StoredFileWorkingCopy, StoredFileWorkingCopyState, IStoredFileWorkingCopyModel, IStoredFileWorkingCopyModelContentChangedEvent, IStoredFileWorkingCopyModelFactory, isStoredFileWorkingCopySaveEvent, IStoredFileWorkingCopySaveEvent } from '../../common/storedFileWorkingCopy.js';
 import { bufferToStream, newWriteableBufferStream, streamToBuffer, VSBuffer, VSBufferReadableStream } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { getLastResolvedFileStat, TestServiceAccessor, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -587,6 +588,21 @@ suite('StoredFileWorkingCopy', function () {
 
 		assert.strictEqual(workingCopy.isDirty(), true);
 		assert.strictEqual(workingCopy.model?.contents, 'changed content');
+	});
+
+	test('resolve keeps a change that is made while the model is being updated', async () => {
+		await workingCopy.resolve();
+		const model = workingCopy.model!;
+		const stat = workingCopy.lastResolvedFileStat;
+		model.update = async () => {
+			await timeout(0);
+			model.updateContents('changed content');
+			throw new CancellationError();
+		};
+
+		await workingCopy.resolve({ forceReadFromFile: true });
+
+		assert.deepStrictEqual({ dirty: workingCopy.isDirty(), contents: model.contents, sameStat: workingCopy.lastResolvedFileStat === stat }, { dirty: true, contents: 'changed content', sameStat: true });
 	});
 
 	test('backup', async () => {

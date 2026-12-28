@@ -222,6 +222,14 @@ export function matchHostKey(entries: KnownHostsEntry[], host: string, port: num
     return { status: 'unknown' };
 }
 
+/**
+ * Keys of other types recorded for the host. A server that is known by one of
+ * them and offers a type that is not recorded may be someone else in between.
+ */
+export function findOtherTypes(entries: KnownHostsEntry[], host: string, port: number, keyType: string, alias?: string): KnownHostsEntry[] {
+    return entries.filter(entry => !entry.revoked && entry.keyType !== keyType && matchesHost(entry, host, port, alias));
+}
+
 export async function appendHostKey(file: string, host: string, port: number, keyType: string, keyBase64: string, alias?: string): Promise<void> {
     const dir = path.dirname(file);
     if (!await fileExists(dir)) {

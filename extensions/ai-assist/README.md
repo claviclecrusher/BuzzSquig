@@ -9,15 +9,16 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Read** answers only.
   - **Search** highlights the related places in yellow and lists them in the chat.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
-  - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message.
+  - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
 - **Commands.** In Edit mode the assistant can ask to run a command, such as the tests. Nothing runs before you press **Run**. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox. On Windows they run in Windows PowerShell with the execution policy `Bypass` for that one command, because Windows otherwise refuses tools that are scripts, such as `npm`.
+- **Files that need your word.** An edit is saved before you review it. In git's own files (`.git`), the settings of the editor (`.vscode`, `*.code-workspace`) and files outside the folder that a symbolic link leads to, that alone can start programs or do harm, so the assistant asks before each change there.
 - **Commands in the background.** What runs long or does not end by itself, such as a training run or a dev server, goes on while you talk about something else. It needs the same approval; **Always Run** is separate for it.
   - The chat panel lists these commands with their time. A click shows the output so far and follows it; the button next to it stops the command (as `Ctrl+C` does at first, then by force).
   - The assistant can look at the output, wait for the command and stop it. It asks before it stops one that it did not start in the same answer.
-  - They go on when the window closes, the editor restarts or the connection to the server is lost, and are listed again afterwards. Restarting the computer they run on ends them. Outputs of commands that ended are deleted after 7 days; the size of an output has no limit.
+  - They go on when the window closes, the editor restarts or the connection to the server is lost, and are listed again afterwards. Restarting the computer they run on ends them. Outputs of commands that ended are deleted after 7 days; of an output of more than 100 MB only the last 10 MB are kept (not on Windows, where it has no limit).
 - **AI edits wait for review.** An edit is applied and saved at once, so the project builds and runs with it (a file with unsaved changes of yours stays unsaved). The editor shows each change with the removed lines in red above the new ones in green.
   - **Accept** and **Reject** appear on the change at the cursor or the mouse. The bar at the bottom of the editor goes through the changes and files and decides about a whole file; the chat panel lists the files and decides about all of them.
   - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
@@ -48,7 +49,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 | `aiAssist.claude.models` | Claude models in the model menu |
 | `aiAssist.claude.effort` | How much Claude thinks before it answers (default `medium`) |
 | `aiAssist.openai.models` | OpenAI models in the model menu (shown once a key is set) |
-| `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`) |
+| `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`). Only in the user or remote settings: a project cannot set it, because the key goes to this address |
 | `aiAssist.local.models` | Local models; empty lists what the server reports |
 | `aiAssist.chat.maxToolRounds` | Rounds of lookups and edits per message (default 30) |
 | `aiAssist.completion.enabled` | Completion while typing (default off) |
@@ -66,6 +67,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
+- `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
 - `src/background.ts` keeps the background commands. Each is a process of its own with a folder in the storage of the extension for its output and exit code, so another window can take it over.
 - `src/notebooks.ts` shows notebooks to the model as numbered cells and finds the cell an edit is about.

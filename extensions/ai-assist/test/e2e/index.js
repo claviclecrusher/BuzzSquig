@@ -172,7 +172,7 @@ async function lookingAround() {
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',
-		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
+		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', '.vscode/settings.json', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
 		'Tool failed: The path is outside the workspace.',
 	]);
 }
@@ -206,6 +206,38 @@ async function commands() {
 		],
 		skipped: false,
 		timedOut: ['Ended: it took too long. The output so far:\n(no output)'],
+	});
+}
+
+async function protectedFiles() {
+	const isWindows = process.platform === 'win32';
+	const config = await onDisk('.git/config');
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Change protected files');
+	await answerCommand('skip');
+	await answerCommand('run');
+	if (!isWindows) {
+		await answerCommand('skip');
+	}
+	await done;
+	const refused = 'The user did not let this file be changed. Go on without it, or say what you need it for.';
+	const applied = (/** @type {string} */ name) => `Applied to ${name} (now lines 2-2). It waits for the user to accept or reject it.`;
+	const results = lastResults(await log('/log/claude'));
+	const changed = await pending();
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	assert.deepStrictEqual({
+		results: isWindows ? results.slice(0, 2) : results,
+		changed,
+		config: await onDisk('.git/config') === config,
+		outside: await onDisk('../outside.txt'),
+		// The settings of a project have no say in where the key goes.
+		baseUrl: vscode.workspace.getConfiguration('aiAssist').get('local.baseUrl'),
+	}, {
+		results: [refused, 'Created .vscode/tasks.json. It waits for the user to accept or reject it.', ...(isWindows ? [] : [refused, applied('generated/inside.txt')])],
+		changed: ['.vscode/tasks.json: new', ...(isWindows ? [] : ['generated/inside.txt: 1 changes +1 -1'])],
+		config: true,
+		outside: 'outside\n',
+		baseUrl: `${mock}/v1`,
 	});
 }
 
@@ -300,6 +332,18 @@ async function goBack() {
 		second: { app: original.replace('Hello', 'First'), extra: false, pending: ['src/app.js: 1 changes +1 -1'] },
 		first: { app: original, pending: [] },
 	});
+
+	// An edit that was refused leaves nothing to go back to: what the user does in the file afterwards stays.
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change nothing', 'edit');
+	const before = await onDisk('README.md');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode('# Mine\n'));
+	await until(async () => await text('README.md') === '# Mine\n');
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	const after = await onDisk('README.md');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode(before));
+	await until(async () => await text('README.md') === before);
+	assert.strictEqual(after, '# Mine\n');
 }
 
 /** The cells of a notebook in its file. @param {string} relative */
@@ -368,6 +412,35 @@ async function notebook() {
 		rejected: { pending: [], disk: before },
 		accepted: { pending: [], disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)'] },
 	});
+	// The next step makes the same changes.
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+}
+
+async function splitCell() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const before = await cellsOnDisk('analysis.ipynb');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
+	await vscode.commands.executeCommand('_aiReview.reveal', file('analysis.ipynb'), false);
+	const inCell = (/** @type {string} */ start) => until(async () => vscode.window.activeTextEditor?.document.getText().startsWith(start));
+	await inCell('# Title');
+	await vscode.commands.executeCommand('aiReview.nextChange');
+	await inCell('x = 10');
+	// The change goes to the new cell.
+	const position = new vscode.Position(0, 4);
+	/** @type {vscode.TextEditor} */ (vscode.window.activeTextEditor).selection = new vscode.Selection(position, position);
+	await vscode.commands.executeCommand('notebook.cell.split');
+	await vscode.workspace.saveAll();
+	const split = await cellsOnDisk('analysis.ipynb');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const rejected = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	assert.deepStrictEqual({ split: split.slice(1, 3), rejected, restored: await cellsOnDisk('analysis.ipynb') }, {
+		split: ['code: x =  > 1\n', 'code: 10\nprint(x)'],
+		rejected: { pending: [], disk: [before[0], 'code: x =  > 1\n', 'code: 1\nprint(x)', ...before.slice(2)] },
+		restored: before,
+	});
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 }
 
 async function newNotebook() {
@@ -382,6 +455,19 @@ async function newNotebook() {
 		pending: [],
 		exists: false,
 	});
+
+	// Accepted cells stay when the rest of the notebook is rejected.
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Create a notebook', 'edit');
+	await vscode.commands.executeCommand('_aiReview.reveal', file('new.ipynb'), false);
+	await until(async () => vscode.window.activeTextEditor?.document.uri.scheme === 'vscode-notebook-cell');
+	await vscode.commands.executeCommand('aiReview.acceptChange');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	// It can be saved a moment later, together with the metadata of the cells.
+	await until(async () => !await exists(file('new.ipynb')) || (await cellsOnDisk('new.ipynb')).length === 1);
+	const kept = { pending: await pending(), exists: await exists(file('new.ipynb')), disk: await cellsOnDisk('new.ipynb').catch(() => undefined) };
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+	assert.deepStrictEqual(kept, { pending: [], exists: true, disk: ['markdown: # New'] });
 }
 
 async function completion() {
@@ -538,7 +624,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, backgroundCommands, messageWhileWorking, stop, goBack, notebook, newNotebook, completion, localSearch, inlineEdit, commitMessage };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, inlineEdit, commitMessage };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

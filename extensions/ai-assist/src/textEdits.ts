@@ -120,6 +120,16 @@ export function plainOutput(output: string): string {
 		.replace(/^.*\r(?!\n)/gm, '');
 }
 
+/**
+ * Whether `relative`, a path in the project, is one of git's own files or of the settings of the editor.
+ * Windows has other ways to write these names: in any case, with dots or spaces at the end, with the
+ * name of a stream, or short (`GIT~1`).
+ */
+export function isSettingsPath(relative: string): boolean {
+	const names = relative.split(/[\\/]/).map(name => name.replace(/:.*$/, '').replace(/[. ]+$/, ''));
+	return names.some(name => /^(\.git|\.vscode|git~\d+|vscode~\d+)$/i.test(name)) || /\.code-workspace$/i.test(names[names.length - 1]);
+}
+
 /** The last `count` lines of `output`, as a terminal would show them. `isCut` tells that it starts in the middle. */
 export function lastLines(output: string, count: number, isCut = false): string {
 	const text = isCut ? output.slice(output.search(/[\r\n]/) + 1) : output;

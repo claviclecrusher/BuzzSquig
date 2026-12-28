@@ -657,6 +657,7 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 		}
 
 		// Update our resolved disk stat
+		const previousResolvedFileStat = this.lastResolvedFileStat;
 		this.updateLastResolvedFileStat({
 			resource: this.resource,
 			name: content.name,
@@ -675,7 +676,18 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 
 		// Update existing model if we had been resolved
 		if (this.isResolved()) {
-			await this.doUpdateModel(content.value);
+			const updated = await this.doUpdateModel(content.value);
+
+			// The model was changed while the contents were being read: keep that
+			// change as one that was not saved, based on the contents from before
+			if (!updated) {
+				this.trace('resolveFromContent() - exit - without updating because file working copy content changed');
+
+				this.lastResolvedFileStat = previousResolvedFileStat;
+				this.setDirty(true);
+
+				return;
+			}
 		}
 
 		// Create new model otherwise
@@ -706,13 +718,24 @@ export class StoredFileWorkingCopy<M extends IStoredFileWorkingCopyModel> extend
 
 	private ignoreDirtyOnModelContentChange = false;
 
-	private async doUpdateModel(contents: VSBufferReadableStream): Promise<void> {
+	/** Returns `false` when the model was not updated because it changed meanwhile. */
+	private async doUpdateModel(contents: VSBufferReadableStream): Promise<boolean> {
 		this.trace('doUpdateModel()');
+
+		const versionId = this.versionId;
 
 		// Update model value in a block that ignores content change events for dirty tracking
 		this.ignoreDirtyOnModelContentChange = true;
 		try {
 			await this.model?.update(contents, CancellationToken.None);
+
+			return true;
+		} catch (error) {
+			if (isCancellationError(error) && versionId !== this.versionId && !this.isReadonly()) {
+				return false;
+			}
+
+			throw error;
 		} finally {
 			this.ignoreDirtyOnModelContentChange = false;
 		}

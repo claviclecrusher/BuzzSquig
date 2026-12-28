@@ -35,6 +35,18 @@ export class AiReviewNotebooks {
 		return this._resolverService.resolve(uri);
 	}
 
+	/** Resolves when the notebook, if it is loaded, is not being loaded again because its file changed. That can replace its cells. */
+	async settled(uri: URI): Promise<void> {
+		if (this._notebookService.getNotebookTextModel(uri)) {
+			const reference = await this.resolve(uri);
+			try {
+				await reference.object.load({ joinReload: true });
+			} finally {
+				reference.dispose();
+			}
+		}
+	}
+
 	/** The notebook of a cell, when it is loaded. */
 	getModel(cell: URI): NotebookTextModel | undefined {
 		const parsed = CellUri.parse(cell);

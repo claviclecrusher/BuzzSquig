@@ -2,6 +2,11 @@ import * as vscode from 'vscode';
 import { padLeft } from '../utils/pad-left';
 import { toString } from '../utils/to-string';
 
+/** Without the token that lets others on the same computer use the server. */
+export function withoutToken(text: string): string {
+    return text.replace(/(connectionToken==|\$(?:ct|SERVER_CONNECTION_TOKEN)=")[\w-]+/g, '$1***');
+}
+
 type LogLevel = 'Trace' | 'Info' | 'Error';
 
 export interface ILogger {
@@ -32,9 +37,9 @@ export class Log {
     }
 
     public logLevel(level: LogLevel, message: string, data?: unknown): void {
-        this.output.appendLine(`[${level} - ${this.now()}] ${message}`);
+        this.output.appendLine(`[${level} - ${this.now()}] ${withoutToken(message)}`);
         if (data) {
-            this.output.appendLine(toString(data));
+            this.output.appendLine(withoutToken(toString(data)));
         }
     }
 

@@ -8,24 +8,36 @@ import { derived, IObservable, observableValue, transaction } from '../../../../
 import { URI } from '../../../../base/common/uri.js';
 import { EditOperation } from '../../../../editor/common/core/editOperation.js';
 import { StringEdit, StringReplacement } from '../../../../editor/common/core/edits/stringEdit.js';
-import { IRange } from '../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
 import { linesDiffComputers } from '../../../../editor/common/diff/linesDiffComputers.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextModel } from '../../../../editor/common/model.js';
-import { offsetEditFromContentChanges, offsetEditFromLineRangeMapping, offsetEditToEditOperations } from '../../../../editor/common/model/textModelStringEdit.js';
+import { offsetEditFromContentChanges, offsetEditToEditOperations } from '../../../../editor/common/model/textModelStringEdit.js';
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { IAiReviewFile, resourceOf } from '../common/aiReview.js';
+import { applyUserEdit, IReviewedText, pieces, withText } from './aiReviewText.js';
 
-/** The original that belonged to a state of the file, for when undo or redo returns to that state. */
-interface IStoredOriginal {
-	readonly text: string;
-	readonly reason: 'edit' | 'reject';
+/** One difference between the original and the file, by its place in both. */
+interface IStoredDifference {
+	readonly originalRange: OffsetRange;
+	readonly originalText: string;
+	readonly modifiedRange: OffsetRange;
+	readonly modifiedText: string;
 }
 
-const maxStoredOriginals = 200;
+/** What waited for review in a state of the file, for when undo or redo returns to that state. */
+interface IStoredState {
+	readonly differences: readonly IStoredDifference[];
+	/** The version of the original that the state belongs to. */
+	readonly originalVersion: number;
+	readonly isNew: boolean;
+	readonly isEdited: boolean;
+}
+
+const maxStoredStates = 200;
 
 /** Follows the AI changes of one file: which there are, and what the file would be without them. */
 export class AiReviewFile extends Disposable implements IAiReviewFile {
@@ -35,6 +47,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private readonly _isNew = observableValue<boolean>(this, false);
 	readonly isNew: IObservable<boolean> = this._isNew;
+
+	private _isEdited = false;
 
 	private readonly _removal = observableValue<boolean>(this, false);
 	/** With text in it, from the user or by undo, the cell is one with changes like any other. */
@@ -49,9 +63,16 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	/** The change being made to the modified model comes from the AI or from a decision about its changes. */
 	private _isOwnChange = false;
 
-	private readonly _storedOriginals = new Map<number /* alternative version id */, IStoredOriginal>();
+	private readonly _storedStates = new Map<number /* alternative version id */, IStoredState>();
+
+	/** The version of the modified text that `_edit` belongs to. */
+	private _version: number;
+	/** What waited in a cell before the user took its end away: a cell that is split loses that to a new cell. */
+	private _beforeCut: IReviewedText | undefined;
 
 	private _diffId = 0;
+	/** The diff that `hunks` comes from. */
+	private _hunksDiffId = 0;
 	private _diff: Promise<void> = Promise.resolve();
 
 	constructor(
@@ -63,8 +84,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	) {
 		super();
 		this._isNew.set(isNew, undefined);
+		this._version = this.modified.getAlternativeVersionId();
 		this.original.setEOL(this.modified.getEndOfLineSequence());
 		this._edit = this._coarseEdit();
+		if (isNew) {
+			this._storeState();
+		}
 		this._register(this.modified.onDidChangeContent(event => this._onDidChangeModified(event)));
 		this._updateDiff();
 	}
@@ -95,7 +120,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		}
 		this.by = by;
 		this._removal.set(false, undefined);
-		return this._applyToModified('edit', [{ range, text: newText }])[0];
+		return this._applyToModified([{ range, text: newText }])[0];
 	}
 
 	/** Takes the text away until the removal of the cell is accepted. */
@@ -109,21 +134,88 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._removal.set(true, undefined);
 	}
 
+	/** Somebody other than the AI changed the new file as well, so that its rejection takes more away than what the AI made. */
+	get isEdited(): boolean {
+		return this._isEdited && this._isNew.get();
+	}
+
+	markEdited(): void {
+		this._isEdited = true;
+	}
+
+	/** Turns the original into the text of the file. */
+	get edit(): StringEdit {
+		return this._edit;
+	}
+
+	/** What waits for review, together with the text. */
+	get reviewed(): IReviewedText {
+		const text = this.modified.getValue();
+		return this._originalIsStale
+			? { text, original: text, edit: StringEdit.empty, isNew: false }
+			: { text, original: this.original.getValue(), edit: this._edit, isNew: this._isNew.get() };
+	}
+
+	/**
+	 * What changed in the file since `edit` led from the original to it, for example by a git pull while no
+	 * window was open, counts as changed by the user.
+	 */
+	takeOver(edit: StringEdit): void {
+		const original = this.original.getValue();
+		this._isEdited ||= edit.apply(original) !== this.modified.getValue();
+		this.adopt(withText({ text: edit.apply(original), original, edit, isNew: this._isNew.get() }, this.modified.getValue()));
+	}
+
+	/** Makes what waits for review in the text as it is now what `reviewed` says. */
+	adopt({ original, edit, isNew }: IReviewedText): void {
+		if (original !== this.original.getValue()) {
+			this._setOriginal(original);
+		}
+		this._originalIsStale = false;
+		this._isNew.set(isNew, undefined);
+		this._edit = edit;
+		this._storeState();
+		this._updateDiff();
+	}
+
+	/** For when undo returns to a version from before the file was followed. */
+	setNothingWaitedIn(version: number): void {
+		this._storedStates.set(version, { differences: [], originalVersion: this.original.getVersionId(), isNew: false, isEdited: false });
+	}
+
+	/** Gives away what waited in `rest`, when that was the end of the text and the user just took it away. */
+	takeCut(rest: string): IReviewedText | undefined {
+		const before = this._beforeCut;
+		this._beforeCut = undefined;
+		const { length } = this.modified.getValue();
+		if (!before || before.text.substring(length) !== rest) {
+			return undefined;
+		}
+		const [kept, taken] = pieces(before, [new OffsetRange(0, length), new OffsetRange(length, before.text.length)]);
+		this.adopt(kept);
+		return taken;
+	}
+
 	/** Goes back to an earlier state. Undo takes that back. */
 	restore(text: string, original: string, isNew: boolean): void {
 		if (this._originalIsStale) {
 			this._setOriginal(this.modified.getValue());
 		}
-		this._applyToModified('edit', [{ range: this.modified.getFullModelRange(), text }]);
+		this._applyToModified([{ range: this.modified.getFullModelRange(), text }]);
 		this._setOriginal(original);
 		this._isNew.set(isNew, undefined);
-		this._storeOriginal('edit');
 		this._edit = this._coarseEdit();
+		this._storeState();
 		this._updateDiff();
 	}
 
+	/** Whether `hunk` is a waiting change of the text as it is now. A hunk stays in `hunks` until the diff of a newer text is known, and its lines are other ones by then. */
+	private _isCurrent(hunk: DetailedLineRangeMapping): boolean {
+		return this._hunksDiffId === this._diffId && this._hunks.get().includes(hunk);
+	}
+
 	acceptHunk(hunk: DetailedLineRangeMapping): boolean {
-		if (!this._hunks.get().includes(hunk)) {
+		if (!this._isCurrent(hunk)) {
 			return false;
 		}
 		if (this._hunks.get().length === 1) {
@@ -131,21 +223,24 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return true;
 		}
 		const { originalRange, modifiedRange } = this._rangesOf(hunk);
-		const before = this.original.getValue();
+		const acceptedRange = this._offsetsIn(this.original, originalRange);
+		this._forgetAccepted(acceptedRange);
+		this._edit = this._edit.decomposeSplit(({ replaceRange }) => acceptedRange.containsRange(replaceRange)).e2;
 		this.original.applyEdits([EditOperation.replace(originalRange, this.modified.getValueInRange(modifiedRange))]);
-		this._onDidAccept(before);
+		this._updateDiff();
 		return true;
 	}
 
 	acceptAll(): void {
-		const before = this.original.getValue();
+		this._forgetAccepted(new OffsetRange(0, this.original.getValueLength()));
 		this._setOriginal(this.modified.getValue());
 		this._isNew.set(false, undefined);
-		this._onDidAccept(before);
+		this._edit = StringEdit.empty;
+		this._updateDiff();
 	}
 
 	rejectHunk(hunk: DetailedLineRangeMapping): boolean {
-		if (!this._hunks.get().includes(hunk)) {
+		if (!this._isCurrent(hunk)) {
 			return false;
 		}
 		this._reject([hunk]);
@@ -157,8 +252,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	private _reject(hunks: readonly DetailedLineRangeMapping[]): void {
-		this._applyToModified('reject', hunks.map(hunk => {
-			const { originalRange, modifiedRange } = this._rangesOf(hunk);
+		const original = this.original.getLinesContent();
+		const modified = this.modified.getLinesContent();
+		this._applyToModified(hunks.map(hunk => {
+			const { originalRange, modifiedRange } = hunk.toRangeMapping2(original, modified);
 			return { range: modifiedRange, text: this.original.getValueInRange(originalRange) };
 		}));
 	}
@@ -167,24 +264,39 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		return hunk.toRangeMapping2(this.original.getLinesContent(), this.modified.getLinesContent());
 	}
 
-	private _onDidAccept(originalBefore: string): void {
-		// Undoing a rejection must bring back only what was rejected, not what is accepted now. Undoing
-		// or redoing the edit of the AI itself has nothing to bring back.
-		const text = this.original.getValue();
-		for (const [version, stored] of this._storedOriginals) {
-			if (stored.reason === 'reject' && stored.text === originalBefore) {
-				this._storedOriginals.set(version, { text, reason: 'reject' });
-			} else {
-				this._storedOriginals.delete(version);
-			}
-		}
-		this._edit = this._coarseEdit();
-		this._updateDiff();
+	private _offsetsIn(model: ITextModel, range: Range): OffsetRange {
+		return new OffsetRange(model.getOffsetAt(range.getStartPosition()), model.getOffsetAt(range.getEndPosition()));
 	}
 
-	private _applyToModified(reason: IStoredOriginal['reason'], edits: { range: IRange; text: string }[]): IRange[] {
+	/**
+	 * What is accepted now must not wait again when undo or redo returns to an earlier state, and
+	 * everything else that waited there must. Where the two cannot be told apart it waits.
+	 */
+	private _forgetAccepted(acceptedRange: OffsetRange): void {
+		const originalVersion = this.original.getVersionId();
+		const accepted = this._differences().filter(({ originalRange }) => acceptedRange.containsRange(originalRange));
+		const acceptedLines = accepted.map(({ originalRange }) => {
+			const last = this.original.getPositionAt(originalRange.endExclusive).lineNumber;
+			return this._offsetsIn(this.original, new Range(this.original.getPositionAt(originalRange.start).lineNumber, 1, last, this.original.getLineMaxColumn(last)));
+		});
+		for (const [version, state] of this._storedStates) {
+			let differences = state.differences;
+			if (state.originalVersion === originalVersion) {
+				differences = differences.filter(({ originalRange }) => !acceptedLines.some(lines => lines.containsRange(originalRange)));
+			} else {
+				for (const { originalText, modifiedText, modifiedRange } of accepted) {
+					const distance = (other: IStoredDifference) => Math.abs(other.modifiedRange.start - modifiedRange.start);
+					const same = differences.filter(other => other.originalText === originalText && other.modifiedText === modifiedText).sort((a, b) => distance(a) - distance(b))[0];
+					differences = differences.filter(other => other !== same);
+				}
+			}
+			this._storedStates.set(version, { ...state, differences, isNew: state.isNew && !acceptedRange.equals(new OffsetRange(0, this.original.getValueLength())) });
+		}
+	}
+
+	private _applyToModified(edits: { range: IRange; text: string }[]): IRange[] {
 		let ranges: IRange[] = [];
-		this._storeOriginal(reason);
+		this._storeState();
 		this.modified.pushStackElement();
 		this._isOwnChange = true;
 		try {
@@ -196,24 +308,33 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._isOwnChange = false;
 		}
 		this.modified.pushStackElement();
-		this._storeOriginal(reason);
+		this._storeState();
 		return ranges;
 	}
 
 	// --- changes by the user
 
 	private _onDidChangeModified(event: IModelContentChangedEvent): void {
+		const previousVersion = this._version;
+		this._version = this.modified.getAlternativeVersionId();
+		this._beforeCut = undefined;
 		if (this._isOwnChange) {
-			this._edit = this._edit.compose(offsetEditFromContentChanges(event.changes));
+			// Without what a rejection put back: that is no change any more, and the user can type in it.
+			this._edit = this._edit.compose(offsetEditFromContentChanges(event.changes)).removeCommonSuffixPrefix(this.original.getValue());
 			this._updateDiff();
 			return;
 		}
 
 		if (event.isUndoing || event.isRedoing) {
-			const stored = this._storedOriginals.get(this.modified.getAlternativeVersionId());
+			const stored = this._storedStates.get(this.modified.getAlternativeVersionId());
 			if (stored) {
-				this._setOriginal(stored.text);
-				this._edit = this._coarseEdit();
+				const modified = this.modified.getValue();
+				const toOriginal = new StringEdit(stored.differences.map(({ modifiedRange, originalText }) => new StringReplacement(modifiedRange, originalText)));
+				this._setOriginal(toOriginal.apply(modified));
+				this._isNew.set(stored.isNew, undefined);
+				this._isEdited = stored.isEdited;
+				this._edit = toOriginal.inverse(modified);
+				this._storeState();
 				this._updateDiff();
 				return;
 			}
@@ -223,6 +344,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return;
 		}
 
+		this._isEdited = true;
 		if (event.isFlush || event.isEolChange) {
 			this.original.setEOL(this.modified.getEndOfLineSequence());
 			this._edit = this._coarseEdit();
@@ -230,10 +352,20 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return;
 		}
 
+		if (this.pending.get() && this.uri !== this.resource) {
+			// The cells next to this one can change together with it, so what waits can become more than the diff tells.
+			const original = this.original.getValue();
+			const text = this._edit.apply(original);
+			this._storeState(previousVersion);
+			if (text.startsWith(this.modified.getValue())) {
+				this._beforeCut = { text, original, edit: this._edit, isNew: this._isNew.get() };
+			}
+		}
+
 		// The changes of one event come from the last to the first and do not overlap, so each can be
 		// taken on its own.
 		for (const change of event.changes) {
-			this._applyUserEdit(offsetEditFromContentChanges([change]));
+			this._applyUserEdit(StringReplacement.replace(OffsetRange.ofStartAndLength(change.rangeOffset, change.rangeLength), change.text));
 		}
 		this._updateDiff();
 	}
@@ -243,14 +375,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 * review, and rejecting an AI change must not take it away. A change inside an AI change becomes
 	 * part of that.
 	 */
-	private _applyUserEdit(userEdit: StringEdit): void {
-		const onOriginal = userEdit.tryRebase(this._edit.inverse(this.original.getValue()));
-		if (onOriginal) {
-			this.original.applyEdits(offsetEditToEditOperations(onOriginal, this.original));
-			this._edit = this._edit.rebaseSkipConflicting(onOriginal);
-		} else {
-			this._edit = this._edit.compose(userEdit);
-		}
+	private _applyUserEdit(userEdit: StringReplacement): void {
+		const { edit, onOriginal } = applyUserEdit({ original: this.original.getValue(), edit: this._edit }, userEdit);
+		this.original.applyEdits(offsetEditToEditOperations(onOriginal, this.original));
+		this._edit = edit;
 	}
 
 	// --- bookkeeping
@@ -261,12 +389,22 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this.original.setEOL(this.modified.getEndOfLineSequence());
 	}
 
-	private _storeOriginal(reason: IStoredOriginal['reason']): void {
-		const version = this.modified.getAlternativeVersionId();
-		this._storedOriginals.delete(version);
-		this._storedOriginals.set(version, { text: this.original.getValue(), reason });
-		if (this._storedOriginals.size > maxStoredOriginals) {
-			this._storedOriginals.delete(this._storedOriginals.keys().next().value!);
+	private _differences(): IStoredDifference[] {
+		const original = this.original.getValue();
+		const modifiedRanges = this._edit.getNewRanges();
+		return this._edit.replacements.map(({ replaceRange, newText }, index) => ({
+			originalRange: replaceRange,
+			originalText: replaceRange.substring(original),
+			modifiedRange: modifiedRanges[index],
+			modifiedText: newText,
+		}));
+	}
+
+	private _storeState(version = this.modified.getAlternativeVersionId()): void {
+		this._storedStates.delete(version);
+		this._storedStates.set(version, { differences: this._differences(), originalVersion: this.original.getVersionId(), isNew: this._isNew.get(), isEdited: this._isEdited });
+		if (this._storedStates.size > maxStoredStates) {
+			this._storedStates.delete(this._storedStates.keys().next().value!);
 		}
 	}
 
@@ -293,7 +431,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private async _computeDiff(id: number): Promise<void> {
 		if (this.original.getValueLength() === this.modified.getValueLength() && this.original.getValue() === this.modified.getValue()) {
-			this._setHunks([]);
+			this._setHunks([], id);
 			return;
 		}
 		const diff = await this._editorWorkerService.computeDiff(this.original.uri, this.modified.uri, {
@@ -308,16 +446,22 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 				ignoreTrimWhitespace: false,
 				computeMoves: false,
 				maxComputationTimeMs: 1000,
-			}).changes);
+			}).changes, id);
 		}
 	}
 
-	private _setHunks(hunks: readonly DetailedLineRangeMapping[]): void {
-		// A diff that ran out of time has no changes within lines: the coarse edit stays.
-		if (hunks.every(hunk => hunk.innerChanges)) {
-			this._edit = offsetEditFromLineRangeMapping(this.original, this.modified, hunks);
-		}
+	private _setHunks(hunks: readonly DetailedLineRangeMapping[], diffId: number): void {
+		this._edit = new StringEdit(hunks.flatMap(hunk => {
+			// A diff that ran out of time has no changes within lines: the lines as a whole are the change.
+			const changes = hunk.innerChanges ?? [this._rangesOf(hunk)];
+			return changes.map(({ originalRange, modifiedRange }) => new StringReplacement(this._offsetsIn(this.original, originalRange), this.modified.getValueInRange(modifiedRange)));
+		}));
 		this._originalIsStale = !hunks.length && !this._isNew.get();
+		this._hunksDiffId = diffId;
+		if (this._storedStates.has(this.modified.getAlternativeVersionId())) {
+			// Now known in more detail.
+			this._storeState();
+		}
 		transaction(tx => this._hunks.set(hunks, tx));
 	}
 }

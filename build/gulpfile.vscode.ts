@@ -220,6 +220,11 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 				if (Object.keys(agentSdks).length > 0) {
 					json.agentSdks = agentSdks;
 				}
+				// The checksums of the remote servers of the same build: { "linux-x64": <SHA-256> }. The editor checks
+				// what it installs on other machines with them. Local dev: not set.
+				if (process.env['REMOTE_SERVER_CHECKSUMS']) {
+					json.serverChecksums = JSON.parse(process.env['REMOTE_SERVER_CHECKSUMS']);
+				}
 				// Stamp dictationRuntime from the per-platform results file
 				// produced by `build/dictation-runtime/produce.ts`. Local dev /
 				// unsupported target: file absent → undefined → not stamped.

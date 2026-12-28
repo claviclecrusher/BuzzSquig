@@ -1,0 +1,142 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { splitLines } from '../../../../base/common/strings.js';
+import { StringEdit, StringReplacement } from '../../../../editor/common/core/edits/stringEdit.js';
+import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
+import { PositionOffsetTransformer } from '../../../../editor/common/core/text/positionToOffset.js';
+import { linesDiffComputers } from '../../../../editor/common/diff/linesDiffComputers.js';
+
+/** A text with changes that wait for review. */
+export interface IReviewedText {
+	readonly text: string;
+	/** The text without the changes. */
+	readonly original: string;
+	/** Turns the original into the text. */
+	readonly edit: StringEdit;
+	/** All of the text is new, and its rejection removes it with what holds it. */
+	readonly isNew: boolean;
+}
+
+/** Applies a change of the user to `original` as well, unless it is inside a waiting change: then it becomes part of that. */
+export function applyUserEdit({ original, edit }: { original: string; edit: StringEdit }, change: StringReplacement): { original: string; edit: StringEdit; onOriginal: StringEdit } {
+	const userEdit = StringEdit.single(change);
+	const onOriginal = userEdit.tryRebase(edit.inverse(original));
+	if (!onOriginal) {
+		return { original, edit: edit.compose(userEdit), onOriginal: StringEdit.empty };
+	}
+	// Next to a waiting change the place in the original does not tell which of the two comes first.
+	const newRanges = edit.getNewRanges();
+	const delta = change.newText.length - change.replaceRange.length;
+	return {
+		original: onOriginal.apply(original),
+		edit: new StringEdit(edit.replacements.map((replacement, index) => change.replaceRange.endExclusive <= newRanges[index].start ? replacement.delta(delta) : replacement)),
+		onOriginal,
+	};
+}
+
+/** The same waiting changes in a text that somebody else changed to `text`. */
+export function withText(reviewed: IReviewedText, text: string): IReviewedText {
+	if (reviewed.text === text) {
+		return reviewed;
+	}
+	if (reviewed.isNew) {
+		return { text, original: '', edit: StringEdit.single(StringReplacement.insert(0, text)), isNew: true };
+	}
+	const offsetsBefore = new PositionOffsetTransformer(reviewed.text);
+	const offsetsAfter = new PositionOffsetTransformer(text);
+	const linesBefore = splitLines(reviewed.text);
+	const linesAfter = splitLines(text);
+	const { changes } = linesDiffComputers.getDefault().computeDiff(linesBefore, linesAfter, { ignoreTrimWhitespace: false, computeMoves: false, maxComputationTimeMs: 1000 });
+	const replacements = changes.flatMap(change => (change.innerChanges ?? [change.toRangeMapping2(linesBefore, linesAfter)]).map(({ originalRange, modifiedRange }) =>
+		new StringReplacement(offsetsBefore.getOffsetRange(originalRange), offsetsAfter.getOffsetRange(modifiedRange).substring(text))));
+	let result: { original: string; edit: StringEdit } = reviewed;
+	// From the last to the first, so that each can be taken on its own.
+	for (const replacement of replacements.reverse()) {
+		result = applyUserEdit(result, replacement);
+	}
+	return { text, original: result.original, edit: result.edit, isNew: false };
+}
+
+/** The same with `eol` as every line break. */
+export function withEol(reviewed: IReviewedText, eol: string): IReviewedText {
+	const convert = (text: string) => text.replace(/\r\n|\n/g, eol);
+	const original = convert(reviewed.original);
+	if (original === reviewed.original && convert(reviewed.text) === reviewed.text) {
+		return reviewed;
+	}
+	let offset = 0;
+	let newOffset = 0;
+	const to = (end: number) => {
+		newOffset += convert(reviewed.original.substring(offset, end)).length;
+		offset = end;
+		return newOffset;
+	};
+	const edit = new StringEdit(reviewed.edit.replacements.map(({ replaceRange, newText }) => {
+		const start = to(replaceRange.start);
+		return new StringReplacement(new OffsetRange(start, to(replaceRange.endExclusive)), convert(newText));
+	}));
+	return { text: edit.apply(original), original, edit, isNew: reviewed.isNew };
+}
+
+/** One text out of several, with `separator` between them. */
+export function join(parts: readonly IReviewedText[], separator: string): IReviewedText {
+	const isNew = parts.every(part => part.isNew);
+	let original = '';
+	const replacements: StringReplacement[] = [];
+	parts.forEach((part, index) => {
+		const isLast = index === parts.length - 1;
+		if (part.isNew) {
+			// The separator is as new as the text.
+			const text = index && !parts.slice(0, index).every(part => part.isNew) ? separator + part.text : isLast ? part.text : part.text + separator;
+			replacements.push(StringReplacement.insert(original.length, text));
+			return;
+		}
+		if (original.length || parts.slice(0, index).some(part => !part.isNew)) {
+			original += separator;
+		}
+		const start = original.length;
+		replacements.push(...part.edit.replacements.map(({ replaceRange, newText }) => new StringReplacement(replaceRange.delta(start), newText)));
+		original += part.original;
+	});
+	const edit = new StringEdit(replacements).normalize();
+	return { text: edit.apply(original), original, edit, isNew };
+}
+
+/** What waits in each of `ranges`, which do not overlap. A change across several of them keeps the text it replaced in the first one. */
+export function pieces({ text, original, edit, isNew }: IReviewedText, ranges: readonly OffsetRange[]): IReviewedText[] {
+	const toOriginal = edit.inverse(original).replacements;
+	const replacements = ranges.map((): StringReplacement[] => []);
+	for (const { replaceRange, newText } of toOriginal) {
+		if (replaceRange.isEmpty) {
+			const index = ranges.findLastIndex(range => range.start <= replaceRange.start && replaceRange.start <= range.endExclusive);
+			replacements[index]?.push(new StringReplacement(replaceRange.delta(-ranges[index].start), newText));
+			continue;
+		}
+		let isFirst = true;
+		ranges.forEach((range, index) => {
+			const common = range.intersect(replaceRange);
+			if (common && !common.isEmpty) {
+				replacements[index].push(new StringReplacement(common.delta(-range.start), isFirst ? newText : ''));
+				isFirst = false;
+			}
+		});
+	}
+	return ranges.map((range, index) => {
+		const piece = range.substring(text);
+		const back = new StringEdit(replacements[index]);
+		return { text: piece, original: back.apply(piece), edit: back.inverse(piece), isNew };
+	});
+}
+
+/** The ranges of texts that follow each other with `separator` between them. */
+export function rangesOf(texts: readonly string[], separator: string): OffsetRange[] {
+	let start = 0;
+	return texts.map(text => {
+		const range = OffsetRange.ofStartAndLength(start, text.length);
+		start = range.endExclusive + separator.length;
+		return range;
+	});
+}

@@ -36,8 +36,12 @@ interface Step {
 	readonly line?: number;
 	/** The command line, for a command. */
 	command?: string;
-	/** What the user is asked about the command. Missing: to run it and wait for it. */
+	/** What the user is asked. Missing: to run the command and wait for it. */
 	kind?: Approval['kind'];
+	/** Why the user is asked about a change to a file. */
+	reason?: string;
+	/** The new text of that change, while the user is asked. */
+	text?: string;
 	/** Where the command runs, when that is not the workspace folder. */
 	folder?: string;
 	/** Of a command: the end of what it printed. */
@@ -61,6 +65,8 @@ interface ChatMessage {
 	readonly mode?: Mode;
 	/** User: what was attached. */
 	readonly references?: readonly Reference[];
+	/** User: the files with project rules that went along, when they are others than before. */
+	rules?: readonly string[];
 	/** User: what the editor showed when the message was sent. */
 	readonly context?: string;
 	/** Assistant: the model that answered. */
@@ -230,12 +236,21 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.view?.webview.postMessage(message);
 	}
 
+	/** The messages the webview has. */
+	private shown: readonly ChatMessage[] = [];
+
 	private async postState(): Promise<void> {
 		await this.loaded;
 		const [models, model] = await Promise.all([this.settings.choices(), this.settings.current('chat')]);
+		// Only what is new: a long conversation has megabytes, and over SSH they come from the server.
+		const history = this.history.slice();
+		const changed = history.findIndex((message, index) => message !== this.shown[index]);
+		const kept = changed < 0 ? history.length : changed;
+		this.shown = history;
 		this.post({
 			type: 'state',
-			history: this.history,
+			kept,
+			history: history.slice(kept).map(forWebview),
 			live: this.running?.answer,
 			queue: this.running?.queue.map(draft => draft.text) ?? [],
 			activeFile: this.activeFile(),
@@ -412,6 +427,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private async onMessage(message: FromView): Promise<void> {
 		switch (message.type) {
 			case 'ready':
+				this.shown = [];
 				await this.postState();
 				break;
 			case 'send':
@@ -749,6 +765,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			const withCommands = canRunCommands(this.context);
 			const folders = vscode.workspace.workspaceFolders ?? [];
 			const [workspace, rules] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri))]);
+			this.showRules(run, rules?.files ?? []);
 			await agentLoop({
 				pick,
 				system: chatPrompt,
@@ -786,6 +803,17 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (isCurrent()) {
 			this.running = undefined;
 			await this.postState();
+		}
+	}
+
+	/** Shows which files with project rules go along: they come from the project, and the assistant follows them. */
+	private showRules(run: Run, files: readonly string[]): void {
+		const shown = run.history.findLast(message => message.rules)?.rules ?? [];
+		const question = run.history[run.history.length - 1];
+		if (question?.role === 'user' && files.join('\n') !== shown.join('\n')) {
+			// A new object: the webview has the old one.
+			run.history[run.history.length - 1] = { ...question, rules: files };
+			this.postState();
 		}
 	}
 
@@ -845,11 +873,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			log: run.log,
 			token: run.source.token,
 			willChange: uri => this.keepSnapshot(run, uri),
-			approve: ({ kind, command, folder }) => {
+			approve: async ({ kind, command, folder, reason, text }) => {
 				step.command = command;
 				step.kind = kind;
 				step.folder = folder;
-				return this.approve(run, step, update);
+				step.reason = reason;
+				step.text = text;
+				const allowed = await this.approve(run, step, update);
+				step.text = undefined;
+				update();
+				return allowed;
 			},
 			hasMessage: () => run.queue.length > 0,
 			onOutput: output => {
@@ -873,20 +906,29 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return outcome;
 	}
 
-	/** Keeps `uri` as it is before the first change that comes from the current user message. */
-	private async keepSnapshot(run: Run, uri: vscode.Uri): Promise<void> {
-		if (!run.messageId || run.snapshots.some(snapshot => snapshot.uri === uri.toString())) {
-			return;
+	/**
+	 * Keeps `uri` as it is before the first change that comes from the current user message. Returns how to
+	 * forget it when the change was not made: going back would take away what the user does in the file.
+	 */
+	private async keepSnapshot(run: Run, uri: vscode.Uri): Promise<() => Promise<void>> {
+		const { messageId, snapshots } = run;
+		if (!messageId || snapshots.some(snapshot => snapshot.uri === uri.toString())) {
+			return async () => { };
 		}
-		run.snapshots.push({ uri: uri.toString(), state: await this.pending.snapshot(uri) });
-		await this.store.saveCheckpoint(run.chat, run.messageId, run.snapshots);
+		const snapshot: FileSnapshot = { uri: uri.toString(), state: await this.pending.snapshot(uri) };
+		snapshots.push(snapshot);
+		await this.store.saveCheckpoint(run.chat, messageId, snapshots);
+		return async () => {
+			snapshots.splice(snapshots.indexOf(snapshot), 1);
+			await this.store.saveCheckpoint(run.chat, messageId, snapshots);
+		};
 	}
 
-	// --- commands that need the user's word
+	// --- commands and changes that need the user's word
 
 	private async approve(run: Run, step: Step, update: () => void): Promise<boolean> {
 		// The folder counts too: the same command does something else elsewhere.
-		if (step.kind !== 'stop' && this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(commandKey(step))) {
+		if (canAlwaysRun(step) && this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(commandKey(step))) {
 			return true;
 		}
 		step.state = 'waiting';
@@ -910,7 +952,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	async answerCommand(answer: CommandAnswer, id?: number): Promise<boolean> {
 		for (const [step, resolve] of this.running?.questions ?? []) {
 			if (id === undefined || step.id === id) {
-				if (answer === 'always' && step.kind !== 'stop') {
+				if (answer === 'always' && canAlwaysRun(step)) {
 					const allowed = this.context.workspaceState.get<string[]>(allowedCommandsKey, []);
 					await this.context.workspaceState.update(allowedCommandsKey, [...allowed, commandKey(step)]);
 				}
@@ -927,11 +969,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		vscode.window.showInformationMessage(vscode.l10n.t("AI Assist asks again before every command in this workspace."));
 	}
 
-	/** Tells on the icon of the panel that a command waits, for when the panel is not visible. */
+	/** Tells on the icon of the panel that a question waits, for when the panel is not visible. */
 	private updateBadge(): void {
 		if (this.view) {
 			const waiting = this.running?.questions.size ?? 0;
-			this.view.badge = waiting ? { value: waiting, tooltip: vscode.l10n.t("A command waits for your approval") } : undefined;
+			this.view.badge = waiting ? { value: waiting, tooltip: vscode.l10n.t("The assistant waits for your approval") } : undefined;
 		}
 		vscode.commands.executeCommand('setContext', 'aiAssist.commandWaiting', !!this.running?.questions.size);
 	}
@@ -989,12 +1031,23 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 }
 
+/** A message without what the webview does not show: the text of the attached files. */
+function forWebview(message: ChatMessage): ChatMessage {
+	return message.references?.some(reference => reference.text !== undefined && reference.kind !== 'terminal')
+		? { ...message, references: message.references.map(reference => reference.kind === 'terminal' ? reference : { ...reference, text: undefined }) }
+		: message;
+}
+
 function newAnswer(): ChatMessage {
 	return { role: 'assistant', content: '', parts: [], notices: [] };
 }
 
 function newLog(): ToolLog {
 	return { edited: new Map(), marks: [], started: new Set() };
+}
+
+function canAlwaysRun({ kind }: Step): boolean {
+	return kind !== 'stop' && kind !== 'change';
 }
 
 /** What Always Run allows. In the background a command has no time limit, so that is allowed on its own. */

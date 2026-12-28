@@ -226,7 +226,15 @@ button.file:hover {
 	gap: 4px 10px;
 }
 
-.edited .label {
+.rules {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 10px;
+	margin-top: 4px;
+}
+
+.edited .label,
+.rules .label {
 	color: var(--vscode-descriptionForeground);
 }
 
@@ -686,6 +694,11 @@ summary {
 	white-space: pre-wrap;
 }
 
+.step .reason {
+	margin: 4px 0;
+	white-space: normal;
+}
+
 .step .command-line {
 	color: var(--vscode-foreground);
 }
@@ -715,6 +728,10 @@ summary {
 
 .message.user .meta button {
 	opacity: 0;
+}
+
+.messages.busy .message.user .meta button {
+	display: none;
 }
 
 .message.user:hover .meta button, .message.user .meta button:focus-visible {

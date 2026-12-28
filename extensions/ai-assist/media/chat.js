@@ -265,11 +265,18 @@
 		if (step.problem) {
 			line.title = step.problem;
 		}
-		if (!step.command) {
+		const asksForChange = step.kind === 'change' && step.state === 'waiting';
+		if (!step.command && !asksForChange) {
 			return node;
 		}
 		node.classList.add('command');
-		node.append(el('pre', { class: 'command-line' }, [el('code', {}, [step.command])]));
+		if (asksForChange) {
+			node.append(el('div', { class: 'reason' }, [step.reason]));
+		}
+		const text = asksForChange ? step.text : step.command;
+		if (text) {
+			node.append(el('pre', { class: 'command-line' }, [el('code', {}, [text])]));
+		}
 		if (step.state === 'waiting') {
 			/** @param {string} label @param {string} answer @param {string} title @param {string} [kind] */
 			const button = (label, answer, title, kind) => {
@@ -280,6 +287,9 @@
 			node.append(el('div', { class: 'question' }, step.kind === 'stop' ? [
 				button('Stop It', 'run', 'End this command with everything it started', 'primary'),
 				button('Let It Run', 'skip', 'The command goes on'),
+			] : asksForChange ? [
+				button('Allow', 'run', 'Make this one change; you can still reject it afterwards', 'primary'),
+				button('Skip', 'skip', 'Do not change the file; the assistant goes on without it'),
 			] : [
 				button('Run', 'run', step.kind === 'background' ? 'Start this command; it goes on until it ends or you stop it, also when the window is closed' : 'Run this command once', 'primary'),
 				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),
@@ -345,11 +355,15 @@
 				node.append(el('div', { class: 'chips' }, message.references.map((/** @type {any} */ reference) => el('span', { class: 'attached' }, [referenceLabel(reference)]))));
 			}
 			node.append(el('div', { class: 'text' }, [message.content]));
+			if (message.rules?.length) {
+				node.append(el('div', { class: 'rules', title: 'The assistant follows what these files say about working on the project' }, [el('span', { class: 'label' }, ['Rules']), ...message.rules.map((/** @type {string} */ path) => fileLink(path))]));
+			}
 			const meta = el('div', { class: 'meta' });
 			if (message.mode && message.mode !== 'edit') {
 				meta.append(el('span', {}, [modeNames[/** @type {'read'|'search'} */ (message.mode)] ?? message.mode]));
 			}
-			if (!state.busy && message.id) {
+			if (message.id) {
+				// Hidden while an answer is written.
 				const restore = el('button', { class: 'small text', title: 'Put the files back to before this message and edit the message' }, ['↩ Go back here']);
 				restore.addEventListener('click', () => vscode.postMessage({ type: 'restore', index }));
 				meta.append(restore);
@@ -647,8 +661,24 @@
 		}
 	}
 
-	function render() {
-		messages.replaceChildren();
+	/** What shows the messages of the conversation. @type {HTMLElement[]} */
+	let shown = [];
+
+	/** Shows the state. The first `kept` messages are as they were. @param {number} kept */
+	function render(kept) {
+		messages.classList.toggle('busy', state.busy);
+		// The last one can have a button to go on: the one that was last and the one that is now are made again.
+		const nodes = shown.slice(0, Math.max(0, Math.min(kept, shown.length - 1, state.history.length - 1)));
+		for (let index = nodes.length; index < state.history.length; index++) {
+			nodes.push(renderMessage(state.history[index], index));
+		}
+		for (const node of [...messages.children]) {
+			if (!nodes.includes(/** @type {HTMLElement} */(node))) {
+				node.remove();
+			}
+		}
+		messages.append(...nodes.filter(node => node.parentElement !== messages));
+		shown = nodes;
 		if (!state.history.length && !state.busy) {
 			const empty = el('div', { class: 'empty' }, [
 				icon('sparkle'),
@@ -672,7 +702,6 @@
 			}
 			messages.append(empty);
 		}
-		state.history.forEach((message, index) => messages.append(renderMessage(message, index)));
 		if (state.busy) {
 			messages.append(live);
 			resetLive(state.live);
@@ -854,11 +883,16 @@
 		const message = event.data;
 		switch (message.type) {
 			case 'state':
+				message.history = [...state.history.slice(0, message.kept), ...message.history];
+				if (JSON.stringify(message.models) !== JSON.stringify(state.models)) {
+					// Their names are in the messages.
+					message.kept = 0;
+				}
 				state = message;
 				if (!state.busy) {
 					setStatus('');
 				}
-				render();
+				render(message.kept);
 				break;
 			case 'delta':
 				setStatus('');

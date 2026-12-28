@@ -96,6 +96,8 @@ export type ServerInstallOptions = {
     serverValidation: ServerValidation;
     serverPlatform: Platform;
     serverArch: Architecture;
+    /** SHA-256 of the archive of the server. Without it the archive is not checked. */
+    serverChecksum?: string;
     scriptPreventExit: boolean;
     localServerDownload: 'auto' | 'always' | 'off';
 };
@@ -276,6 +278,16 @@ export async function installCodeServer(
     );
 }
 
+/** The install script without what the variables of SendEnv hold, which can be secrets. */
+function withoutValues(script: string, variables: Record<string, string>): string {
+    for (const value of Object.values(variables).filter(value => value)) {
+        for (const quoted of [value.replace(/"/g, '\\"'), value.replace(/"/g, '`"')]) {
+            script = script.replaceAll(`="${quoted}"`, '="***"');
+        }
+    }
+    return script;
+}
+
 async function runInstallScript(
     conn: SSHClient,
     platform: string | undefined,
@@ -289,7 +301,7 @@ async function runInstallScript(
     if (platform === 'windows') {
         const installServerScript = generatePowerShellInstallScript(installOptions);
 
-        logger.trace('Server install command:', installServerScript);
+        logger.trace('Server install command:', withoutValues(installServerScript, installOptions.sendEnvVars));
 
         const installDir = `$HOME\\${vscodeServerConfig.serverDataFolderName}\\install`;
         const installScript = `${installDir}\\${vscodeServerConfig.commit}.ps1`;
@@ -330,7 +342,7 @@ async function runInstallScript(
     } else {
         const installServerScript = generateBashInstallScript(installOptions);
 
-        logger.trace('Server install command:', installServerScript);
+        logger.trace('Server install command:', withoutValues(installServerScript, installOptions.sendEnvVars));
         // Use base64 encoding to avoid shell quoting issues across different login shells (bash, csh, tcsh, fish).
         // csh cannot handle multi-line strings inside single quotes with -c, so piping via base64 is the most portable approach.
         const base64Script = Buffer.from(installServerScript).toString('base64');
@@ -469,7 +481,7 @@ export function parseServerInstallOutput(str: string, scriptId: string): { [k: s
     return resultMap;
 }
 
-export function generateBashInstallScript({ id, quality, version, commit, release, extensionIds, envVariables, sendEnvVars, useSocketPath, serverApplicationName, serverDataFolderName, serverDownloadUrlTemplate, customInstallPath, serverValidation, serverPlatform, serverArch, scriptPreventExit, localServerDownload }: ServerInstallOptions): string {
+export function generateBashInstallScript({ id, quality, version, commit, release, extensionIds, envVariables, sendEnvVars, useSocketPath, serverApplicationName, serverDataFolderName, serverDownloadUrlTemplate, customInstallPath, serverValidation, serverPlatform, serverArch, serverChecksum, scriptPreventExit, localServerDownload }: ServerInstallOptions): string {
     const extensions = extensionIds.map(extId => '--install-extension ' + extId).join(' ');
     const serverDataDir = customInstallPath
         ? customInstallPath.replace(/^~(?=\/|$)/, '$HOME')
@@ -496,9 +508,9 @@ export function generateBashInstallScript({ id, quality, version, commit, releas
         ENV_VAR_LINES: envVarLines,
         SEND_ENV_VAR_LINES: sendEnvVarLines,
         MODIFY_PRODUCT_JSON: serverValidation === 'force' ? 'true' : 'false',
-        SERVER_CONNECTION_TOKEN: crypto.randomUUID(),
         SERVER_PLATFORM: serverPlatform,
         SERVER_ARCH: serverArch,
+        SERVER_CHECKSUM: serverChecksum ?? '',
         SCRIPT_PREVENT_EXIT: String(scriptPreventExit),
         LOCAL_SERVER_DOWNLOAD: localServerDownload
     });
@@ -647,6 +659,8 @@ export async function buildServerInstallOptions(
             serverValidation: vscodeServerConfig.serverValidation,
             serverPlatform: detectedPlatform,
             serverArch: detectedArch,
+            // Another server than the one of this editor is only wanted when it is not validated.
+            serverChecksum: vscodeServerConfig.serverValidation === 'strict' ? vscodeServerConfig.serverChecksums?.[`${detectedPlatform}-${detectedArch}`] : undefined,
             scriptPreventExit,
             localServerDownload
         },

@@ -33,7 +33,7 @@
   "scripts": {
     "compile": "gulp compile-extension:ai-assist",
     "watch": "gulp watch-extension:ai-assist",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.*"
   },
   "contributes": {
     "viewsContainers": {
@@ -286,7 +286,8 @@
         "aiAssist.local.baseUrl": {
           "type": "string",
           "default": "http://localhost:11434/v1",
-          "description": "Address of a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp)."
+          "scope": "machine",
+          "description": "Address of a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp). A project cannot set it, because the key goes to this address."
         },
         "aiAssist.local.models": {
           "type": "array",
