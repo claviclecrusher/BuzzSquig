@@ -95,6 +95,8 @@ export interface IAiReviewSnapshot {
 	/** The file without the changes that waited for review, when there were any. */
 	readonly original: string | undefined;
 	readonly isNew: boolean;
+	/** Somebody other than the AI changed the new file as well. */
+	readonly isEdited?: boolean;
 	readonly by: string;
 	/** Of a notebook: its cells with changes that waited for review. */
 	readonly cells?: readonly IAiReviewCellState[];
@@ -107,6 +109,7 @@ export interface IAiReviewCellState {
 	readonly text: string;
 	readonly original: string;
 	readonly isNew: boolean;
+	readonly isEdited?: boolean;
 	readonly isRemoved: boolean;
 	readonly by: string;
 }
@@ -149,6 +152,7 @@ export interface IAiReviewService {
 	rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean>;
 	/** Accepts every change of a file on the disk, or of one cell. */
 	acceptFile(uri: URI): Promise<void>;
+	/** Rejects every change of a file on the disk, or of one cell. Asks first when that deletes a file with changes of the user. */
 	rejectFile(uri: URI): Promise<void>;
 	acceptAll(): Promise<void>;
 	rejectAll(): Promise<void>;
