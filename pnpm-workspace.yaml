@@ -6,8 +6,6 @@ packages:
   - extensions
   - extensions/ai-assist
   - extensions/configuration-editing
-  - extensions/copilot
-  - extensions/copilot/chat-lib
   - extensions/css-language-features
   - extensions/css-language-features/server
   - extensions/debug-auto-launch
@@ -31,7 +29,6 @@ packages:
   - extensions/markdown-math
   - extensions/merge-conflict
   - extensions/mermaid-markdown-features
-  - extensions/microsoft-authentication
   - extensions/notebook-renderers
   - extensions/npm
   - extensions/pdf-preview
@@ -40,7 +37,6 @@ packages:
   - extensions/search-result
   - extensions/simple-browser
   - extensions/terminal-suggest
-  - extensions/tunnel-forwarding
   - extensions/typescript-language-features
   - extensions/vscode-api-tests
   - extensions/vscode-colorize-perf-tests
@@ -163,7 +159,6 @@ overrides:
   '@vscode/web-editors@0.0.2-150>@vscode/hubrpc': 0.0.2-54
   '@vscode/web-editors@0.0.2-104>@vscode/hubrpc': 0.0.2-54
   '@vscode/web-editors@0.0.2-41>@vscode/hubrpc': 0.0.2-15
-  '@azure/msal-node-extensions@5.3.2>keytar': file:extensions/microsoft-authentication/packageMocks/keytar
   # pdf.js needs a native canvas only in Node.js; the PDF preview runs it in a webview
   'pdfjs-dist>@napi-rs/canvas': '-'
 # @vscode/extension-telemetry requires @microsoft/applicationinsights-common without declaring it. Each

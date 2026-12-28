@@ -22,8 +22,6 @@ export const workspaceMembers = [
 	'extensions',
 	'extensions/ai-assist',
 	'extensions/configuration-editing',
-	'extensions/copilot',
-	'extensions/copilot/chat-lib',
 	'extensions/css-language-features',
 	'extensions/css-language-features/server',
 	'extensions/debug-auto-launch',
@@ -47,7 +45,6 @@ export const workspaceMembers = [
 	'extensions/markdown-math',
 	'extensions/merge-conflict',
 	'extensions/mermaid-markdown-features',
-	'extensions/microsoft-authentication',
 	'extensions/notebook-renderers',
 	'extensions/npm',
 	'extensions/pdf-preview',
@@ -56,7 +53,6 @@ export const workspaceMembers = [
 	'extensions/search-result',
 	'extensions/simple-browser',
 	'extensions/terminal-suggest',
-	'extensions/tunnel-forwarding',
 	'extensions/typescript-language-features',
 	'extensions/vscode-api-tests',
 	'extensions/vscode-colorize-perf-tests',
@@ -85,7 +81,6 @@ export const workspaceMembers = [
  */
 export const layoutRoots = [
 	'extensions',
-	'extensions/copilot',
 ];
 
 /**
