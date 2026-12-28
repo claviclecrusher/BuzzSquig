@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { BackgroundCommands } from './background';
 import { ChatView } from './chatView';
@@ -45,7 +46,18 @@ async function setApiKey(settings: Settings): Promise<boolean> {
 	return true;
 }
 
+/** Conversations, earlier states of files and outputs of commands are kept there: not for other users of a server. */
+async function keepStoragePrivate({ globalStorageUri }: vscode.ExtensionContext): Promise<void> {
+	try {
+		await fs.promises.mkdir(globalStorageUri.fsPath, { recursive: true });
+		await fs.promises.chmod(globalStorageUri.fsPath, 0o700);
+	} catch (error) {
+		console.error('[ai-assist] could not make the storage private', error);
+	}
+}
+
 export function activate(context: vscode.ExtensionContext): void {
+	keepStoragePrivate(context);
 	const settings = new Settings(context, listModels);
 	const pending = new PendingEdits();
 	const marks = new Marks();

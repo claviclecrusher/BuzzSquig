@@ -265,11 +265,18 @@
 		if (step.problem) {
 			line.title = step.problem;
 		}
-		if (!step.command) {
+		const asksForChange = step.kind === 'change' && step.state === 'waiting';
+		if (!step.command && !asksForChange) {
 			return node;
 		}
 		node.classList.add('command');
-		node.append(el('pre', { class: 'command-line' }, [el('code', {}, [step.command])]));
+		if (asksForChange) {
+			node.append(el('div', { class: 'reason' }, [step.reason]));
+		}
+		const text = asksForChange ? step.text : step.command;
+		if (text) {
+			node.append(el('pre', { class: 'command-line' }, [el('code', {}, [text])]));
+		}
 		if (step.state === 'waiting') {
 			/** @param {string} label @param {string} answer @param {string} title @param {string} [kind] */
 			const button = (label, answer, title, kind) => {
@@ -280,6 +287,9 @@
 			node.append(el('div', { class: 'question' }, step.kind === 'stop' ? [
 				button('Stop It', 'run', 'End this command with everything it started', 'primary'),
 				button('Let It Run', 'skip', 'The command goes on'),
+			] : asksForChange ? [
+				button('Allow', 'run', 'Make this one change; you can still reject it afterwards', 'primary'),
+				button('Skip', 'skip', 'Do not change the file; the assistant goes on without it'),
 			] : [
 				button('Run', 'run', step.kind === 'background' ? 'Start this command; it goes on until it ends or you stop it, also when the window is closed' : 'Run this command once', 'primary'),
 				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),

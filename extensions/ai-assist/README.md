@@ -14,6 +14,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
 - **Commands.** In Edit mode the assistant can ask to run a command, such as the tests. Nothing runs before you press **Run**. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox. On Windows they run in Windows PowerShell with the execution policy `Bypass` for that one command, because Windows otherwise refuses tools that are scripts, such as `npm`.
+- **Files that need your word.** An edit is saved before you review it. In git's own files (`.git`), the settings of the editor (`.vscode`, `*.code-workspace`) and files outside the folder that a symbolic link leads to, that alone can start programs or do harm, so the assistant asks before each change there.
 - **Commands in the background.** What runs long or does not end by itself, such as a training run or a dev server, goes on while you talk about something else. It needs the same approval; **Always Run** is separate for it.
   - The chat panel lists these commands with their time. A click shows the output so far and follows it; the button next to it stops the command (as `Ctrl+C` does at first, then by force).
   - The assistant can look at the output, wait for the command and stop it. It asks before it stops one that it did not start in the same answer.
@@ -48,7 +49,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 | `aiAssist.claude.models` | Claude models in the model menu |
 | `aiAssist.claude.effort` | How much Claude thinks before it answers (default `medium`) |
 | `aiAssist.openai.models` | OpenAI models in the model menu (shown once a key is set) |
-| `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`) |
+| `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`). Only in the user or remote settings: a project cannot set it, because the key goes to this address |
 | `aiAssist.local.models` | Local models; empty lists what the server reports |
 | `aiAssist.chat.maxToolRounds` | Rounds of lookups and edits per message (default 30) |
 | `aiAssist.completion.enabled` | Completion while typing (default off) |
@@ -66,6 +67,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
+- `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
 - `src/background.ts` keeps the background commands. Each is a process of its own with a folder in the storage of the extension for its output and exit code, so another window can take it over.
 - `src/notebooks.ts` shows notebooks to the model as numbered cells and finds the cell an edit is about.

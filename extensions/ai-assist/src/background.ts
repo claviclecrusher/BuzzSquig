@@ -8,7 +8,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { environment, isWindows, powerShellScript, shell } from './commands';
+import { environment, isWindows, powerShell, powerShellScript, shell } from './commands';
 import { duration, lastLines } from './textEdits';
 
 // Commands that go on in the background, such as a training run or a dev server. They belong to the
@@ -87,7 +87,7 @@ async function identify(pid: number): Promise<string | undefined> {
 			return fields[0] === 'Z' ? undefined : `${boot.trim()} ${fields[19]}`;
 		}
 		return isWindows
-			? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`])
+			? await run(powerShell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`])
 			: await run('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, LC_ALL: 'C' } });
 	} catch {
 		return undefined;
@@ -276,6 +276,12 @@ export class BackgroundCommands implements vscode.Disposable {
 		for (const entry of ended) {
 			this.tell(entry.view);
 		}
+		for (const { stored } of found) {
+			if (stored.stopRequested && !stored.end) {
+				// The window that was stopping it closed before it was gone.
+				this.stop(stored.id).catch(error => console.error('[ai-assist] could not stop a background command', error));
+			}
+		}
 	}
 
 	/** Looks after the running commands once a second, as long as there are any. */
@@ -386,6 +392,10 @@ export class BackgroundCommands implements vscode.Disposable {
 			if (!entry.stored.end && await identify(pid) !== identity) {
 				// What is left of its group are dead processes that nobody clears away.
 				entry.stored.end = { state: 'stopped', at: Date.now() };
+				await entry.write();
+			} else if (!entry.stored.end) {
+				// It could not be ended: it shows as running again, and can be stopped again.
+				entry.stored.stopRequested = false;
 				await entry.write();
 			}
 		}
@@ -542,10 +552,10 @@ async function startOnUnix(command: string, folder: string, files: Files): Promi
 async function startOnWindows(command: string, folder: string, files: Files): Promise<{ readonly pid: number; readonly identity: string }> {
 	// With the mark at the start: without it Windows PowerShell takes the file for one in the old code page.
 	await fs.promises.writeFile(files.script, `\ufeff${powerShellScript(command)}\n`);
-	const line = '/d /v:on /s /c "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "!AI_ASSIST_SCRIPT!" <nul >"!AI_ASSIST_LOG!" 2>&1 & (echo !errorlevel!)>"!AI_ASSIST_EXIT!.new" & move /y "!AI_ASSIST_EXIT!.new" "!AI_ASSIST_EXIT!" >nul"';
-	const started = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$p = Start-Process -FilePath $env:ComSpec -ArgumentList $env:AI_ASSIST_LINE -WindowStyle Hidden -PassThru -ErrorAction Stop; "$($p.Id) $($p.StartTime.ToFileTimeUtc())"'], {
+	const line = '/d /v:on /s /c ""!AI_ASSIST_POWERSHELL!" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "!AI_ASSIST_SCRIPT!" <nul >"!AI_ASSIST_LOG!" 2>&1 & (echo !errorlevel!)>"!AI_ASSIST_EXIT!.new" & move /y "!AI_ASSIST_EXIT!.new" "!AI_ASSIST_EXIT!" >nul"';
+	const started = await run(powerShell, ['-NoProfile', '-NonInteractive', '-Command', '$p = Start-Process -FilePath $env:ComSpec -ArgumentList $env:AI_ASSIST_LINE -WindowStyle Hidden -PassThru -ErrorAction Stop; "$($p.Id) $($p.StartTime.ToFileTimeUtc())"'], {
 		cwd: folder,
-		env: { ...environment(), AI_ASSIST_LINE: line, AI_ASSIST_SCRIPT: files.script, AI_ASSIST_LOG: files.log, AI_ASSIST_EXIT: files.exit },
+		env: { ...environment(), AI_ASSIST_LINE: line, AI_ASSIST_POWERSHELL: powerShell, AI_ASSIST_SCRIPT: files.script, AI_ASSIST_LOG: files.log, AI_ASSIST_EXIT: files.exit },
 	});
 	const [, pid, identity] = /^(\d+) (\d+)$/m.exec(started) ?? [];
 	if (!pid) {

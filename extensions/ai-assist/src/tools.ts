@@ -9,7 +9,8 @@ import { BackgroundCommands, describeBackground } from './background';
 import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
 import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
-import { PendingEdits } from './pendingEdits';
+import { EditResult, PendingEdits } from './pendingEdits';
+import { protectedReason } from './protectedFiles';
 import { findUnique, keepEnds, numberedLines } from './textEdits';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
@@ -37,11 +38,15 @@ export interface ToolLog {
 
 /** Something the user has to agree to. */
 export interface Approval {
-	/** Run a command and wait for it, let one run in the background, or stop one that does. */
-	readonly kind: 'run' | 'background' | 'stop';
-	readonly command: string;
+	/** Run a command and wait for it, let one run in the background, stop one that does, or change a file. */
+	readonly kind: 'run' | 'background' | 'stop' | 'change';
+	readonly command?: string;
 	/** Where it runs, when that is not the workspace folder. */
-	readonly folder: string;
+	readonly folder?: string;
+	/** Why the user is asked about a change. */
+	readonly reason?: string;
+	/** The new text of a change. */
+	readonly text?: string;
 }
 
 /** What a tool call has to do with the chat it is made for. */
@@ -50,8 +55,8 @@ export interface ToolCall {
 	readonly by: string;
 	readonly log: ToolLog;
 	readonly token: vscode.CancellationToken;
-	/** Called before a file is changed or created. */
-	willChange(uri: vscode.Uri): Promise<void>;
+	/** Called before a file is changed or created. When that then does not happen, the result has to be called. */
+	willChange(uri: vscode.Uri): Promise<() => Promise<void>>;
 	/** Asks the user. */
 	approve(approval: Approval): Promise<boolean>;
 	/** What a running command printed so far. */
@@ -584,6 +589,24 @@ export class WorkspaceTools {
 		return lines.join('\n') + (more ? `\n(… and ${more} more)` : '');
 	}
 
+	/** Makes a change to `uri` that the user can go back from, after asking them where that is needed. */
+	private async change(uri: vscode.Uri, text: string, call: ToolCall, make: () => Promise<EditResult>): Promise<EditResult> {
+		const reason = await protectedReason(uri);
+		if (reason && !await call.approve({ kind: 'change', reason, text })) {
+			return { ok: false, message: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
+		}
+		const didNotChange = await call.willChange(uri);
+		let result: EditResult | undefined;
+		try {
+			result = await make();
+			return result;
+		} finally {
+			if (!result?.ok) {
+				await didNotChange();
+			}
+		}
+	}
+
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
 		const find = String(input.find);
@@ -598,8 +621,7 @@ export class WorkspaceTools {
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		await call.willChange(uri);
-		const result = await this.pending.propose(document, found.offset, length, String(input.replace), call.by);
+		const result = await this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -623,8 +645,7 @@ export class WorkspaceTools {
 			}
 			content = notebook.text;
 		}
-		await call.willChange(uri);
-		const result = await this.pending.proposeFile(uri, content, call.by);
+		const result = await this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -642,8 +663,7 @@ export class WorkspaceTools {
 		if (after < 0 || after > notebook.cellCount) {
 			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
 		}
-		await call.willChange(uri);
-		const result = await this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by);
+		const result = await this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -666,9 +686,8 @@ export class WorkspaceTools {
 		if (firstLine.trim() !== String(input.first_line).split('\n')[0].trim()) {
 			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
 		}
-		await call.willChange(uri);
 		const before = notebook.cellCount;
-		const result = await this.pending.removeCell(cell.document.uri, call.by);
+		const result = await this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}

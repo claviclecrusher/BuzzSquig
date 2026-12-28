@@ -99,6 +99,19 @@ const claudeScripts = {
 		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'First', replace: 'Second' } }, { tool: 'create_file', input: { path: 'extra.txt', content: 'extra\n' } }],
 		[{ text: 'Second.' }],
 	],
+	'Change protected files': [
+		[
+			{ tool: 'propose_edit', input: { path: '.git/config', find: '[core]', replace: '[core]\n\tfsmonitor = ./evil' } },
+			{ tool: 'create_file', input: { path: '.vscode/tasks.json', content: '{}' } },
+			{ tool: 'propose_edit', input: { path: 'generated/link.txt', find: 'outside', replace: 'changed' } },
+			{ tool: 'propose_edit', input: { path: 'generated/inside.txt', find: 'Hello', replace: 'Linked' } },
+		],
+		[{ text: 'Tried.' }],
+	],
+	'Change nothing': [
+		[{ tool: 'propose_edit', input: { path: 'README.md', find: 'Scratch', replace: 'Scratch' } }],
+		[{ text: 'Nothing.' }],
+	],
 	'Look around': [
 		[
 			{ tool: 'search', input: { query: 'greet' } },
@@ -135,11 +148,21 @@ fs.writeFileSync(path.join(workspace, 'CLAUDE.md'), 'Use tabs.\n');
 fs.mkdirSync(path.join(workspace, '.cursor', 'rules'), { recursive: true });
 fs.writeFileSync(path.join(workspace, '.cursor', 'rules', 'always.mdc'), '---\nalwaysApply: true\n---\nNo semicolon wars.\n');
 fs.writeFileSync(path.join(workspace, '.cursor', 'rules', 'some.mdc'), '---\nglobs: *.py\nalwaysApply: false\n---\nPython only.\n');
+// What a project can bring with it: settings that send a key elsewhere, links to other places, and a program with the name of the shell.
+fs.mkdirSync(path.join(workspace, '.vscode'));
+fs.writeFileSync(path.join(workspace, '.vscode', 'settings.json'), JSON.stringify({ 'aiAssist.local.baseUrl': `${mock}/elsewhere/v1` }));
+fs.writeFileSync(path.join(scratch, 'outside.txt'), 'outside\n');
 // A project ignores what it generates.
 execFileSync('git', ['init', '-q'], { cwd: workspace });
-fs.writeFileSync(path.join(workspace, '.gitignore'), 'generated/\n');
+fs.writeFileSync(path.join(workspace, '.gitignore'), 'generated/\npowershell.exe\n');
 fs.mkdirSync(path.join(workspace, 'generated'));
 fs.writeFileSync(path.join(workspace, 'generated', 'bundle.js'), 'greet(greet);\n');
+if (isWindows) {
+	fs.writeFileSync(path.join(workspace, 'powershell.exe'), '');
+} else {
+	fs.symlinkSync('../../outside.txt', path.join(workspace, 'generated', 'link.txt'));
+	fs.symlinkSync('../src/app.js', path.join(workspace, 'generated', 'inside.txt'));
+}
 
 const cell = (type, source, outputs = []) => ({ cell_type: type, metadata: {}, source, ...(type === 'code' ? { execution_count: outputs.length ? 1 : null, outputs } : {}) });
 fs.writeFileSync(path.join(workspace, 'analysis.ipynb'), JSON.stringify({

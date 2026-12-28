@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ChildProcess, spawn } from 'child_process';
+import { join } from 'path';
 import * as vscode from 'vscode';
 import { keepEnds, plainOutput } from './textEdits';
 
@@ -25,6 +26,8 @@ export interface CommandResult {
 }
 
 export const isWindows = process.platform === 'win32';
+/** With its folder: for a mere name Windows looks first in the folder that the command runs in. */
+export const powerShell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 /** Without this, text outside ASCII comes in the code page of the console. */
 const powerShellStart = '[Console]::OutputEncoding = [Text.Encoding]::UTF8';
@@ -46,7 +49,7 @@ export function shell(): { readonly name: string; readonly path: string; args(co
 	if (isWindows) {
 		return {
 			name: 'Windows PowerShell',
-			path: 'powershell.exe',
+			path: powerShell,
 			// Without the execution policy Windows refuses npm and other tools that are scripts. The user agreed to the command.
 			args: command => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', powerShellScript(command)],
 		};

@@ -686,6 +686,11 @@ summary {
 	white-space: pre-wrap;
 }
 
+.step .reason {
+	margin: 4px 0;
+	white-space: normal;
+}
+
 .step .command-line {
 	color: var(--vscode-foreground);
 }
