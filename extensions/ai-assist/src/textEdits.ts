@@ -5,46 +5,6 @@
 
 // Text helpers with no dependency on the editor, so they can be tested on their own.
 
-/** A span of a document, as offsets into its text. `end` is exclusive. */
-export interface Span {
-	start: number;
-	end: number;
-}
-
-/** One replacement in a document: `length` characters at `offset` became `inserted` characters. */
-export interface Change {
-	readonly offset: number;
-	readonly length: number;
-	readonly inserted: number;
-}
-
-/**
- * Moves a tracked span after a set of changes made to the same document state.
- *
- * A change before the span shifts it, a change after it leaves it alone, and a change that
- * touches it is taken to be part of it (the span grows or shrinks with the change).
- */
-export function shiftSpan(span: Span, changes: readonly Change[]): Span {
-	let { start, end } = span;
-	// From the last change to the first, so that offsets of the changes still to come stay valid.
-	const ordered = changes.slice().sort((a, b) => b.offset - a.offset);
-	for (const change of ordered) {
-		const changeEnd = change.offset + change.length;
-		const delta = change.inserted - change.length;
-		if (changeEnd <= start) {
-			// Before the span (text typed right at its start stays outside).
-			start += delta;
-			end += delta;
-		} else if (change.offset >= end) {
-			// After the span.
-		} else {
-			start = Math.min(start, change.offset);
-			end = Math.max(end + delta, start);
-		}
-	}
-	return { start, end };
-}
-
 /** The result of looking for the text an edit replaces. */
 export type FindResult =
 	| { readonly kind: 'found'; readonly offset: number }
@@ -76,11 +36,6 @@ export function findUnique(text: string, needle: string): FindResult {
 		return findUnique(text, needle.replace(/\n/g, '\r\n'));
 	}
 	return { kind: 'missing' };
-}
-
-/** Replaces the line endings of `value` with `eol`. */
-export function withEol(value: string, eol: string): string {
-	return value.replace(/\r\n|\n/g, eol);
 }
 
 /** Removes one enclosing code fence and leading or trailing blank lines from a model answer. */

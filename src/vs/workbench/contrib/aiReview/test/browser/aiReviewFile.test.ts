@@ -1,0 +1,215 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { EditOperation } from '../../../../../editor/common/core/editOperation.js';
+import { Position } from '../../../../../editor/common/core/position.js';
+import { Range } from '../../../../../editor/common/core/range.js';
+import { IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
+import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { EndOfLineSequence, ITextModel } from '../../../../../editor/common/model.js';
+import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
+import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { AiReviewFile } from '../../browser/aiReviewFile.js';
+
+suite('AiReviewFile', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const base = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].join('\n');
+
+	function create(text = base, isNew = false, original = text) {
+		const modifiedModel = store.add(createTextModel(text, undefined, undefined, URI.parse('test:///file')));
+		const originalModel = store.add(createTextModel(original, undefined, undefined, URI.parse('test:///original')));
+		const models = new Map<string, ITextModel>([[modifiedModel.uri.toString(), modifiedModel], [originalModel.uri.toString(), originalModel]]);
+		const worker = new class extends mock<IEditorWorkerService>() {
+			override async computeDiff(original: URI, modified: URI, options: IDocumentDiffProviderOptions) {
+				const result = linesDiffComputers.getDefault().computeDiff(models.get(original.toString())!.getLinesContent(), models.get(modified.toString())!.getLinesContent(), options);
+				return { identical: !result.changes.length, quitEarly: result.hitTimeout, changes: result.changes, moves: result.moves };
+			}
+		};
+		const file = store.add(new AiReviewFile(originalModel, modifiedModel, isNew, 'AI', worker));
+		return { file, model: modifiedModel };
+	}
+
+	/** Replaces the only occurrence of `find`, as the AI does. */
+	async function aiEdit(file: AiReviewFile, find: string, replace: string) {
+		const offset = file.modified.getValue().indexOf(find);
+		assert.ok(offset >= 0, find);
+		const range = Range.fromPositions(file.modified.getPositionAt(offset), file.modified.getPositionAt(offset + find.length));
+		file.applyAiEdit(range, replace, 'AI');
+		await file.settled();
+	}
+
+	/** Types as the user does, as an undo step of its own. */
+	async function type(file: AiReviewFile, line: number, column: number, text: string) {
+		file.modified.pushStackElement();
+		file.modified.pushEditOperations(null, [EditOperation.insert(new Position(line, column), text)], () => null);
+		file.modified.pushStackElement();
+		await file.settled();
+	}
+
+	async function undo(file: AiReviewFile) {
+		await file.modified.undo();
+		await file.settled();
+	}
+
+	async function redo(file: AiReviewFile) {
+		await file.modified.redo();
+		await file.settled();
+	}
+
+	/** The waiting changes as `removed -> added`, lines joined with `|`. */
+	function changes(file: AiReviewFile) {
+		return file.hunks.get().map(hunk =>
+			`${hunk.original.mapToLineArray(line => file.original.getLineContent(line)).join('|')} -> ${hunk.modified.mapToLineArray(line => file.modified.getLineContent(line)).join('|')}`);
+	}
+
+	test('an edit that spans many lines becomes one change for each place that differs', async () => {
+		const { file } = create();
+		await aiEdit(file, base, base.replace('two', 'TWO').replace('six\n', ''));
+		assert.deepStrictEqual(changes(file), ['two -> TWO', 'six -> ']);
+	});
+
+	test('accepting and rejecting one change leaves the others', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two', 'TWO');
+		await aiEdit(file, 'five', 'FIVE\nfive and a half');
+		await aiEdit(file, '\neight', '');
+		const all = changes(file);
+
+		assert.strictEqual(file.acceptHunk(file.hunks.get()[0]), true);
+		await file.settled();
+		const afterAccept = changes(file);
+
+		assert.strictEqual(file.rejectHunk(file.hunks.get()[1]), true);
+		await file.settled();
+
+		assert.deepStrictEqual({ all, afterAccept, afterReject: changes(file), text: model.getValue() }, {
+			all: ['two -> TWO', 'five -> FIVE|five and a half', 'eight -> '],
+			afterAccept: ['five -> FIVE|five and a half', 'eight -> '],
+			afterReject: ['five -> FIVE|five and a half'],
+			text: base.replace('two', 'TWO').replace('five', 'FIVE\nfive and a half'),
+		});
+	});
+
+	test('rejecting everything keeps what the user wrote elsewhere', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two', 'TWO\nTWO');
+		await type(file, 1, 1, 'mine ');
+		await type(file, 9, 6, ' mine');
+		assert.deepStrictEqual(changes(file), ['two -> TWO|TWO']);
+		file.rejectAll();
+		await file.settled();
+		assert.deepStrictEqual({ text: model.getValue(), pending: file.pending.get() }, { text: base.replace('one', 'mine one').replace('eight', 'eight mine'), pending: false });
+	});
+
+	test('what the user writes inside a change belongs to it', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two', 'alpha\nbeta');
+		await type(file, 2, 3, 'XX');
+		assert.deepStrictEqual(changes(file), ['two -> alXXpha|beta']);
+		file.rejectAll();
+		await file.settled();
+		assert.strictEqual(model.getValue(), base);
+	});
+
+	test('the user can type before the diff of an edit is known', async () => {
+		const { file, model } = create();
+		file.applyAiEdit(new Range(4, 1, 4, 5), 'FOUR', 'AI');
+		model.pushEditOperations(null, [EditOperation.insert(new Position(1, 1), 'mine ')], () => null);
+		await file.settled();
+		assert.deepStrictEqual(changes(file), ['four -> FOUR']);
+	});
+
+	test('undo and redo of an AI edit take the change away and bring it back', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		await undo(file);
+		const undone = changes(file);
+		await redo(file);
+		assert.deepStrictEqual({ undone, redone: changes(file) }, { undone: [], redone: ['two -> TWO'] });
+	});
+
+	test('undoing a rejection brings the change back for review', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		file.rejectAll();
+		await file.settled();
+		await type(file, 8, 1, 'later ');
+		await undo(file);
+		await undo(file);
+		const undone = changes(file);
+		await redo(file);
+		assert.deepStrictEqual({ undone, redone: changes(file) }, { undone: ['two -> TWO'], redone: [] });
+	});
+
+	test('undoing a rejection does not bring back what was accepted since', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		await aiEdit(file, 'six', 'SIX');
+		file.rejectHunk(file.hunks.get()[1]);
+		await file.settled();
+		file.acceptAll();
+		await file.settled();
+		await undo(file);
+		assert.deepStrictEqual(changes(file), ['six -> SIX']);
+	});
+
+	test('nothing is left to reject after accepting, also when the user goes on', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two', 'TWO');
+		file.acceptAll();
+		await file.settled();
+		await type(file, 1, 1, 'mine ');
+		file.rejectAll();
+		await aiEdit(file, 'six', 'SIX');
+		assert.deepStrictEqual({ changes: changes(file), text: model.getValue() }, {
+			changes: ['six -> SIX'],
+			text: base.replace('one', 'mine one').replace('two', 'TWO').replace('six', 'SIX'),
+		});
+	});
+
+	test('a change computed for an older text is not carried out', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		const old = file.hunks.get()[0];
+		await aiEdit(file, 'one', 'ONE');
+		assert.deepStrictEqual({ accept: file.acceptHunk(old), reject: file.rejectHunk(old) }, { accept: false, reject: false });
+	});
+
+	test('files with CRLF keep it', async () => {
+		const text = base.replace(/\n/g, '\r\n');
+		const { file, model } = create(text);
+		await aiEdit(file, 'two\r\nthree', 'TWO\nthree\nmore');
+		const pending = changes(file);
+		file.rejectHunk(file.hunks.get()[0]);
+		await file.settled();
+		assert.deepStrictEqual({ pending, eol: model.getEndOfLineSequence(), text: model.getValue(), left: changes(file) }, {
+			pending: ['two -> TWO', ' -> more'],
+			eol: EndOfLineSequence.CRLF,
+			text: text.replace('three', 'three\r\nmore'),
+			left: [' -> more'],
+		});
+	});
+
+	test('a new file waits as a whole until it is accepted', async () => {
+		const { file } = create('a\nb', true, '');
+		await file.settled();
+		const before = file.pending.get();
+		file.acceptAll();
+		await file.settled();
+		assert.deepStrictEqual({ before, after: file.pending.get(), isNew: file.isNew.get() }, { before: true, after: false, isNew: false });
+	});
+
+	test('changes kept from an earlier session are found again', async () => {
+		const { file } = create(base.replace('two', 'TWO'), false, base);
+		await file.settled();
+		assert.deepStrictEqual(changes(file), ['two -> TWO']);
+	});
+});

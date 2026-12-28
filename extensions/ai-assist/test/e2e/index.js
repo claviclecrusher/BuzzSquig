@@ -38,6 +38,28 @@ async function exists(uri) {
 	}
 }
 
+/** @param {string} relative */
+async function onDisk(relative) {
+	return new TextDecoder().decode(await vscode.workspace.fs.readFile(file(relative)));
+}
+
+/** What waits for review, one line for each file. */
+async function pending() {
+	const files = /** @type {any[]} */ (await vscode.commands.executeCommand('_aiReview.summary'));
+	return files.map(entry => `${vscode.workspace.asRelativePath(vscode.Uri.from(entry.uri))}: ${entry.isNew ? 'new' : `${entry.hunks} changes +${entry.linesAdded} -${entry.linesRemoved}`}`);
+}
+
+/** @param {() => Promise<boolean | undefined>} condition */
+async function until(condition) {
+	for (let tries = 0; tries < 100; tries++) {
+		if (await condition()) {
+			return;
+		}
+		await new Promise(resolve => setTimeout(resolve, 50));
+	}
+	assert.fail(`Timed out waiting for ${condition}`);
+}
+
 const original = `function greet(name) {\n\treturn 'Hello ' + name;\n}\n\nmodule.exports = { greet };\n`;
 
 async function claudeEdit() {
@@ -82,17 +104,53 @@ async function claudeEdit() {
 		],
 	});
 
-	// With an edited file active, Reject All puts that file back and leaves the others.
-	await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file('src/app.js')));
-	await vscode.commands.executeCommand('aiAssist.rejectAllEdits');
-	assert.deepStrictEqual({ app: await text('src/app.js'), notes: await exists(file('NOTES.md')) }, { app: original, notes: true });
+	assert.deepStrictEqual({ pending: await pending(), onDisk: await onDisk('src/app.js') }, {
+		pending: ['src/app.js: 2 changes +2 -2', 'NOTES.md: new'],
+		// Saved, so that a build or a test run sees the edits.
+		onDisk: await text('src/app.js'),
+	});
 }
 
-async function rejectRest() {
-	// With no edited file active, Reject All covers every file: the created file is deleted.
-	await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file('README.md')));
-	await vscode.commands.executeCommand('aiAssist.rejectAllEdits');
-	assert.deepStrictEqual({ notes: await exists(file('NOTES.md')) }, { notes: false });
+async function closedTabs() {
+	// Closing the editors decides nothing.
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+	assert.deepStrictEqual(await pending(), ['src/app.js: 2 changes +2 -2', 'NOTES.md: new']);
+}
+
+async function decideOneByOne() {
+	// From another file, Go to Next Change opens the first file with changes.
+	await vscode.commands.executeCommand('aiReview.nextChange');
+	await until(async () => vscode.window.activeTextEditor?.document.uri.path.endsWith('/src/app.js'));
+	await vscode.commands.executeCommand('aiReview.acceptChange');
+	const afterAccept = await pending();
+	await vscode.commands.executeCommand('aiReview.rejectChange');
+	const afterReject = { pending: await pending(), app: await onDisk('src/app.js') };
+	await vscode.commands.executeCommand('undo');
+	await until(async () => (await pending()).length === 2);
+	const afterUndo = await pending();
+	assert.deepStrictEqual({ afterAccept, afterReject, afterUndo }, {
+		afterAccept: ['src/app.js: 1 changes +1 -1', 'NOTES.md: new'],
+		afterReject: { pending: ['NOTES.md: new'], app: original.replace('function greet(name)', 'function hello(name)') },
+		afterUndo: ['src/app.js: 1 changes +1 -1', 'NOTES.md: new'],
+	});
+}
+
+async function rejectFileAndAll() {
+	await vscode.commands.executeCommand('aiReview.rejectFile');
+	const afterFile = { pending: await pending(), notes: await exists(file('NOTES.md')) };
+	// Reject All covers every file, whichever is active: the created file is deleted.
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	assert.deepStrictEqual({ afterFile, pending: await pending(), notes: await exists(file('NOTES.md')) }, {
+		afterFile: { pending: ['NOTES.md: new'], notes: true },
+		pending: [],
+		notes: false,
+	});
+	// Back to the start for the next steps.
+	const document = await vscode.workspace.openTextDocument(file('src/app.js'));
+	const edit = new vscode.WorkspaceEdit();
+	edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), original);
+	await vscode.workspace.applyEdit(edit);
+	await document.save();
 }
 
 async function localSearch() {
@@ -125,10 +183,10 @@ async function inlineEdit() {
 	const after = editor.document.getText();
 	const requests = await log('/log/claude');
 	const sent = requests[requests.length - 1];
-	await vscode.commands.executeCommand('aiAssist.acceptAllEdits');
+	await vscode.commands.executeCommand('aiReview.acceptAll');
 	const accepted = editor.document.getText();
 	// Typing after an accepted edit must leave nothing to reject.
-	await vscode.commands.executeCommand('aiAssist.rejectAllEdits');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
 	assert.deepStrictEqual({
 		after,
 		accepted,
@@ -156,7 +214,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, rejectRest, localSearch, inlineEdit };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, localSearch, inlineEdit };
 	for (const [name, step] of Object.entries(steps)) {
 		await step();
 		console.log(`[e2e] ok: ${name}`);

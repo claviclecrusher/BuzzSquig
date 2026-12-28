@@ -49,6 +49,9 @@ interface ChatMessage {
 	error?: string;
 }
 
+const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings'] as const;
+type ViewCommand = typeof viewCommands[number];
+
 /** Messages from the webview. */
 type FromView =
 	| { readonly type: 'ready' }
@@ -58,7 +61,8 @@ type FromView =
 	| { readonly type: 'setMode'; readonly mode: Mode }
 	| { readonly type: 'removeReference'; readonly index: number }
 	| { readonly type: 'open'; readonly path: string; readonly line?: number; readonly endLine?: number }
-	| { readonly type: 'command'; readonly command: 'aiAssist.acceptAllEdits' | 'aiAssist.rejectAllEdits' | 'aiAssist.reviewEdits' | 'aiAssist.setApiKey' | 'aiAssist.openSettings' };
+	| { readonly type: 'review'; readonly action: 'open' | 'accept' | 'reject'; readonly uri: string }
+	| { readonly type: 'command'; readonly command: ViewCommand };
 
 const historyKey = 'aiAssist.chat.history';
 const modeKey = 'aiAssist.chat.mode';
@@ -85,7 +89,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.history = context.workspaceState.get<ChatMessage[]>(historyKey, []);
 		const mode = context.workspaceState.get<Mode>(modeKey, 'edit');
 		this.mode = modes.includes(mode) ? mode : 'edit';
-		this.subscription = pending.onDidChangeEdits(() => this.post({ type: 'pending', count: pending.list().length }));
+		this.subscription = pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() }));
 	}
 
 	dispose(): void {
@@ -135,9 +139,20 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			model,
 			mode: this.mode,
 			busy: !!this.running,
-			pending: this.pending.list().length,
+			pending: this.pendingFiles(),
 			hasFolder: !!vscode.workspace.workspaceFolders?.length,
 		});
+	}
+
+	/** The files that wait for review, as the webview shows them. */
+	private pendingFiles() {
+		return this.pending.list().map(file => ({
+			uri: file.uri.toString(),
+			path: this.tools.display(file.uri),
+			isNew: file.isNew,
+			linesAdded: file.linesAdded,
+			linesRemoved: file.linesRemoved,
+		}));
 	}
 
 	private save(): Thenable<void> {
@@ -212,8 +227,19 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			case 'open':
 				await this.open(message.path, message.line, message.endLine);
 				break;
+			case 'review': {
+				const file = this.pending.list().find(file => file.uri.toString() === message.uri);
+				if (file && message.action === 'open') {
+					await this.pending.reveal(file.uri, false);
+				} else if (file) {
+					await this.pending.decideFile(message.action === 'accept' ? 'aiReview.acceptFile' : 'aiReview.rejectFile', file.uri);
+				}
+				break;
+			}
 			case 'command':
-				await vscode.commands.executeCommand(message.command);
+				if (viewCommands.includes(message.command)) {
+					await vscode.commands.executeCommand(message.command);
+				}
 				break;
 		}
 	}

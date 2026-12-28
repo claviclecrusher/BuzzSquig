@@ -434,13 +434,11 @@ export class WorkspaceTools {
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
 		const result = await this.pending.propose(document, found.offset, length, String(input.replace), by);
-		if (typeof result === 'string') {
-			return { ok: false, text: result };
+		if (!result.ok) {
+			return { ok: false, text: result.message };
 		}
-		log.edited.set(uri.toString(), uri);
-		const firstLine = document.positionAt(result.span.start).line + 1;
-		const lastLine = document.positionAt(result.span.end).line + 1;
-		return { ok: true, text: `Applied to ${this.display(uri)} (now lines ${firstLine}-${lastLine}). It waits for the user to accept or reject it.` };
+		await this.logEdit(uri, log);
+		return { ok: true, text: `Applied to ${this.display(uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
 	}
 
 	private async createFile(input: ToolInput, by: string, log: ToolLog): Promise<ToolOutcome> {
@@ -452,11 +450,20 @@ export class WorkspaceTools {
 			// Not there: it can be created.
 		}
 		const result = await this.pending.proposeFile(uri, String(input.content), by);
-		if (typeof result === 'string') {
-			return { ok: false, text: result };
+		if (!result.ok) {
+			return { ok: false, text: result.message };
 		}
-		log.edited.set(uri.toString(), uri);
+		await this.logEdit(uri, log);
 		return { ok: true, text: `Created ${this.display(uri)}. It waits for the user to accept or reject it.` };
+	}
+
+	/** Shows the first file a request changes. The others are listed in the chat; opening each would take the user from file to file. */
+	private async logEdit(uri: vscode.Uri, log: ToolLog): Promise<void> {
+		const isFirst = !log.edited.size;
+		log.edited.set(uri.toString(), uri);
+		if (isFirst) {
+			await this.pending.reveal(uri, true);
+		}
 	}
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {

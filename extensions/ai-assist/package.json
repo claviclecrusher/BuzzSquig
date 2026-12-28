@@ -94,38 +94,6 @@
         "icon": "$(gear)"
       },
       {
-        "command": "aiAssist.acceptEdit",
-        "title": "Accept AI Edit",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.rejectEdit",
-        "title": "Reject AI Edit",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.showEditDiff",
-        "title": "Show AI Edit as Diff",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.acceptAllEdits",
-        "title": "Accept All AI Edits",
-        "category": "AI Assist",
-        "icon": "$(check-all)"
-      },
-      {
-        "command": "aiAssist.rejectAllEdits",
-        "title": "Reject All AI Edits",
-        "category": "AI Assist",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "aiAssist.reviewEdits",
-        "title": "Review AI Edits…",
-        "category": "AI Assist"
-      },
-      {
         "command": "aiAssist.clearMarks",
         "title": "Clear Search Highlights",
         "category": "AI Assist"
@@ -158,32 +126,6 @@
           "command": "aiAssist.addSelectionToChat",
           "when": "editorHasSelection",
           "group": "1_aiAssist@2"
-        }
-      ],
-      "editor/title": [
-        {
-          "command": "aiAssist.acceptAllEdits",
-          "when": "aiAssist.activeEditorHasEdits",
-          "group": "navigation@1"
-        },
-        {
-          "command": "aiAssist.rejectAllEdits",
-          "when": "aiAssist.activeEditorHasEdits",
-          "group": "navigation@2"
-        }
-      ],
-      "commandPalette": [
-        {
-          "command": "aiAssist.acceptEdit",
-          "when": "false"
-        },
-        {
-          "command": "aiAssist.rejectEdit",
-          "when": "false"
-        },
-        {
-          "command": "aiAssist.showEditDiff",
-          "when": "false"
         }
       ]
     },

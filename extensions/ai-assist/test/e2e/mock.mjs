@@ -1,0 +1,103 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// A mock model server: the Anthropic Messages API and OpenAI chat completions, both streamed. It
+// answers from scripts, by how many tool results the request holds.
+
+import * as http from 'node:http';
+
+/**
+ * @param {{ claude: object[][], openai?: object[][], inlineEdit?: string }} scripts What the "model" does in
+ * each round: parts that are `{ text }` or `{ tool, input }`. `inlineEdit` answers requests without tools.
+ * @returns {Promise<{ url: string, close(): void }>}
+ */
+export async function startMockServer({ claude: claudeScript, openai: openaiScript = [], inlineEdit = '' }) {
+	const logs = { claude: [], openai: [] };
+
+	function readBody(request) {
+		return new Promise(resolve => {
+			const chunks = [];
+			request.on('data', chunk => chunks.push(chunk));
+			request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+		});
+	}
+
+	function claudeStream(response, body) {
+		const seen = body.messages.filter(m => Array.isArray(m.content) && m.content.some(b => b.type === 'tool_result')).length;
+		// A request without tools is the inline edit.
+		const step = body.tools ? claudeScript[Math.min(seen, claudeScript.length - 1)] : [{ text: inlineEdit }];
+		const send = (event, data) => response.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+		response.writeHead(200, { 'content-type': 'text/event-stream' });
+		send('message_start', { message: { id: `msg_${seen}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
+		step.forEach((part, index) => {
+			if (part.text !== undefined) {
+				send('content_block_start', { index, content_block: { type: 'text', text: '' } });
+				for (const piece of part.text.match(/[\s\S]{1,7}/g)) {
+					send('content_block_delta', { index, delta: { type: 'text_delta', text: piece } });
+				}
+			} else {
+				send('content_block_start', { index, content_block: { type: 'tool_use', id: `toolu_${seen}_${index}`, name: part.tool, input: {} } });
+				for (const piece of JSON.stringify(part.input).match(/[\s\S]{1,9}/g)) {
+					send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: piece } });
+				}
+			}
+			send('content_block_stop', { index });
+		});
+		send('message_delta', { delta: { stop_reason: step.some(part => part.tool) ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } });
+		send('message_stop', {});
+		response.end();
+	}
+
+	function openaiStream(response, body) {
+		const seen = body.messages.filter(m => m.role === 'tool').length;
+		const step = openaiScript[Math.min(seen, openaiScript.length - 1)];
+		const send = data => response.write(`data: ${JSON.stringify(data)}\n\n`);
+		const chunk = (delta, finish = null) => ({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 0, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] });
+		response.writeHead(200, { 'content-type': 'text/event-stream' });
+		let calls = 0;
+		for (const part of step) {
+			if (part.text !== undefined) {
+				for (const piece of part.text.match(/[\s\S]{1,7}/g)) {
+					send(chunk({ content: piece }));
+				}
+			} else {
+				const index = calls++;
+				send(chunk({ tool_calls: [{ index, id: `call_${seen}_${index}`, type: 'function', function: { name: part.tool, arguments: '' } }] }));
+				for (const piece of JSON.stringify(part.input).match(/[\s\S]{1,9}/g)) {
+					send(chunk({ tool_calls: [{ index, function: { arguments: piece } }] }));
+				}
+			}
+		}
+		send(chunk({}, calls ? 'tool_calls' : 'stop'));
+		send({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 0, model: body.model, choices: [], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } });
+		response.write('data: [DONE]\n\n');
+		response.end();
+	}
+
+	const server = http.createServer(async (request, response) => {
+		const url = new URL(request.url, 'http://localhost');
+		if (request.method === 'GET' && url.pathname.startsWith('/log/')) {
+			response.writeHead(200, { 'content-type': 'application/json' });
+			response.end(JSON.stringify(logs[url.pathname.slice(5)] ?? []));
+		} else if (request.method === 'GET' && url.pathname === '/v1/models') {
+			response.writeHead(200, { 'content-type': 'application/json' });
+			response.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-local', object: 'model', created: 0, owned_by: 'mock' }] }));
+		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
+			const body = JSON.parse(await readBody(request));
+			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'] });
+			claudeStream(response, body);
+		} else if (request.method === 'POST' && url.pathname === '/v1/chat/completions') {
+			const body = JSON.parse(await readBody(request));
+			logs.openai.push(body);
+			openaiStream(response, body);
+		} else {
+			response.writeHead(404);
+			response.end();
+		}
+	});
+
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	return { url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}

@@ -8,7 +8,18 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Edit** may change files.
   - **Read** answers only.
   - **Search** highlights the related places in yellow and lists them in the chat.
-- **AI edits wait for review.** An edit is applied at once, so the project builds and runs with it, and is highlighted in the editor with **Accept**, **Reject** and **Diff** above it. **Accept All** and **Reject All** are in the editor title bar, the chat panel and the status bar. Rejecting an edit restores the old text; rejecting a file the AI created deletes it. While edits wait, the AI can revise them.
+- **AI edits wait for review.** An edit is applied and saved at once, so the project builds and runs with it (a file with unsaved changes of yours stays unsaved). The editor shows each change with the removed lines in red above the new ones in green.
+  - **Accept** and **Reject** appear on the change at the cursor or the mouse. The bar at the bottom of the editor goes through the changes and files and decides about a whole file; the chat panel lists the files and decides about all of them.
+  - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
+  - Changes wait until you decide, also after closing the tab or restarting the editor.
+  - While changes wait, the AI can revise them.
+
+  | Key (macOS: add `Ctrl`) | Action |
+  |---|---|
+  | `Alt+J` / `Alt+K` | Next / previous change, on to the next file at the end |
+  | `Alt+Y` / `Alt+N` | Accept / reject the change at the cursor |
+  | `Alt+Shift+J` / `Alt+Shift+K` | Next / previous file |
+  | `Alt+Shift+Y` / `Alt+Shift+N` | Accept / reject the file |
 - **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from a one-line instruction. The result waits for review like any other AI edit.
 - **Add Selection to Chat** (`Ctrl+L`) attaches the selected lines to the next message.
 
@@ -34,7 +45,7 @@ The extension turns off the built-in Copilot features by default (`chat.disableA
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, and in Edit mode `propose_edit` and `create_file`, in Search mode `mark`. Paths outside the workspace are refused.
-- `src/pendingEdits.ts` keeps the old text of each AI edit and follows the edit as the document changes.
+- `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/chatView.ts` and `media/` are the chat panel. The conversation is kept per workspace.
 - File contents and tool results are passed to the model as material, never as instructions.
 

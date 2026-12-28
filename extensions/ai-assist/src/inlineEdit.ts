@@ -74,9 +74,10 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 		}
 		const offset = document.offsetAt(range.start);
 		const result = await pending.propose(document, offset, document.offsetAt(range.end) - offset, text, `AI (${pick.model})`);
-		if (typeof result === 'string') {
-			throw new Error(result);
+		if (!result.ok) {
+			throw new Error(result.message);
 		}
+		await pending.reveal(document.uri, false);
 	} catch (err) {
 		if (!isCancellation(err)) {
 			vscode.window.showErrorMessage(friendly(err));

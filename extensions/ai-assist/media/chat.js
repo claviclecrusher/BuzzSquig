@@ -12,8 +12,8 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], references: any[], models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: number, hasFolder: boolean}} */
-	let state = { history: [], references: [], models: [], mode: 'edit', busy: false, pending: 0, hasFolder: true };
+	/** @type {{history: any[], references: any[], models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], hasFolder: boolean}} */
+	let state = { history: [], references: [], models: [], mode: 'edit', busy: false, pending: [], hasFolder: true };
 	let streaming = '';
 	let status = '';
 	let tokens = 0;
@@ -239,22 +239,42 @@
 
 	function renderPending() {
 		pendingBar.replaceChildren();
-		pendingBar.hidden = !state.pending;
-		if (!state.pending) {
+		pendingBar.hidden = !state.pending.length;
+		if (!state.pending.length) {
 			return;
 		}
-		/** @param {string} label @param {string} command */
-		const action = (label, command) => {
-			const button = el('button', {}, [label]);
+		/** @param {string} label @param {string} command @param {string} title @param {string} [kind] */
+		const action = (label, command, title, kind) => {
+			const button = el('button', { title, class: kind ?? '' }, [label]);
 			button.addEventListener('click', () => vscode.postMessage({ type: 'command', command }));
 			return button;
 		};
-		pendingBar.append(
-			el('span', {}, [state.pending === 1 ? '1 edit waits for review' : `${state.pending} edits wait for review`]),
-			action('Review', 'aiAssist.reviewEdits'),
-			action('Accept All', 'aiAssist.acceptAllEdits'),
-			action('Reject All', 'aiAssist.rejectAllEdits'),
-		);
+		pendingBar.append(el('div', { class: 'pending-header' }, [
+			el('span', { class: 'title', title: 'Files with changes that wait for review' }, [state.pending.length === 1 ? '1 file' : `${state.pending.length} files`]),
+			action('Review', 'aiReview.reviewAll', 'Show all changes side by side'),
+			action('Reject All', 'aiReview.rejectAll', 'Reject the changes in all files'),
+			action('Accept All', 'aiReview.acceptAll', 'Accept the changes in all files', 'primary'),
+		]));
+		const list = el('div', { class: 'pending-files' });
+		for (const file of state.pending) {
+			/** @param {'open' | 'accept' | 'reject'} name */
+			const send = name => vscode.postMessage({ type: 'review', action: name, uri: file.uri });
+			const slash = file.path.lastIndexOf('/');
+			const open = el('button', { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
+				el('span', { class: 'name' }, [file.path.slice(slash + 1)]),
+				el('span', { class: 'folder' }, [slash > 0 ? file.path.slice(0, slash) : '']),
+				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : []),
+				...(file.linesAdded ? [el('span', { class: 'added' }, [`+${file.linesAdded}`])] : []),
+				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
+			]);
+			open.addEventListener('click', () => send('open'));
+			const reject = el('button', { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, ['✕']);
+			reject.addEventListener('click', () => send('reject'));
+			const accept = el('button', { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, ['✓']);
+			accept.addEventListener('click', () => send('accept'));
+			list.append(el('div', { class: 'pending-row' }, [open, reject, accept]));
+		}
+		pendingBar.append(list);
 	}
 
 	function render() {
@@ -370,7 +390,7 @@
 				usage.textContent = `${tokens.toLocaleString()} tokens`;
 				break;
 			case 'pending':
-				state.pending = message.count;
+				state.pending = message.files;
 				renderPending();
 				break;
 			case 'focus':
