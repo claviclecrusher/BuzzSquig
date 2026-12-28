@@ -1,4 +1,5 @@
-# Builds the BuzzSquig packages: the Windows installer and zip, and the Linux deb and tar.gz.
+# Builds the BuzzSquig packages: the Windows installer and zip, the Linux deb and tar.gz, and the server
+# for remote work over SSH. Then connects the Windows build to a Linux SSH server as a test.
 #
 # Runs when started by hand (Actions > BuzzSquig Build > Run workflow) and for tags like v1.0.0.
 # The packages are attached to the run as artifacts; for a tag they also go into a GitHub release
@@ -139,24 +140,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The server that the editor installs on the other machine when it connects over SSH. The editor
-      # downloads it from the release of its own commit (serverDownloadUrlTemplate in product.json).
-      - name: Build the remote server
-        run: |
-          pnpm run gulp vscode-reh-linux-x64-min
-          mkdir -p server
-          tar -czf server/buzzsquig-server-linux-x64.tar.gz -C .. --transform 's|^vscode-reh-linux-x64|buzzsquig-server-linux-x64|' vscode-reh-linux-x64
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload the remote server
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: buzzsquig-server-linux-x64
-          path: server/*
-          if-no-files-found: error
-          compression-level: 0
-
       - name: Collect the packages
         run: |
           version=$(node -p "require('./package.json').version")
@@ -173,12 +156,189 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # The server that the editor installs on the other machine when it connects over SSH. The editor
+  # downloads it from the release of its own commit (serverDownloadUrlTemplate in product.json).
+  # Its native modules are built against glibc 2.28, so that it also runs on older distributions.
+  server:
+    name: Server (${{ matrix.arch }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    env:
+      VSCODE_ARCH: ${{ matrix.arch }}
+      npm_config_arch: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev
+
+      - name: Install the build dependencies
+        run: |
+          for i in 1 2 3; do
+            (cd build && pnpm install --frozen-lockfile) && break
+            if [ "$i" = 3 ]; then echo "pnpm install failed after 3 attempts" >&2; exit 1; fi
+            echo "pnpm install failed (attempt $i), retrying..."
+          done
+        env:
+          npm_config_arch: x64
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # setup-env.sh downloads the toolchains and sets the compilers for the native modules
+      - name: Install dependencies
+        run: |
+          source ./build/azure-pipelines/linux/setup-env.sh
+          for i in 1 2 3; do
+            pnpm install --frozen-lockfile && break
+            if [ "$i" = 3 ]; then echo "pnpm install failed after 3 attempts" >&2; exit 1; fi
+            echo "pnpm install failed (attempt $i), retrying..."
+          done
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the server
+        run: pnpm run gulp vscode-reh-linux-${{ matrix.arch }}-min
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the required glibc
+        run: ./build/azure-pipelines/linux/verify-glibc-requirements.sh
+        env:
+          SEARCH_PATH: ../vscode-reh-linux-${{ matrix.arch }}
+          EXPECTED_GLIBC_VERSION: '2.28'
+          EXPECTED_GLIBCXX_VERSION: '3.4.25'
+          VSCODE_SYSROOT_DIR: ${{ github.workspace }}/.build/sysroots/glibc-2.28-gcc-8.5.0
+
+      - name: Pack the server
+        run: |
+          mkdir -p server
+          tar -czf server/buzzsquig-server-linux-${{ matrix.arch }}.tar.gz -C .. --transform 's|^vscode-reh-linux-${{ matrix.arch }}|buzzsquig-server-linux-${{ matrix.arch }}|' vscode-reh-linux-${{ matrix.arch }}
+
+      # The oldest supported distributions: glibc 2.28 (RHEL 8) and Ubuntu 20.04
+      - name: Start the server and a terminal on older distributions
+        if: matrix.arch == 'x64'
+        run: |
+          for image in rockylinux:8 ubuntu:20.04 debian:11; do
+            echo "== $image"
+            docker run --rm -v "$(realpath ../vscode-reh-linux-x64):/server:ro" -w /server "$image" bash -ec '
+              ./bin/buzzsquig-server --version
+              for module in node-pty @vscode/spdlog @parcel/watcher @vscode/sqlite3; do ./node -e "require(process.argv[1])" "$module"; echo "loaded $module"; done
+              ./node -e "const p = require(\"node-pty\").spawn(\"bash\", [\"-c\", \"echo terminal works\"], {}); let s = \"\"; p.onData(d => s += d); p.onExit(() => { console.log(s.trim()); process.exit(s.includes(\"terminal works\") ? 0 : 1); })"
+            '
+          done
+
+      - name: Upload the server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buzzsquig-server-linux-${{ matrix.arch }}
+          path: server/*
+          if-no-files-found: error
+          compression-level: 0
+
+  # The Windows build against a real SSH server on Linux, in WSL.
+  ssh-test:
+    name: SSH from Windows to Linux
+    needs: [windows, server]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download the Windows package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-windows-x64
+          path: packages
+
+      - name: Download the server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-server-linux-x64
+          path: packages
+
+      - name: Start an SSH server in Ubuntu 20.04
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/20.04/release/ubuntu-base-20.04.5-base-amd64.tar.gz
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          wsl.exe --import ssh-host "$env:RUNNER_TEMP\ssh-host" rootfs.tar.gz --version 1
+          if ($LASTEXITCODE -ne 0) { throw "wsl --import failed" }
+          ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\key"
+          # The password only exists on this runner
+          $password = [guid]::NewGuid().ToString('N')
+          "SSH_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $script = @'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q > /dev/null
+          apt-get install -yq openssh-server wget > /dev/null
+          useradd -m -s /bin/bash tester
+          echo "tester:PASSWORD" | chpasswd
+          mkdir -p /home/tester/.ssh /home/tester/proj /run/sshd
+          echo "PUBLICKEY" > /home/tester/.ssh/authorized_keys
+          echo hello > /home/tester/proj/hello.txt
+          chown -R tester:tester /home/tester
+          chmod 700 /home/tester/.ssh
+          chmod 600 /home/tester/.ssh/authorized_keys
+          ssh-keygen -A
+          printf 'Port 2222\nListenAddress 127.0.0.1\nPasswordAuthentication yes\nUsePAM yes\n' > /etc/ssh/sshd_config
+          '@
+          $script = $script.Replace('PASSWORD', $password).Replace('PUBLICKEY', (Get-Content "$env:RUNNER_TEMP\key.pub")).Replace("`r", '')
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\setup.sh", $script + "`n")
+          wsl.exe -d ssh-host -u root --cd "$env:RUNNER_TEMP" bash ./setup.sh
+          if ($LASTEXITCODE -ne 0) { throw "setup failed" }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          # WSL ends a distribution without a foreground process
+          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/sbin/sshd', '-D', '-e' -RedirectStandardError sshd.log
+          $zip = Get-ChildItem packages\buzzsquig-*-win32-x64.zip
+          7z x $zip.FullName -oeditor | Out-Null
+          $exe = Get-ChildItem editor\*.exe | Where-Object Name -notmatch 'unins' | Select-Object -First 1
+          npm install --prefix "$env:RUNNER_TEMP\playwright" --ignore-scripts playwright-core@1.61.1
+          $env:NODE_PATH = "$env:RUNNER_TEMP\playwright\node_modules"
+          node extensions/open-remote-ssh/test/e2e/run.mts --app $exe.FullName --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --password $env:SSH_TEST_PASSWORD --out ssh-test
+          exit $LASTEXITCODE
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ssh-test-logs
+          path: |
+            sshd.log
+            ssh-test/*.png
+            ssh-test/*/logs/**
+
   # Every build gets a release named after its commit, which holds the remote server: an editor of
   # that commit downloads the server from there. A tag like v1.0.0 also gets a draft release with
   # the packages.
   release:
     name: Release
-    needs: [windows, linux]
+    needs: [windows, linux, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -188,8 +348,9 @@ jobs:
       - name: Download the remote server
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: buzzsquig-server-linux-x64
+          pattern: buzzsquig-server-linux-*
           path: server
+          merge-multiple: true
 
       - name: Publish the remote server
         run: |
@@ -213,7 +374,7 @@ jobs:
       - name: Create a draft release
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          rm -f dist/buzzsquig-server-linux-x64.tar.gz
+          rm -f dist/buzzsquig-server-linux-*.tar.gz
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft \
             --title "BuzzSquig $GITHUB_REF_NAME" \
             --notes "Unofficial build, not affiliated with Microsoft. The Windows installer is not code-signed. On SmartScreen choose More info, then Run anyway."

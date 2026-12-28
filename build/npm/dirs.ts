@@ -47,6 +47,7 @@ export const workspaceMembers = [
 	'extensions/mermaid-markdown-features',
 	'extensions/notebook-renderers',
 	'extensions/npm',
+	'extensions/open-remote-ssh',
 	'extensions/pdf-preview',
 	'extensions/php-language-features',
 	'extensions/references-view',
