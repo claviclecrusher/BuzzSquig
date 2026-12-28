@@ -73,7 +73,7 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy Restricted -Force -ErrorAction SilentlyContinue
+          powershell.exe -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy Restricted -Force"
           powershell.exe -NoProfile -Command "Get-ExecutionPolicy -List; npm --version"
           node .github/lab.mjs
 

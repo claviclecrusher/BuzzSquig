@@ -98,7 +98,7 @@ const claude: Record<string, object[][]> = {
 				{ tool: 'run_command', input: { command: 'no-such-program --version' } },
 				{ tool: 'run_command', input: { command: 'node -e "console.log(\'한글 out\'); console.error(\'err\'); process.exit(3)"' } },
 				{ tool: 'run_command', input: { command: 'npm --version' } },
-				{ tool: 'run_command', input: { command: 'Write-Output "한글 \\"quoted\\" $(1+1)"' } },
+				{ tool: 'run_command', input: { command: 'Write-Output "한글 ""quoted"" $(1+1)"' } },
 				{ tool: 'run_command', input: { command: 'node -e "console.error(1)" 2>&1' } },
 				{ tool: 'run_command', input: { command: 'node --version; Get-Item does-not-exist' } },
 			],
@@ -375,7 +375,7 @@ const steps: Record<string, () => Promise<void>> = {
 	} : {}),
 	async 'terminal'() {
 		await editor.page.keyboard.press('Control+Shift+Backquote');
-		await editor.until('terminal with a prompt', async () => isPowerShell ? />\s*$/.test(await editor.terminalText()) : /\$ *$/m.test(await editor.terminalText()));
+		await editor.until('terminal with a prompt', async () => isPowerShell ? />\s*$/.test(await editor.terminalText()) : /[$#] *$/m.test(await editor.terminalText()));
 		await editor.typeInTerminal(terminalShows);
 		await editor.until('terminal is in the folder', async () => /function (hello|greet)\(name\)/.test(await editor.terminalText()));
 	},
