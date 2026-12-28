@@ -257,6 +257,45 @@
 		"jeanp413.open-remote-ssh": [
 			"resolvers",
 			"contribViewsRemote"
+		],
+		"ms-python.debugpy": [
+			"portsAttributes",
+			"debugVisualization",
+			"contribViewsWelcome"
+		],
+		"ms-python.python": [
+			"contribEditorContentMenu",
+			"quickPickSortByLabel",
+			"testObserver",
+			"quickPickItemTooltip",
+			"terminalDataWriteEvent",
+			"terminalExecuteCommandEvent",
+			"codeActionAI",
+			"notebookReplDocument",
+			"notebookVariableProvider"
+		],
+		"ms-python.vscode-python-envs": [
+			"terminalShellEnv",
+			"terminalDataWriteEvent",
+			"taskExecutionTerminal"
+		],
+		"ms-toolsai.jupyter": [
+			"notebookDeprecated",
+			"notebookMessaging",
+			"notebookMime",
+			"contribNotebookStaticPreloads",
+			"portsAttributes",
+			"quickPickSortByLabel",
+			"notebookKernelSource",
+			"interactiveWindow",
+			"quickPickItemTooltip",
+			"notebookExecution",
+			"notebookCellExecution",
+			"notebookVariableProvider",
+			"notebookReplDocument"
+		],
+		"ms-toolsai.jupyter-renderers": [
+			"contribNotebookStaticPreloads"
 		]
 	}
 }
