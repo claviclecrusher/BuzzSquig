@@ -65,6 +65,8 @@ interface ChatMessage {
 	readonly mode?: Mode;
 	/** User: what was attached. */
 	readonly references?: readonly Reference[];
+	/** User: the files with project rules that went along, when they are others than before. */
+	rules?: readonly string[];
 	/** User: what the editor showed when the message was sent. */
 	readonly context?: string;
 	/** Assistant: the model that answered. */
@@ -234,12 +236,21 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.view?.webview.postMessage(message);
 	}
 
+	/** The messages the webview has. */
+	private shown: readonly ChatMessage[] = [];
+
 	private async postState(): Promise<void> {
 		await this.loaded;
 		const [models, model] = await Promise.all([this.settings.choices(), this.settings.current('chat')]);
+		// Only what is new: a long conversation has megabytes, and over SSH they come from the server.
+		const history = this.history.slice();
+		const changed = history.findIndex((message, index) => message !== this.shown[index]);
+		const kept = changed < 0 ? history.length : changed;
+		this.shown = history;
 		this.post({
 			type: 'state',
-			history: this.history,
+			kept,
+			history: history.slice(kept).map(forWebview),
 			live: this.running?.answer,
 			queue: this.running?.queue.map(draft => draft.text) ?? [],
 			activeFile: this.activeFile(),
@@ -416,6 +427,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private async onMessage(message: FromView): Promise<void> {
 		switch (message.type) {
 			case 'ready':
+				this.shown = [];
 				await this.postState();
 				break;
 			case 'send':
@@ -753,6 +765,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			const withCommands = canRunCommands(this.context);
 			const folders = vscode.workspace.workspaceFolders ?? [];
 			const [workspace, rules] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri))]);
+			this.showRules(run, rules?.files ?? []);
 			await agentLoop({
 				pick,
 				system: chatPrompt,
@@ -790,6 +803,17 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (isCurrent()) {
 			this.running = undefined;
 			await this.postState();
+		}
+	}
+
+	/** Shows which files with project rules go along: they come from the project, and the assistant follows them. */
+	private showRules(run: Run, files: readonly string[]): void {
+		const shown = run.history.findLast(message => message.rules)?.rules ?? [];
+		const question = run.history[run.history.length - 1];
+		if (question?.role === 'user' && files.join('\n') !== shown.join('\n')) {
+			// A new object: the webview has the old one.
+			run.history[run.history.length - 1] = { ...question, rules: files };
+			this.postState();
 		}
 	}
 
@@ -1005,6 +1029,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		await this.postState();
 		this.post({ type: 'draft', text: message.content });
 	}
+}
+
+/** A message without what the webview does not show: the text of the attached files. */
+function forWebview(message: ChatMessage): ChatMessage {
+	return message.references?.some(reference => reference.text !== undefined && reference.kind !== 'terminal')
+		? { ...message, references: message.references.map(reference => reference.kind === 'terminal' ? reference : { ...reference, text: undefined }) }
+		: message;
 }
 
 function newAnswer(): ChatMessage {

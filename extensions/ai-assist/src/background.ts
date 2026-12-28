@@ -62,6 +62,8 @@ const day = 24 * 60 * 60 * 1000;
 const keepEnded = 7 * day;
 /** What is read of the end of an output. */
 const maxTail = 512 * 1024;
+/** When the output file gets longer than `max` bytes, only its last `keep` stay. */
+const outputLimit = { max: 100 * 1024 * 1024, keep: 10 * 1024 * 1024, seconds: 5 };
 /** Time to end by itself after each request, before a harder one. Training runs save their state then. */
 const patience = 5000;
 
@@ -505,6 +507,8 @@ class OutputView implements vscode.Pseudoterminal {
 			return;
 		}
 		try {
+			// It is shorter when the start was removed because it got too long. What is left was shown already.
+			this.position = Math.min(this.position, (await file.stat()).size);
 			const buffer = Buffer.alloc(64 * 1024);
 			for (; ;) {
 				const { bytesRead } = await file.read(buffer, 0, buffer.length, this.position);
@@ -539,10 +543,23 @@ async function startOnUnix(command: string, folder: string, files: Files): Promi
 		});
 		await new Promise<void>((resolve, reject) => child.once('spawn', resolve).once('error', reject));
 		child.unref();
+		limitOutput(files.log, child.pid!, outputLimit);
 		return { pid: child.pid!, identity: await identify(child.pid!) ?? 'ended' };
 	} finally {
 		await log.close();
 	}
+}
+
+/**
+ * Keeps the output file from filling the disk as long as the process runs, also when no window is open. The
+ * command appends to the file, so it goes on at the new end. Not on Windows: there it would go on at the old
+ * place. Not in the process group of the command: a signal to that would wait for this one, too.
+ */
+export function limitOutput(log: string, pid: number, limit: { readonly max: number; readonly keep: number; readonly seconds: number }): void {
+	const script = 'while kill -0 "$2" 2>/dev/null; do sleep "$5"; if [ "$(wc -c < "$1")" -gt "$3" ]; then tail -c "$4" "$1" > "$1.end" && echo "[… the output got too long: only its end is kept …]" > "$1" && cat "$1.end" >> "$1"; rm -f "$1.end"; fi; done';
+	spawn('/bin/sh', ['-c', script, 'sh', log, String(pid), String(limit.max), String(limit.keep), String(limit.seconds)], { stdio: 'ignore', detached: true })
+		.on('error', error => console.error('[ai-assist] could not limit the output of a background command', error))
+		.unref();
 }
 
 /**

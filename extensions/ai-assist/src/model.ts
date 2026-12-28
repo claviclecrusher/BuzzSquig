@@ -119,6 +119,10 @@ async function withSignal<T>(token: vscode.CancellationToken, run: (signal: Abor
 	}
 }
 
+function tooLong(): string {
+	return vscode.l10n.t("The conversation is too long for the model. Start a new chat.");
+}
+
 /** An error message for the user. */
 export function friendly(err: unknown): string {
 	if (err instanceof Anthropic.APIUserAbortError || err instanceof OpenAI.APIUserAbortError || (err instanceof Error && err.name === 'AbortError')) {
@@ -140,6 +144,9 @@ export function friendly(err: unknown): string {
 		return vscode.l10n.t("No Claude credentials. Set a key with \"AI Assist: Set API Key…\", or sign in with `ant auth login`.");
 	}
 	const message = err instanceof Error ? err.message : String(err);
+	if ((err instanceof Anthropic.APIError || err instanceof OpenAI.APIError) && (err.status === 413 || /prompt is too long|context[_ ](?:length|window)|maximum context/i.test(message))) {
+		return tooLong();
+	}
 	return message.slice(0, 500);
 }
 
@@ -331,7 +338,7 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			break;
 		}
 		if (final.stop_reason === 'model_context_window_exceeded') {
-			request.onNotice(vscode.l10n.t("The conversation is too long for the model. Start a new chat."));
+			request.onNotice(tooLong());
 			break;
 		}
 		// Thinking and tool blocks go back unchanged.

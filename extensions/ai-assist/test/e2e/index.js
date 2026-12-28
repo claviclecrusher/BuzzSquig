@@ -412,6 +412,35 @@ async function notebook() {
 		rejected: { pending: [], disk: before },
 		accepted: { pending: [], disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)'] },
 	});
+	// The next step makes the same changes.
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+}
+
+async function splitCell() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const before = await cellsOnDisk('analysis.ipynb');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
+	await vscode.commands.executeCommand('_aiReview.reveal', file('analysis.ipynb'), false);
+	const inCell = (/** @type {string} */ start) => until(async () => vscode.window.activeTextEditor?.document.getText().startsWith(start));
+	await inCell('# Title');
+	await vscode.commands.executeCommand('aiReview.nextChange');
+	await inCell('x = 10');
+	// The change goes to the new cell.
+	const position = new vscode.Position(0, 4);
+	/** @type {vscode.TextEditor} */ (vscode.window.activeTextEditor).selection = new vscode.Selection(position, position);
+	await vscode.commands.executeCommand('notebook.cell.split');
+	await vscode.workspace.saveAll();
+	const split = await cellsOnDisk('analysis.ipynb');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const rejected = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	assert.deepStrictEqual({ split: split.slice(1, 3), rejected, restored: await cellsOnDisk('analysis.ipynb') }, {
+		split: ['code: x =  > 1\n', 'code: 10\nprint(x)'],
+		rejected: { pending: [], disk: [before[0], 'code: x =  > 1\n', 'code: 1\nprint(x)', ...before.slice(2)] },
+		restored: before,
+	});
+	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 }
 
 async function newNotebook() {
@@ -430,8 +459,6 @@ async function newNotebook() {
 	// Accepted cells stay when the rest of the notebook is rejected.
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Create a notebook', 'edit');
-	// The editor loads a new notebook once more when it hears of its file; what changes in it at that moment is lost.
-	await new Promise(resolve => setTimeout(resolve, 1000));
 	await vscode.commands.executeCommand('_aiReview.reveal', file('new.ipynb'), false);
 	await until(async () => vscode.window.activeTextEditor?.document.uri.scheme === 'vscode-notebook-cell');
 	await vscode.commands.executeCommand('aiReview.acceptChange');
@@ -597,7 +624,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, newNotebook, completion, localSearch, inlineEdit, commitMessage };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, inlineEdit, commitMessage };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

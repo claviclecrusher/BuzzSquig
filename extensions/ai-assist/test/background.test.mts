@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 // Run after compiling the extension: `node --test test/*.test.*`.
 import assert from 'node:assert';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import * as os from 'node:os';
@@ -27,7 +28,7 @@ const vscode = {
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
-const { BackgroundCommands } = require('../out/background.js');
+const { BackgroundCommands, limitOutput } = require('../out/background.js');
 
 test('a stop that was cut off by closing the window goes on in the next one', { skip: process.platform === 'win32' }, async () => {
 	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
@@ -61,5 +62,25 @@ test('a stop that was cut off by closing the window goes on in the next one', { 
 			// It is gone, as it should be.
 		}
 		fs.rmSync(storage, { recursive: true, force: true });
+	}
+});
+
+test('only the end of a long output is kept, and the command goes on writing to it', { skip: process.platform === 'win32' }, async () => {
+	const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
+	const log = path.join(folder, 'output.log');
+	const output = fs.openSync(log, 'a');
+	const child = spawn('/bin/sh', ['-c', 'i=0; while [ $i -lt 60 ]; do i=$((i+1)); printf "line %04d %01000d\\n" $i 0; sleep 0.05; done'], { stdio: ['ignore', output, 'inherit'] });
+	const ended = new Promise(resolve => child.on('exit', resolve));
+	try {
+		limitOutput(log, child.pid!, { max: 20_000, keep: 5_000, seconds: 0.2 });
+		let longest = 0;
+		const timer = setInterval(() => longest = Math.max(longest, fs.statSync(log).size), 20);
+		await ended;
+		clearInterval(timer);
+		const text = fs.readFileSync(log, 'utf8');
+		assert.deepStrictEqual({ note: text.startsWith('[… the output got too long'), last: text.includes('line 0060'), holes: text.includes('\0'), short: longest < 35_000 }, { note: true, last: true, holes: false, short: true });
+	} finally {
+		fs.closeSync(output);
+		fs.rmSync(folder, { recursive: true, force: true });
 	}
 });
