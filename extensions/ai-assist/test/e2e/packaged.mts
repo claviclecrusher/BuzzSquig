@@ -86,11 +86,14 @@ const edits = (file: string) => [
 ];
 const show = isPowerShell ? 'Get-Content src/app.js -TotalCount 1; (Get-Location).Path; [Environment]::OSVersion.Platform' : 'head -1 src/app.js; pwd; uname -s';
 const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
+const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 1 }' : 'for i in $(seq 600); do echo "epoch $i"; sleep 1; done';
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
 	'Show the file': [[{ tool: 'run_command', input: { command: show } }], [{ text: 'Shown.' }]],
 	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
+	'Start the training': [[{ tool: 'run_command', input: { command: train, background: true } }], [{ text: 'Training.' }]],
+	'How far is it': [[{ tool: 'check_command', input: { id: 1, lines: 1 } }], [{ text: 'Looked.' }]],
 	...(isPowerShell ? {
 		'Try PowerShell': [
 			[
@@ -211,11 +214,17 @@ class Assistant {
 
 	/** The files that wait, as the chat panel lists them. */
 	async waiting(): Promise<string[]> {
-		return (await (await this.chat()).locator('.pending-file').allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim());
+		return (await (await this.chat()).locator('.pending:not(.background) .pending-file').allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim());
 	}
 
 	async waitsFor(expected: string[]): Promise<void> {
 		await this.editor.until(`waiting for review: ${expected.join(', ') || 'nothing'}`, async () => JSON.stringify(await this.waiting()) === JSON.stringify(expected), 20_000);
+	}
+
+	/** The background commands, as the chat panel lists them. */
+	async background(): Promise<string[]> {
+		const labels = await (await this.chat()).locator('.background .pending-file').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label') ?? ''));
+		return labels.map(label => label.replace(/^Background command (\d+), ([^:]*): (.*)\. Show output$/, '$1 $3 $2'));
 	}
 
 	/** Accept or Reject on the change at the cursor. */
@@ -248,6 +257,15 @@ async function start(): Promise<Assistant> {
 		await editor.close(true);
 		throw error;
 	}
+}
+
+/** The last line of the training, as the assistant sees it. */
+async function epoch(): Promise<number> {
+	const before = (await requests()).length;
+	await assistant.send('How far is it');
+	await editor.until('looked', async () => (await requests()).length === before + 2, 20_000);
+	await assistant.answered('Looked.');
+	return Number(/epoch (\d+)\s*$/.exec((await results())[0])?.[1]);
 }
 
 let assistant = await start();
@@ -300,6 +318,16 @@ const steps: Record<string, () => Promise<void>> = {
 			check([/한글 out/.test(all[2]), /err/.test(all[2]), all[4].split('\n')[1]], [true, true, '한글 "quoted" 2'], 'output');
 		},
 	} : {}),
+	async 'start a command in the background'() {
+		await assistant.send('Start the training');
+		await assistant.run();
+		await assistant.answered('Training.');
+		check([await assistant.background(), await epoch() > 0], [[`1 ${train} running`], true], 'it goes on after the answer');
+		await (await assistant.chat()).locator('.background .pending-file').click();
+		await editor.until('its output is shown', async () => /epoch 1\s[^]*epoch [5-9]/.test(await editor.terminalText()));
+		await assistant.picture('background');
+		await assistant.command('Terminal: Kill the Active Terminal Instance');
+	},
 	async 'a file with CRLF'() {
 		await assistant.send('Rename in dos.js');
 		await assistant.answered('Renamed.');
@@ -319,6 +347,17 @@ const steps: Record<string, () => Promise<void>> = {
 		await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
 		await assistant.waitsFor([]);
 		await editor.until('rejected changes are undone on the disk', async () => read('src/dos.js') === crlf(before.replace('greet(name)', 'hello(name)')) && read('docs/NOTES.md') === undefined, 10_000);
+	},
+	async 'a background command goes on over a restart'() {
+		await editor.close(false);
+		await sleep(3000);
+		assistant = await start();
+		editor = assistant.editor;
+		await assistant.open();
+		await editor.until('the command is listed again', async () => (await assistant.background()).join() === `1 ${train} running`, 20_000);
+		const first = await epoch();
+		await sleep(3000);
+		check([first > 10, await epoch() > first], [true, true], 'it went on');
 	},
 	async 'edit in the editor and go back'() {
 		write('src/app.js', before);
@@ -358,6 +397,7 @@ const steps: Record<string, () => Promise<void>> = {
 			await editor.until('reconnected', async () => !/Reconnecting|Disconnected/i.test(await editor.status()));
 			await assistant.answered('Counted.');
 			check((await results())[0].split('\n'), ['Exit code 0.', ...Array.from({ length: 12 }, (_, i) => `tick ${i + 1}`)], 'the command went on');
+			check(await assistant.background(), [`1 ${train} running`], 'and so did the one in the background');
 		},
 		async 'the connection is cut while changes wait'() {
 			write('src/app.js', before);
@@ -373,6 +413,16 @@ const steps: Record<string, () => Promise<void>> = {
 			await editor.until('rejected changes are undone on the disk', async () => read('src/app.js') === before && read('docs/NOTES.md') === undefined, 10_000);
 		},
 	} : {}),
+	async 'stop a background command'() {
+		await epoch();
+		await (await assistant.chat()).locator('.background button[aria-label^="Stop"]').click();
+		await editor.until('it is stopped', async () => (await assistant.background()).join() === `1 ${train} stopped`, 20_000);
+		const last = await epoch();
+		await sleep(2500);
+		check(await epoch(), last, 'it is gone');
+		await (await assistant.chat()).locator('.background button[aria-label^="Remove"]').click();
+		await editor.until('it is off the list', async () => !(await assistant.background()).length, 10_000);
+	},
 	async 'terminal'() {
 		await editor.page.keyboard.press('Control+Shift+Backquote');
 		await editor.until('terminal with a prompt', async () => isPowerShell ? />\s*$/.test(await editor.terminalText()) : /[$#] *$/m.test(await editor.terminalText()));

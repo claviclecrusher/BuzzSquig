@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, fitCompletion } = require('../out/textEdits.js');
+const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion } = require('../out/textEdits.js');
 const { bestMatches } = require('../out/fuzzy.js');
 
 test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
@@ -52,6 +52,20 @@ test('command output: colours, progress bars and long text', () => {
 		plain: 'red\n100%\ndone',
 		short: 'abc',
 		long: `aaaaa\n[… 20 characters left out …]\n${'b'.repeat(15)}`,
+	});
+});
+
+test('the end of an output, and times', () => {
+	assert.deepStrictEqual({
+		last: lastLines('a\nb\nc\n', 2),
+		cut: lastLines('rest of a line\nb\nc', 5, true),
+		progress: lastLines('start\n10%\r50%\r', 5),
+		times: [0, 45_000, 725_000, 3_600_000, 90_000_000].map(duration),
+	}, {
+		last: 'b\nc',
+		cut: 'b\nc',
+		progress: 'start\n50%',
+		times: ['0s', '45s', '12m 5s', '1h', '1d 1h'],
 	});
 });
 

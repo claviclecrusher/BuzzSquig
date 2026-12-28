@@ -12,8 +12,8 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], hasFolder: boolean}} */
-	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], mode: 'edit', busy: false, pending: [], hasFolder: true };
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean}} */
+	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], mode: 'edit', busy: false, pending: [], background: [], hasFolder: true };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
 
@@ -277,8 +277,11 @@
 				button.addEventListener('click', () => vscode.postMessage({ type: 'answerCommand', id: step.id, answer }));
 				return button;
 			};
-			node.append(el('div', { class: 'question' }, [
-				button('Run', 'run', 'Run this command once', 'primary'),
+			node.append(el('div', { class: 'question' }, step.kind === 'stop' ? [
+				button('Stop It', 'run', 'End this command with everything it started', 'primary'),
+				button('Let It Run', 'skip', 'The command goes on'),
+			] : [
+				button('Run', 'run', step.kind === 'background' ? 'Start this command; it goes on until it ends or you stop it, also when the window is closed' : 'Run this command once', 'primary'),
 				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),
 				button('Skip', 'skip', 'Do not run it; the assistant goes on without it'),
 			]));
@@ -395,6 +398,7 @@
 	const statusLine = el('div', { class: 'status' });
 	const queueBar = el('div', { class: 'queue' });
 	const pendingBar = el('div', { class: 'pending' });
+	const backgroundBar = el('div', { class: 'pending background', role: 'group', 'aria-label': 'Background commands' });
 	const chips = el('div', { class: 'chips' });
 	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '2', placeholder: 'Ask about the project, or ask for a change. @ adds files.' }));
 	const suggestionList = el('div', { class: 'suggestions', role: 'listbox' });
@@ -410,6 +414,7 @@
 
 	app.append(
 		messages,
+		backgroundBar,
 		pendingBar,
 		queueBar,
 		el('div', { class: 'composer' }, [
@@ -593,6 +598,55 @@
 		pendingBar.append(list);
 	}
 
+	/** @param {number} milliseconds */
+	function duration(milliseconds) {
+		const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+		/** @param {number} value */
+		const two = value => String(value).padStart(2, '0');
+		const hours = Math.floor(seconds / 3600);
+		const rest = `${hours ? two(Math.floor(seconds / 60) % 60) : Math.floor(seconds / 60)}:${two(seconds % 60)}`;
+		return hours ? `${hours}:${rest}` : rest;
+	}
+
+	/** Moves the times of the running commands on. @type {ReturnType<typeof setInterval> | undefined} */
+	let clock;
+
+	function renderBackground() {
+		clearInterval(clock);
+		backgroundBar.hidden = !state.background.length;
+		/** @type {(() => void)[]} */
+		const times = [];
+		const received = Date.now();
+		backgroundBar.replaceChildren(el('div', { class: 'pending-files' }, state.background.map(command => {
+			/** @param {'show' | 'stop' | 'remove'} action */
+			const send = action => vscode.postMessage({ type: 'background', action, id: command.id });
+			const isRunning = command.state === 'running' || command.state === 'stopping';
+			const failed = command.state === 'lost' || (command.state === 'ended' && command.exitCode !== 0);
+			const how = command.state === 'stopping' ? 'stopping' : command.state === 'stopped' ? 'stopped' : command.state === 'lost' ? 'gone' : command.state === 'ended' ? (failed ? `exit code ${command.exitCode}` : 'done') : '';
+			const time = el('span', { class: 'time' });
+			const showTime = () => time.textContent = duration(command.elapsed + (isRunning ? Date.now() - received : 0));
+			showTime();
+			if (isRunning) {
+				times.push(showTime);
+			}
+			const open = el('button', { class: 'pending-file', title: `${command.command}${command.folder ? `\nin ${command.folder}` : ''}\n\nClick to see its output`, 'aria-label': `Background command ${command.id}, ${how || 'running'}: ${command.command}. Show output` }, [
+				el('span', { class: 'number' }, [String(command.id)]),
+				el('span', { class: `dot ${isRunning ? 'running' : failed ? 'failed' : 'done'}` }),
+				el('span', { class: 'command-text' }, [command.command]),
+				...(how ? [el('span', { class: 'time' }, [how])] : []),
+				time,
+			]);
+			open.addEventListener('click', () => send('show'));
+			const end = el('button', { class: 'small', title: isRunning ? 'Stop this command' : 'Remove it from the list, with its output', 'aria-label': `${isRunning ? 'Stop' : 'Remove'} background command ${command.id}` }, [icon(isRunning ? 'stop' : 'reject')]);
+			/** @type {HTMLButtonElement} */ (end).disabled = command.state === 'stopping';
+			end.addEventListener('click', () => send(isRunning ? 'stop' : 'remove'));
+			return el('div', { class: 'pending-row' }, [open, end]);
+		})));
+		if (times.length) {
+			clock = setInterval(() => times.forEach(show => show()), 1000);
+		}
+	}
+
 	function render() {
 		messages.replaceChildren();
 		if (!state.history.length && !state.busy) {
@@ -639,6 +693,7 @@
 		renderSendButton();
 		renderUsage();
 		renderPending();
+		renderBackground();
 		scrollDown();
 	}
 
@@ -849,6 +904,10 @@
 			case 'pending':
 				state.pending = message.files;
 				renderPending();
+				break;
+			case 'background':
+				state.background = message.commands;
+				renderBackground();
 				break;
 			case 'focus':
 				input.focus();

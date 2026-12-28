@@ -24,7 +24,7 @@ export interface CommandResult {
 	readonly timedOut: boolean;
 }
 
-const isWindows = process.platform === 'win32';
+export const isWindows = process.platform === 'win32';
 
 /** Without this, text outside ASCII comes in the code page of the console. */
 const powerShellStart = '[Console]::OutputEncoding = [Text.Encoding]::UTF8';
@@ -36,14 +36,19 @@ const powerShellEnd = `$aiFailed = -not $?
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($aiFailed -and -not ($LASTEXITCODE -eq 0 -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*')) { exit 1 }`;
 
+/** `command` as the text of a script for PowerShell. */
+export function powerShellScript(command: string): string {
+	return `${powerShellStart}\n${command}\n${powerShellEnd}`;
+}
+
 /** The shell that runs the commands. */
-function shell(): { readonly name: string; readonly path: string; args(command: string): string[] } {
+export function shell(): { readonly name: string; readonly path: string; args(command: string): string[] } {
 	if (isWindows) {
 		return {
 			name: 'Windows PowerShell',
 			path: 'powershell.exe',
 			// Without the execution policy Windows refuses npm and other tools that are scripts. The user agreed to the command.
-			args: command => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${powerShellStart}\n${command}\n${powerShellEnd}`],
+			args: command => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', powerShellScript(command)],
 		};
 	}
 	const path = /\/(bash|zsh)$/.test(vscode.env.shell) ? vscode.env.shell : '/bin/sh';
@@ -62,15 +67,16 @@ export function canRunCommands(context: vscode.ExtensionContext): boolean {
 }
 
 /** The environment of the user's shell, without what the editor put into it for itself. */
-function environment(): NodeJS.ProcessEnv {
+export function environment(): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [name, value] of Object.entries(process.env)) {
 		if (!/^(VSCODE_|ELECTRON_)/.test(name)) {
 			env[name] = value;
 		}
 	}
-	// Nobody is there to page through an output or to type a password.
-	return { ...env, PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', TERM: 'dumb' };
+	// Nobody is there to page through an output or to type a password. Python keeps back what it prints when
+	// that does not go to a terminal, so that a long run would show nothing for a long time.
+	return { ...env, PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', TERM: 'dumb', PYTHONUNBUFFERED: '1' };
 }
 
 /** Ends the command with everything it started. */

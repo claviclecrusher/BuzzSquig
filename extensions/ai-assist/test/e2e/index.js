@@ -98,7 +98,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'run_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -218,7 +218,7 @@ async function messageWhileWorking() {
 	// It came with the result, and the next message holds the conversation in its order.
 	const results = lastResults(requests);
 	await vscode.commands.executeCommand('aiAssist.ask', 'And now?');
-	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '')}`);
+	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '').replace(/<background_commands>[^]*?<\/background_commands>\n/g, '')}`);
 	assert.deepStrictEqual({ results, turns }, {
 		results: ['Exit code 0.\n(no output)', 'USER [Mode: edit]\n\nDo it differently'],
 		turns: [
@@ -226,6 +226,53 @@ async function messageWhileWorking() {
 			'assistant: Changed course.',
 			'user: [Mode: edit]\n\nAnd now?',
 		],
+	});
+}
+
+/** Without what is different each time. @param {string} text */
+function steady(text) {
+	return text.replace(/\d+[smh]( \d+[smh])?/g, 'T').replace(/\r/g, '').replace(/The whole output is in .*[\\/]background[\\/].*[\\/]output\.log\n/, 'LOG\n');
+}
+
+async function backgroundCommands() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Start the training');
+	await answerCommand('run');
+	await answerCommand('run');
+	// The answer ends although the command goes on.
+	await done;
+	const command = JSON.parse(JSON.stringify((await log('/log/claude')).at(-1).messages.at(-2).content.find((/** @type {any} */ block) => block.type === 'tool_use').input.command));
+	const started = lastResults(await log('/log/claude')).map(steady);
+	const alive = await onDisk('alive');
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'How is it going?', 'read');
+	const asked = steady((await log('/log/claude')).at(-1).messages[0].content);
+	const checked = lastResults(await log('/log/claude')).map(steady);
+	await until(async () => await onDisk('alive') !== alive);
+
+	// Another message than the one that started it: the user is asked.
+	const { done: stopped } = await sendAndArrive('Stop the training');
+	await answerCommand('skip');
+	await answerCommand('run');
+	await stopped;
+	const requests = await log('/log/claude');
+	const kept = lastResults(requests.slice(0, -1)).map(steady);
+	const ended = lastResults(requests).map(steady);
+	const last = await onDisk('alive');
+	await new Promise(resolve => setTimeout(resolve, 1000));
+	assert.deepStrictEqual({ started, asked: asked.slice(asked.indexOf('<background')), checked, kept, ended, isGone: await onDisk('alive') === last }, {
+		started: [
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
+			'Background command 2: ended T ago with exit code 3. It ran for T.\nCommand: echo "no such data"; exit 3\nLOG\nThe last lines of it (at most 50):\nno such data',
+		],
+		asked: `<background_commands>\nBackground command 1: running for T. Command: ${command}\nBackground command 2: ended T ago with exit code 3. It ran for T. Command: echo "no such data"; exit 3\n</background_commands>\n\nHow is it going?`,
+		checked: [
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
+			'There is no background command 7. There are: 1, 2.',
+		],
+		kept: ['The user wants this command to go on.'],
+		ended: [`Background command 1: stopped by request T ago. It ran for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 20):\nepoch 1`],
+		isGone: true,
 	});
 }
 
@@ -350,7 +397,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, messageWhileWorking, stop, goBack, completion, localSearch, inlineEdit };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, backgroundCommands, messageWhileWorking, stop, goBack, completion, localSearch, inlineEdit };
 	for (const [name, step] of Object.entries(steps)) {
 		await step();
 		console.log(`[e2e] ok: ${name}`);

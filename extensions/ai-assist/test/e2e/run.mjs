@@ -53,6 +53,24 @@ const claudeScripts = {
 		[{ tool: 'run_command', input: { command: 'sleep 1' } }],
 		[{ text: 'Changed course.' }],
 	],
+	'Start the training': [
+		[
+			{ tool: 'run_command', input: { background: true, command: isWindows
+				? 'echo "epoch 1"; while ($true) { Set-Content alive ([DateTime]::Now.Ticks); Start-Sleep -Milliseconds 200 }'
+				: 'echo "epoch 1"; (while true; do date +%s%N > alive; sleep 0.2; done) & wait' } },
+			{ tool: 'run_command', input: { background: true, command: 'echo "no such data"; exit 3' } },
+		],
+		[{ text: 'Started.' }],
+	],
+	'How is it going': [
+		[{ tool: 'check_command', input: { id: 1 } }, { tool: 'check_command', input: { id: 7, wait_seconds: 60 } }],
+		[{ text: 'Fine.' }],
+	],
+	'Stop the training': [
+		[{ tool: 'stop_command', input: { id: 1 } }],
+		[{ tool: 'stop_command', input: { id: 1 } }],
+		[{ text: 'Stopped.' }],
+	],
 	'Never ends': [[{ text: 'Working' }, { wait: 60_000 }]],
 	'First change': [
 		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'First' } }],

@@ -95,6 +95,22 @@ export function plainOutput(output: string): string {
 		.replace(/^.*\r(?!\n)/gm, '');
 }
 
+/** The last `count` lines of `output`, as a terminal would show them. `isCut` tells that it starts in the middle. */
+export function lastLines(output: string, count: number, isCut = false): string {
+	const text = isCut ? output.slice(output.search(/[\r\n]/) + 1) : output;
+	// A progress bar that returns to the start of its line shows until something is written over it.
+	const lines = plainOutput(text.replace(/\r+$/, '')).trimEnd().split('\n');
+	return lines.slice(-count).join('\n');
+}
+
+/** A time in the two largest units that say something: `45s`, `12m 5s`, `3h 20m`, `2d 4h`. */
+export function duration(milliseconds: number): string {
+	const seconds = Math.max(0, Math.round(milliseconds / 1000));
+	const units: [number, string][] = [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'], [Math.floor(seconds / 60) % 60, 'm'], [seconds % 60, 's']];
+	const first = units.findIndex(([value]) => value);
+	return first < 0 ? '0s' : units.slice(first, first + 2).filter(([value]) => value).map(([value, unit]) => `${value}${unit}`).join(' ');
+}
+
 /**
  * Makes the answer of a model fit the cursor: `linePrefix` and `lineSuffix` are the text of the line
  * before and after it, `nextLine` is the next line with text. Returns '' when there is nothing to insert.

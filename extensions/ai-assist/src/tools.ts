@@ -5,10 +5,11 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { BackgroundCommands, describeBackground } from './background';
 import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
 import { PendingEdits } from './pendingEdits';
-import { findUnique, numberedLines } from './textEdits';
+import { findUnique, keepEnds, numberedLines } from './textEdits';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
 // editor reports, edits that wait for review and commands (edit mode) and highlights (search mode).
@@ -29,6 +30,17 @@ export interface ToolLog {
 	/** Files it changed. */
 	readonly edited: Map<string, vscode.Uri>;
 	readonly marks: Mark[];
+	/** Background commands it started. */
+	readonly started: Set<number>;
+}
+
+/** Something the user has to agree to. */
+export interface Approval {
+	/** Run a command and wait for it, let one run in the background, or stop one that does. */
+	readonly kind: 'run' | 'background' | 'stop';
+	readonly command: string;
+	/** Where it runs, when that is not the workspace folder. */
+	readonly folder: string;
 }
 
 /** What a tool call has to do with the chat it is made for. */
@@ -39,10 +51,12 @@ export interface ToolCall {
 	readonly token: vscode.CancellationToken;
 	/** Called before a file is changed or created. */
 	willChange(uri: vscode.Uri): Promise<void>;
-	/** Asks the user whether a command may run in `folder`. */
-	approve(command: string, folder: string): Promise<boolean>;
+	/** Asks the user. */
+	approve(approval: Approval): Promise<boolean>;
 	/** What a running command printed so far. */
 	onOutput(output: string): void;
+	/** Whether the user wrote something that the model gets after this call. */
+	hasMessage(): boolean;
 }
 
 const maxReadLines = 2000;
@@ -55,6 +69,14 @@ const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
 const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
+
+const defaultOutputLines = 50;
+const maxOutputLines = 1000;
+/** Longest output of a background command in one look. */
+const maxOutputLength = 30_000;
+const maxWaitSeconds = 600;
+/** What a background command gets to fail at once, for example over a missing file. */
+const firstLookSeconds = 4;
 
 const readTools: ToolDefinition[] = [
 	{
@@ -143,15 +165,44 @@ const editTools: ToolDefinition[] = [
 
 const commandTool: ToolDefinition = {
 	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit), and do not start servers or anything else that does not end.',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
 	input_schema: {
 		type: 'object',
 		properties: {
 			command: { type: 'string', description: 'The command line.' },
-			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}.` },
+			background: { type: 'boolean', description: 'Let the command go on in the background. The call returns after a few seconds with a number for check_command and stop_command, and what it printed until then. Default false.' },
+			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}. Not for background commands: they have no limit.` },
 			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
 		},
 		required: ['command'],
+		additionalProperties: false,
+	},
+};
+
+const checkCommandTool: ToolDefinition = {
+	name: 'check_command',
+	description: 'See how a background command is doing: whether it still runs, its exit code, and the end of its output. Commands go on after your answer and over restarts of the editor; the user message lists them. Do not call it again and again to watch a long run: say how it stands and that the user can ask again.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			id: { type: 'integer', description: 'The number of the background command.' },
+			lines: { type: 'integer', description: `How many lines of the end of the output to return. Default ${defaultOutputLines}, at most ${maxOutputLines}.` },
+			wait_seconds: { type: 'integer', description: `Wait up to this long for the command to end before looking. Default 0, at most ${maxWaitSeconds}.` },
+		},
+		required: ['id'],
+		additionalProperties: false,
+	},
+};
+
+const stopCommandTool: ToolDefinition = {
+	name: 'stop_command',
+	description: 'End a background command with everything it started. It gets an interrupt first, as from Ctrl+C, and a few seconds to finish. The user is asked before, unless you started it for the current message.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			id: { type: 'integer', description: 'The number of the background command.' },
+		},
+		required: ['id'],
 		additionalProperties: false,
 	},
 };
@@ -173,7 +224,11 @@ const markTool: ToolDefinition = {
 };
 
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
-	return mode === 'edit' ? [...readTools, ...editTools, ...(withCommands ? [commandTool] : [])] : mode === 'search' ? [...readTools, markTool] : readTools;
+	switch (mode) {
+		case 'edit': return [...readTools, ...editTools, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
+		case 'read': return [...readTools, ...(withCommands ? [checkCommandTool] : [])];
+		case 'search': return [...readTools, markTool];
+	}
 }
 
 /** Yellow highlights of the places the model marked in search mode. */
@@ -221,6 +276,7 @@ export class WorkspaceTools {
 	constructor(
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
+		private readonly background: BackgroundCommands,
 	) { }
 
 	private get folders(): readonly vscode.WorkspaceFolder[] {
@@ -308,7 +364,9 @@ export class WorkspaceTools {
 			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
 			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
 			case 'create_file': return { label: vscode.l10n.t("Create"), path };
-			case 'run_command': return { label: vscode.l10n.t("Run") };
+			case 'run_command': return { label: input.background ? vscode.l10n.t("Run in the background") : vscode.l10n.t("Run") };
+			case 'check_command': return { label: vscode.l10n.t("Check background command {0}", String(input.id)) };
+			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
 			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
 			default: return { label: name };
 		}
@@ -323,6 +381,8 @@ export class WorkspaceTools {
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
 			case 'run_command': return this.runCommand(input, call);
+			case 'check_command': return this.checkCommand(input, call);
+			case 'stop_command': return this.stopCommand(input, call);
 			case 'mark': return this.mark(input, call.log);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
@@ -513,8 +573,14 @@ export class WorkspaceTools {
 			return { ok: false, text: 'The command is empty.' };
 		}
 		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
-		if (!await call.approve(command, folder.path === this.folders[0].uri.path ? '' : this.display(folder))) {
+		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
+		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label })) {
 			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
+		}
+		if (input.background) {
+			const { id } = await this.background.start(command, folder, label);
+			call.log.started.add(id);
+			return this.look(id, firstLookSeconds, defaultOutputLines, call);
 		}
 		const seconds = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : undefined;
 		const result = await runCommand(command, folder, seconds, call.token, output => call.onOutput(output));
@@ -522,6 +588,43 @@ export class WorkspaceTools {
 		this.lastChange = Date.now();
 		const end = result.timedOut ? 'Ended: it took too long. The output so far:' : result.exitCode === undefined ? 'Ended before it finished.' : `Exit code ${result.exitCode}.`;
 		return { ok: result.exitCode === 0 && !result.timedOut, text: `${end}\n${result.output || '(no output)'}` };
+	}
+
+	private async checkCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const count = (value: unknown, otherwise: number, min: number, max: number) => typeof value === 'number' ? Math.max(min, Math.min(max, value)) : otherwise;
+		return this.look(Number(input.id), count(input.wait_seconds, 0, 0, maxWaitSeconds), count(input.lines, defaultOutputLines, 1, maxOutputLines), call);
+	}
+
+	/** How a background command is doing, after waiting up to `seconds` for its end. */
+	private async look(id: number, seconds: number, lines: number, call: ToolCall): Promise<ToolOutcome> {
+		await this.background.ready;
+		const output = async () => keepEnds(await this.background.output(id, lines), maxOutputLength);
+		await this.background.wait(id, seconds, () => call.token.isCancellationRequested || call.hasMessage(), async () => call.onOutput(await output()));
+		const command = this.background.get(id);
+		if (!command) {
+			const known = this.background.list().map(({ id }) => id);
+			return { ok: false, text: `There is no background command ${id}. ${known.length ? `There are: ${known.join(', ')}.` : 'There are none.'}` };
+		}
+		if (command.state === 'ended') {
+			this.lastChange = Math.max(this.lastChange, command.endedAt!);
+		}
+		const text = await output();
+		call.onOutput(text);
+		return {
+			ok: command.state !== 'lost' && !command.exitCode,
+			text: `${describeBackground(command)}\nThe whole output is in ${command.log}\n${text ? `The last lines of it (at most ${lines}):\n${text}` : '(no output yet)'}`,
+		};
+	}
+
+	private async stopCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		await this.background.ready;
+		const id = Number(input.id);
+		const command = this.background.get(id);
+		if (command?.state === 'running' && !call.log.started.has(id) && !await call.approve({ kind: 'stop', command: command.command, folder: command.folder })) {
+			return { ok: false, text: 'The user wants this command to go on.' };
+		}
+		await this.background.stop(id);
+		return { ...await this.look(id, 0, 20, call), ...(command ? { ok: true } : {}) };
 	}
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {

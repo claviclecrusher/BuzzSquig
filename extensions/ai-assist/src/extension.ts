@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { BackgroundCommands } from './background';
 import { ChatView } from './chatView';
 import { Completion } from './completion';
 import { FixWithAi } from './fixWithAi';
@@ -47,13 +48,14 @@ export function activate(context: vscode.ExtensionContext): void {
 	const settings = new Settings(context, listModels);
 	const pending = new PendingEdits();
 	const marks = new Marks();
-	const tools = new WorkspaceTools(pending, marks);
-	const chat = new ChatView(context, settings, tools, pending, marks);
+	const background = new BackgroundCommands(context);
+	const tools = new WorkspaceTools(pending, marks, background);
+	const chat = new ChatView(context, settings, tools, pending, marks, background);
 
 	const completion = new Completion(settings);
 
 	context.subscriptions.push(
-		pending, marks, chat, completion,
+		pending, marks, background, chat, completion,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
