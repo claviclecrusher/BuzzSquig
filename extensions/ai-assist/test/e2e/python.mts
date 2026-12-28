@@ -354,7 +354,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'variables of the kernel'() {
 		await command('Jupyter: Focus on Jupyter Variables View');
-		await editor.until('lr is listed', async () => (await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).some(text => /\blr\b[^]*0\.01/.test(text) && /float/.test(text)), 30_000).finally(() => picture('variables'));
+		await editor.until('lr is listed', async () => (await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).some(text => /^\s*Name[^]*Type[^]*\blr\s+float\b/.test(text)), 30_000).finally(() => picture('variables'));
 	},
 	async 'debug a cell'() {
 		await page.locator('.notebookOverlay .monaco-list-row.code-cell-row .cell-editor-container').nth(1).click();
