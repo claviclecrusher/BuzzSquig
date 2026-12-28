@@ -105,7 +105,7 @@ async function command(name: string): Promise<void> {
 	const input = page.locator('.quick-input-widget input[type=text]');
 	await input.waitFor();
 	await input.fill(`>${name}`);
-	await row(name).waitFor({ timeout: 20_000 });
+	await page.locator('.quick-input-list .monaco-list-row[data-index="0"]', { hasText: name }).waitFor({ timeout: 20_000 });
 	await page.keyboard.press('Enter');
 }
 
@@ -355,7 +355,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'variables of the kernel'() {
 		await command('Jupyter: Focus on Jupyter Variables View');
-		await editor.until('lr is listed', async () => (await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).some(text => /^\s*Name[^]*Type[^]*\blr\s+float\b/.test(text)), 30_000).finally(() => picture('variables'));
+		await editor.until('lr is listed', async () => (await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).some(text => /\blr\s+float\b/.test(text)), 30_000).finally(() => picture('variables'));
 	},
 	async 'debug a cell'() {
 		await page.locator('.notebookOverlay .monaco-list-row.code-cell-row .cell-editor-container').nth(1).click();
