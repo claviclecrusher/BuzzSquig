@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion } = require('../out/textEdits.js');
+const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion, shortenDiff } = require('../out/textEdits.js');
 const { bestMatches } = require('../out/fuzzy.js');
 
 test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
@@ -52,6 +52,22 @@ test('command output: colours, progress bars and long text', () => {
 		plain: 'red\n100%\ndone',
 		short: 'abc',
 		long: `aaaaa\n[… 20 characters left out …]\n${'b'.repeat(15)}`,
+	});
+});
+
+test('a long diff keeps the small files and the start of the big ones', () => {
+	const small = 'diff --git a/a b/a\n+one\n';
+	const big = `diff --git a/b b/b\n${'+line\n'.repeat(100)}`;
+	assert.deepStrictEqual({
+		short: shortenDiff(small + big, 10_000) === small + big,
+		cut: shortenDiff(big + small, 60),
+		nothingLeft: shortenDiff(big + small, 0),
+		longLine: shortenDiff('diff --git a/c b/c\n+aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', 100, 20),
+	}, {
+		short: true,
+		cut: `diff --git a/b b/b\n+line\n+line\n+line\n[… 97 more lines of this file left out …]\n${small}`,
+		nothingLeft: 'diff --git a/b b/b\n[… 100 more lines of this file left out …]\ndiff --git a/a b/a\n[… 1 more lines of this file left out …]\n',
+		longLine: 'diff --git a/c b/c\n+aaaaaaaaaaaaaaaaaaa…\n',
 	});
 });
 

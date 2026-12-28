@@ -8,6 +8,7 @@
 // mock model server and checks what happens to the files.
 
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const vscode = require('vscode');
 
 const mock = /** @type {string} */ (process.env.AI_ASSIST_E2E_MOCK);
@@ -469,6 +470,64 @@ async function inlineEdit() {
 	});
 }
 
+async function commitMessage() {
+	const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: file('.').fsPath });
+	const api = (await vscode.extensions.getExtension('vscode.git')?.activate()).getAPI(1);
+	await until(async () => api.repositories.length > 0);
+	const { inputBox } = api.repositories[0];
+	const sent = async () => {
+		const requests = await log('/log/claude');
+		return requests[requests.length - 1].messages[0].content;
+	};
+	const part = (/** @type {string} */ content, /** @type {string} */ name) => new RegExp(`<${name}>\\n(?<body>[\\s\\S]*?)\\n?</${name}>`).exec(content)?.groups?.body;
+
+	// Nothing is staged and there is no commit: all changes, and no example to follow.
+	await vscode.commands.executeCommand('aiAssist.generateCommitMessage');
+	const first = await sent();
+
+	git('add', 'README.md');
+	git('commit', '-q', '-m', 'docs: start');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode('# Staged\n'));
+	git('add', 'README.md');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode('# Not staged\n'));
+	const generated = inputBox.value;
+	await vscode.commands.executeCommand('aiAssist.generateCommitMessage', api.repositories[0].rootUri);
+	const second = await sent();
+
+	// Notes of the user are for the model; what they write meanwhile stays.
+	inputBox.value = 'closes #7';
+	const source = new vscode.CancellationTokenSource();
+	const running = vscode.commands.executeCommand('aiAssist.generateCommitMessage', api.repositories[0].rootUri, [], source.token);
+	const requests = (await log('/log/claude')).length;
+	await until(async () => (await log('/log/claude')).length > requests);
+	source.cancel();
+	await running;
+
+	assert.deepStrictEqual({
+		allChanges: part(first, 'files')?.split('\n').includes('src/app.js (new, not in the diff)'),
+		noExample: part(first, 'message'),
+		generated,
+		files: part(second, 'files'),
+		example: part(second, 'message'),
+		diff: part(second, 'diff')?.split('\n').filter((/** @type {string} */ line) => /^[+-]/.test(line)),
+		rules: second.includes('Use tabs.'),
+		notesOfOwn: part(second, 'notes'),
+		notes: part(await sent(), 'notes'),
+		afterStop: inputBox.value,
+	}, {
+		allChanges: true,
+		noExample: undefined,
+		generated: 'Add a greeting\n\nIt says hi.',
+		files: 'README.md',
+		example: 'docs: start',
+		diff: ['--- a/README.md', '+++ b/README.md', '-# Scratch project', '+# Staged'],
+		rules: true,
+		notesOfOwn: undefined,
+		notes: 'closes #7',
+		afterStop: 'closes #7',
+	});
+}
+
 exports.run = async () => {
 	const extension = vscode.extensions.getExtension('vscode.ai-assist');
 	assert.ok(extension, 'AI Assist is not a built-in extension of this build');
@@ -479,7 +538,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, backgroundCommands, messageWhileWorking, stop, goBack, notebook, newNotebook, completion, localSearch, inlineEdit };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, backgroundCommands, messageWhileWorking, stop, goBack, notebook, newNotebook, completion, localSearch, inlineEdit, commitMessage };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

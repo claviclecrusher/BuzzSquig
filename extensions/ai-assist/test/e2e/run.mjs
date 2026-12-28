@@ -119,6 +119,7 @@ const server = await startMockServer({
 	claude: claudeScripts,
 	openai: openaiScript,
 	inlineEdit: '```js\n\treturn \'Hi \' + name;\n```',
+	commitMessage: [{ text: '```\nAdd a greeting\n\nIt says hi.\n```\n' }, { wait: 300 }],
 	completion: 'const sum = a + b;',
 });
 const mock = server.url;

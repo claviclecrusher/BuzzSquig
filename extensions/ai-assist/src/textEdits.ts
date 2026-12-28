@@ -49,6 +49,31 @@ export function cleanOutput(value: string): string {
 }
 
 /**
+ * Shortens the output of `git diff` to about `maxLength` characters. Small files stay whole and the big
+ * ones, often generated, share what is left. Lines are cut at `maxLineLength`.
+ */
+export function shortenDiff(diff: string, maxLength: number, maxLineLength = 500): string {
+	const files = diff.split(/^(?=diff --git )/m).filter(file => file).map((text, index) => ({
+		index,
+		text: text.split('\n').map(line => line.length > maxLineLength ? `${line.slice(0, maxLineLength)}…` : line).join('\n'),
+	}));
+	let left = maxLength;
+	const out: string[] = [];
+	for (const [done, { index, text }] of [...files].sort((a, b) => a.text.length - b.text.length).entries()) {
+		const share = Math.floor(left / (files.length - done));
+		if (text.length <= share) {
+			out[index] = text;
+		} else {
+			// At least the line that names the file.
+			const end = Math.max(text.lastIndexOf('\n', share), text.indexOf('\n')) + 1;
+			out[index] = `${text.slice(0, end)}[… ${text.slice(end).split('\n').length - 1} more lines of this file left out …]\n`;
+		}
+		left = Math.max(0, left - out[index].length);
+	}
+	return out.join('');
+}
+
+/**
  * Lines `first`..`last` (1-based, inclusive) of `text`, each prefixed with its line number. Stops
  * before `maxLength` characters, though not before one line, and cuts lines at `maxLineLength`.
  */
