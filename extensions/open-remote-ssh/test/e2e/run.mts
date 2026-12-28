@@ -111,7 +111,7 @@ const tests: Record<string, [host: string, settings: Record<string, string | num
 	'cancel': ['with-password', {}, async editor => {
 		await editor.until('password prompt', () => editor.page.locator('.quick-input-widget input[type=password]').isVisible());
 		await editor.page.keyboard.press('Escape');
-		check(/cancelled/.test(await editor.failure()), 'The dialog does not give the reason');
+		await editor.until('window without a connection', async () => await editor.page.locator('.monaco-dialog-box').count() === 0 && await editor.page.locator('#status\\.host').innerText({ timeout: 2000 }) === '');
 	}],
 };
 

@@ -28,6 +28,9 @@ import { resolveNativeScpExecutable, resolveNativeSshExecutable } from './native
 import { NativeSshConnectionOptions, NativeSshManager } from './native/nativeSshManager';
 import { AskPassServer } from './native/nativeSshAskpass';
 import { NativeSshRegistry } from './native/nativeSshRegistry';
+import { SecretHandover } from './secretHandover';
+import { RecentHosts } from './remoteLocationHistory';
+import { pickFolderAfterConnecting } from './commands';
 
 const PASSWORD_RETRY_COUNT = 3;
 const PASSPHRASE_RETRY_COUNT = 3;
@@ -258,11 +261,19 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
      */
     private readonly passwords = new Map<string, string>();
     private readonly unlockedKeys = new Map<string, ParsedKey>();
+    /** The passphrases of the unlocked keys, by the file of the key. */
+    private readonly passphrases = new Map<string, string>();
+    /** Gives them to the window that opens a folder of the same host. */
+    private readonly handover: SecretHandover;
+    /** What the window before this one was given. */
+    private handedOver: ReadonlyMap<string, string> = new Map();
 
     constructor(
         readonly context: vscode.ExtensionContext,
-        readonly logger: ILogger
+        readonly logger: ILogger,
+        private readonly recentHosts: RecentHosts
     ) {
+        this.handover = new SecretHandover(context.secrets);
     }
 
     resolve(authority: string, context: vscode.RemoteAuthorityResolverContext): Thenable<vscode.ResolverResult> {
@@ -276,7 +287,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const destination = SSHDestination.parseEncoded(dest);
 
         return vscode.window.withProgress({
-            title: `Setting up SSH Host ${destination.hostname}`,
+            title: `SSH ${destination.hostname}`,
             // While reconnecting, the workbench shows its own message
             location: context.resolveAttempt === 1 ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window,
             cancellable: false
@@ -287,7 +298,15 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
             try {
                 const sshconfig = await SSHConfiguration.loadFromFS();
-                return await this.connect(destination, sshconfig, context.resolveAttempt > 1, message => progress.report({ message }));
+                const isReconnecting = context.resolveAttempt > 1;
+                if (!isReconnecting) {
+                    this.handedOver = await this.handover.take();
+                }
+                const result = await this.connect(destination, sshconfig, isReconnecting, message => progress.report({ message }));
+                if (!isReconnecting) {
+                    await this.connected(destination, sshconfig);
+                }
+                return result;
             } catch (e: unknown) {
                 this.logger.error(`Error resolving authority`, e);
 
@@ -297,16 +316,35 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         });
     }
 
+    /** After the first connection of this window. Nothing here may keep it from being used. */
+    private async connected(destination: SSHDestination, sshconfig: SSHConfiguration): Promise<void> {
+        try {
+            await this.handover.put(new Map([
+                ...[...this.passwords].map(([key, secret]): [string, string] => [`password:${key}`, secret]),
+                ...[...this.passphrases].map(([key, secret]): [string, string] => [`passphrase:${key}`, secret]),
+            ]));
+            if (!sshconfig.getAllConfiguredHosts().includes(destination.hostname)) {
+                await this.recentHosts.add(destination.toString());
+            }
+        } catch (e) {
+            this.logger.error(`Couldn't remember the connection`, e);
+        }
+        pickFolderAfterConnecting(this.recentHosts, destination).catch(e => this.logger.error(`Couldn't offer the folders of ${destination.hostname}`, e));
+    }
+
     private async throwOrCommand(context: vscode.RemoteAuthorityResolverContext, destination: SSHDestination, error: unknown): Promise<never> {
         const problem = describeConnectionError(error, this.target);
         this.logger.info(`${problem.message} (attempt #${context.resolveAttempt}, ${problem.retry ? 'can be tried again' : 'not tried again'})`);
 
         if (context.resolveAttempt === 1) {
-            const closeRemote = 'Close Remote';
-            const retry = 'Retry';
-            const showLog = 'Show Log';
-            const result = await vscode.window.showErrorMessage(`Could not establish connection to "${destination.hostname}"`, { modal: true, detail: problem.message }, retry, showLog, closeRemote);
-            if (result === closeRemote) {
+            const retry: vscode.MessageItem = { title: 'Try Again' };
+            const showLog: vscode.MessageItem = { title: 'Show Log' };
+            // Also for Escape: a window that is connected to nothing is of no use
+            const close: vscode.MessageItem = { title: 'Close', isCloseAffordance: true };
+            // Who closed a prompt knows why there is no connection
+            const result = error instanceof ConnectionCancelledError ? close
+                : await vscode.window.showErrorMessage(`Could not connect to "${destination.hostname}"`, { modal: true, detail: problem.message }, retry, showLog, close);
+            if (result === close) {
                 await vscode.commands.executeCommand('workbench.action.remote.close');
             } else if (result === retry) {
                 await vscode.commands.executeCommand('workbench.action.reloadWindow');
@@ -520,7 +558,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const proxyIdentitiesOnly = (proxyHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
                 const proxyIdentityKeys = await gatherIdentityFiles(proxyIdentityFiles, this.sshAgentSock, proxyIdentitiesOnly, this.logger);
 
-                const proxyAuthHandler = this.getSSHAuthHandler(proxyUser, proxyHostName, proxyIdentityKeys, preferredAuthentications);
+                const proxyAuthHandler = this.getSSHAuthHandler(proxyUser, proxyHostName, proxyPort, proxyIdentityKeys, preferredAuthentications);
                 const proxyConnection = new SSHConnection({
                     host: !proxyStream ? proxyHostName : undefined,
                     port: !proxyStream ? proxyPort : undefined,
@@ -583,7 +621,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         }
 
         // Create final shh connection
-        const sshAuthHandler = this.getSSHAuthHandler(sshUser, sshHostName, identityKeys, preferredAuthentications);
+        const sshAuthHandler = this.getSSHAuthHandler(sshUser, sshHostName, sshPort, identityKeys, preferredAuthentications);
 
         this.sshConnection = new SSHConnection({
             host: !proxyStream ? sshHostName : undefined,
@@ -602,7 +640,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         onProgress('Connecting...');
         await this.sshConnection.connect();
-        onProgress('Starting the server (the first time, it is downloaded to the host)...');
+        onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
         if (agentForward) {
@@ -800,8 +838,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     : '';
                 const connect = 'Connect';
                 const answer = await this.waitForUser(() => vscode.window.showWarningMessage(
-                    `"${hostname}" has an unknown ${keyType} host key.\n\nFingerprint:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect and remember this key?' : 'Connect? UserKnownHostsFile is \'none\', so this key will not be remembered.'}${otherTypesNote}${readFailureNote}`,
-                    { modal: true },
+                    otherTypesNote || trustStoreIncomplete ? `The key of "${hostname}" is not known.` : `This is the first connection to "${hostname}" from this computer.`,
+                    { modal: true, detail: `Fingerprint of its ${keyType} key:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect if this is your server. The key is remembered, and you are warned if it changes.' : 'Connect if this is your server. UserKnownHostsFile is \'none\', so the key is not remembered.'}${otherTypesNote}${readFailureNote}` },
                     connect
                 ));
                 if (answer === connect) {
@@ -1037,13 +1075,13 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         }
     }
 
-    private getSSHAuthHandler(sshUser: string, sshHostName: string, identityKeys: SSHKey[], preferredAuthentications: string[]) {
+    private getSSHAuthHandler(sshUser: string, sshHostName: string, sshPort: number, identityKeys: SSHKey[], preferredAuthentications: string[]) {
         let passwordRetryCount = PASSWORD_RETRY_COUNT;
         let keyboardRetryCount = PASSWORD_RETRY_COUNT;
         identityKeys = identityKeys.slice();
-        const passwordKey = `${sshUser}@${sshHostName}`;
+        const passwordKey = `${sshUser}@${sshHostName}:${sshPort}`;
         // The password that worked before is tried once, without asking
-        let rememberedPassword = this.passwords.get(passwordKey);
+        let rememberedPassword = this.passwords.get(passwordKey) ?? this.handedOver.get(`password:${passwordKey}`);
         return async (methodsLeft: string[] | null, _partialSuccess: boolean | null, callback: ssh2.NextAuthHandler) => {
             if (methodsLeft === null) {
                 this.logger.info(`Trying no-auth authentication`);
@@ -1097,6 +1135,13 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 let result = ssh2.utils.parseKey(keyBuffer); // First try without passphrase
                 if (result instanceof Error && result.message.includes('but no passphrase given')) {
                     let passphraseRetryCount = PASSPHRASE_RETRY_COUNT;
+                    const known = this.handedOver.get(`passphrase:${identityKey.filename}`);
+                    if (known) {
+                        result = ssh2.utils.parseKey(keyBuffer, known);
+                        if (!(result instanceof Error)) {
+                            this.passphrases.set(identityKey.filename, known);
+                        }
+                    }
                     while (result instanceof Error && passphraseRetryCount > 0) {
                         const passphrase = await this.waitForUser(() => vscode.window.showInputBox({
                             title: `Enter passphrase for ${identityKey.filename}`,
@@ -1108,6 +1153,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                             break;
                         }
                         result = ssh2.utils.parseKey(keyBuffer, passphrase);
+                        if (!(result instanceof Error)) {
+                            this.passphrases.set(identityKey.filename, passphrase);
+                        }
                         passphraseRetryCount--;
                     }
                 }
@@ -1155,6 +1203,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     password
                 });
             }
+            if (methodsLeft.includes('password') && passwordRetryCount === 0 && preferredAuthentications.includes('password')) {
+                // Refused every time. With keyboard-interactive the same question would come three more times.
+                return callback(NO_MORE_METHODS);
+            }
             if (methodsLeft.includes('keyboard-interactive') && keyboardRetryCount > 0 && preferredAuthentications.includes('keyboard-interactive')) {
                 if (keyboardRetryCount === PASSWORD_RETRY_COUNT) {
                     this.logger.info(`Trying keyboard-interactive authentication`);
@@ -1176,7 +1228,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                                     this.passwords.delete(passwordKey);
                                 }
                                 response = await this.waitForUser(() => vscode.window.showInputBox({
-                                    title: `(${sshUser}@${sshHostName}) ${prompt.prompt}`,
+                                    title: isPassword ? `Enter password for ${sshUser}@${sshHostName}` : `(${sshUser}@${sshHostName}) ${prompt.prompt}`,
+                                    prompt: isPassword && keyboardRetryCount < PASSWORD_RETRY_COUNT ? 'That password was not accepted. Try again.' : undefined,
                                     password: !prompt.echo,
                                     ignoreFocusOut: true
                                 }));
@@ -1204,6 +1257,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     dispose() {
         this.closeConnection();
         this.labelFormatterDisposable?.dispose();
+        this.handover.dispose();
     }
 
     /**

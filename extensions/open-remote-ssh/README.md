@@ -10,9 +10,9 @@ Opens folders on other machines over SSH. This is [Open Remote - SSH](https://gi
 
 ## Use
 
-1. Press `F1` and run `Remote-SSH: Connect to Host...`.
-2. Type `user@host`, or choose a host from the SSH configuration file (`~/.ssh/config`, on Windows `C:\Users\<you>\.ssh\config`).
-3. The first connection installs the server in `~/.buzzsquig-server` on the host.
+1. Choose **Connect to Server...** on the Welcome page or in the menu at the bottom left.
+2. Type an address such as `user@host` or `user@host:2222`, or choose a server: the ones you used before and those in the SSH configuration file (`~/.ssh/config`, on Windows `C:\Users\<you>\.ssh\config`) are listed.
+3. Choose a folder of the server. The first connection installs the server part in `~/.buzzsquig-server` on the host.
 
 `Remote-SSH: Open SSH Configuration File...` opens the configuration. An example:
 
@@ -25,7 +25,7 @@ Host lab
 
 ## Dropped connections
 
-The window reconnects by itself, and terminals keep running on the host meanwhile. Passwords and unlocked keys stay in memory until the window closes, so they are not asked again. A connection counts as dead when four keepalive messages, 15 seconds apart, get no answer; `ServerAliveInterval` and `ServerAliveCountMax` in the SSH configuration change that.
+The window reconnects by itself, and terminals keep running on the host meanwhile. Passwords and unlocked keys stay in memory until the window closes, so they are not asked again. Opening a folder loads the window again: for that the password goes through the encrypted secret storage of this computer, where the next window deletes it as it reads it. It is not used after five minutes. A connection counts as dead when four keepalive messages, 15 seconds apart, get no answer; `ServerAliveInterval` and `ServerAliveCountMax` in the SSH configuration change that.
 
 When something fails, `Remote-SSH: Show Log` has the details.
 

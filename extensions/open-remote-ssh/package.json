@@ -200,7 +200,7 @@
       "remote": [
         {
           "id": "sshHosts",
-          "name": "SSH Targets",
+          "name": "SSH Servers",
           "group": "targets@1",
           "remoteName": "ssh-remote"
         }
@@ -209,12 +209,12 @@
     "commands": [
       {
         "command": "openremotessh.openEmptyWindow",
-        "title": "Connect to Host...",
+        "title": "Connect to Server in New Window...",
         "category": "Remote-SSH"
       },
       {
         "command": "openremotessh.openEmptyWindowInCurrentWindow",
-        "title": "Connect Current Window to Host...",
+        "title": "Connect to Server...",
         "category": "Remote-SSH"
       },
       {
@@ -229,22 +229,22 @@
       },
       {
         "command": "openremotessh.explorer.emptyWindowInNewWindow",
-        "title": "Connect to Host in New Window",
+        "title": "Connect in New Window",
         "icon": "$(empty-window)"
       },
       {
         "command": "openremotessh.explorer.emptyWindowInCurrentWindow",
-        "title": "Connect to Host in Current Window",
+        "title": "Connect in This Window",
         "icon": "$(arrow-right)"
       },
       {
         "command": "openremotessh.explorer.reopenFolderInCurrentWindow",
-        "title": "Open on SSH Host in Current Window",
+        "title": "Open in This Window",
         "icon": "$(arrow-right)"
       },
       {
         "command": "openremotessh.explorer.reopenFolderInNewWindow",
-        "title": "Open on SSH Host in New Window",
+        "title": "Open in New Window",
         "icon": "$(folder-opened)"
       },
       {
@@ -259,12 +259,12 @@
       },
       {
         "command": "openremotessh.explorer.configure",
-        "title": "Configure",
+        "title": "Open SSH Configuration File",
         "icon": "$(gear)"
       },
       {
         "command": "openremotessh.explorer.add",
-        "title": "Add New",
+        "title": "Add Server to SSH Configuration",
         "icon": "$(plus)"
       }
     ],
@@ -285,12 +285,12 @@
         {
           "command": "openremotessh.openEmptyWindow",
           "when": "remoteName =~ /^ssh-remote$/ && remoteConnectionState == connected",
-          "group": "remote_20_ssh_1general@1"
+          "group": "remote_20_ssh_1general@2"
         },
         {
           "command": "openremotessh.openEmptyWindowInCurrentWindow",
           "when": "remoteName =~ /^ssh-remote$/ && remoteConnectionState == connected",
-          "group": "remote_20_ssh_1general@2"
+          "group": "remote_20_ssh_1general@1"
         },
         {
           "command": "openremotessh.openConfigFile",
@@ -305,12 +305,12 @@
         {
           "command": "openremotessh.openEmptyWindow",
           "when": "remoteConnectionState == disconnected",
-          "group": "remote_20_ssh_3local@1"
+          "group": "remote_20_ssh_3local@2"
         },
         {
           "command": "openremotessh.openEmptyWindowInCurrentWindow",
           "when": "remoteConnectionState == disconnected",
-          "group": "remote_20_ssh_3local@2"
+          "group": "remote_20_ssh_3local@1"
         },
         {
           "command": "openremotessh.openConfigFile",
@@ -320,12 +320,12 @@
         {
           "command": "openremotessh.openEmptyWindow",
           "when": "!remoteName && !virtualWorkspace",
-          "group": "remote_20_ssh_3local@5"
+          "group": "remote_20_ssh_3local@6"
         },
         {
           "command": "openremotessh.openEmptyWindowInCurrentWindow",
           "when": "!remoteName && !virtualWorkspace",
-          "group": "remote_20_ssh_3local@6"
+          "group": "remote_20_ssh_3local@5"
         },
         {
           "command": "openremotessh.openConfigFile",
