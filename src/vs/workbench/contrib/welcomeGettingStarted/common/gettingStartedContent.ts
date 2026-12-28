@@ -195,12 +195,12 @@ export const startEntries: GettingStartedStartEntryContent = [
 	{
 		id: 'topLevelRemoteOpen',
 		title: localize('gettingStarted.topLevelRemoteOpen.title', "Connect to Server..."),
-		description: localize('gettingStarted.topLevelRemoteOpen.description', "Open a folder on another machine, for example over SSH."),
+		description: localize('gettingStarted.topLevelRemoteOpen.description', "Open a folder on another computer over SSH."),
 		when: '!isWeb',
 		icon: Codicon.remote,
 		content: {
 			type: 'startEntry',
-			command: 'command:workbench.action.remote.showMenu',
+			command: 'command:openremotessh.openEmptyWindowInCurrentWindow',
 		}
 	},
 	{
