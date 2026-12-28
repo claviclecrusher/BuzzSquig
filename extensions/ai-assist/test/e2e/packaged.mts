@@ -42,9 +42,15 @@ const isPowerShell = !isRemote && process.platform === 'win32';
 const project = 'my project';
 const before = 'function greet(name) {\n\treturn \'Hello \' + name;\n}\n\n// one\n// two\n// three\n// four\n\nmodule.exports = { greet };\n';
 const crlf = (text: string) => text.replace(/\n/g, '\r\n');
+const cell = (type: 'code' | 'markdown', source: string) => ({ cell_type: type, metadata: {}, source: source.split(/(?<=\n)/), ...(type === 'code' ? { execution_count: null, outputs: [] } : {}) });
+const notebook = 'analysis.ipynb';
 const files: Record<string, string> = {
 	'src/app.js': before,
 	'src/dos.js': crlf(before),
+	[notebook]: JSON.stringify({
+		cells: [cell('markdown', '# Notes\nSome text.'), cell('code', 'lr = 0.1\nprint(lr)'), cell('code', 'unused = 3')],
+		metadata: { language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 2,
+	}, undefined, 1),
 };
 const renamed = (text: string) => text.replace('greet(name)', 'hello(name)').replace('{ greet }', '{ hello }');
 
@@ -73,6 +79,21 @@ function read(relative: string): string | undefined {
 	return fs.existsSync(path.join(root, relative)) ? fs.readFileSync(path.join(root, relative), 'utf8') : undefined;
 }
 
+/** The source of the cells on the disk. */
+function cells(): string[] {
+	return (JSON.parse(read(notebook)!) as { cells: { source: string | string[] }[] }).cells.map(({ source }) => [source].flat().join(''));
+}
+
+/** Runs git in the folder. */
+function git(...args: string[]): void {
+	const all = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args];
+	if (isRemote) {
+		ssh(`cd '${root}' && git ${all.map(arg => `'${arg}'`).join(' ')}`);
+	} else {
+		execFileSync('git', all, { cwd: root });
+	}
+}
+
 // --- the model
 
 const edits = (file: string) => [
@@ -90,6 +111,15 @@ const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
+	'Improve the notebook': [
+		[
+			{ tool: 'propose_edit', input: { path: notebook, find: 'lr = 0.1', replace: 'lr = 0.01' } },
+			{ tool: 'propose_edit', input: { path: notebook, find: 'Some text.', replace: 'Better text.' } },
+			{ tool: 'insert_cell', input: { path: notebook, after_cell: 2, kind: 'code', content: 'print(lr * 2)' } },
+			{ tool: 'delete_cell', input: { path: notebook, cell: 4, first_line: 'unused = 3' } },
+		],
+		[{ text: 'Improved.' }],
+	],
 	'Show the file': [[{ tool: 'run_command', input: { command: show } }], [{ text: 'Shown.' }]],
 	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
 	'Start the training': [[{ tool: 'run_command', input: { command: train, background: true } }], [{ text: 'Training.' }]],
@@ -109,7 +139,7 @@ const claude: Record<string, object[][]> = {
 		],
 	} : {}),
 };
-const mock = await startMockServer({ claude, inlineEdit: '\treturn \'Hi \' + name;' });
+const mock = await startMockServer({ claude, inlineEdit: '\treturn \'Hi \' + name;', commitMessage: [{ text: 'Add a readme\n\nIt has a title.' }] });
 
 interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[] }
 
@@ -148,6 +178,12 @@ if (isRemote) {
 for (const [relative, text] of Object.entries(files)) {
 	write(relative, text);
 }
+
+write('README.md', '# Project\n');
+git('init', '-q');
+git('add', 'src');
+git('commit', '-q', '-m', 'Start');
+git('add', 'README.md');
 
 function check(actual: unknown, expected: unknown, what: string): void {
 	const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
@@ -348,6 +384,20 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.waitsFor([]);
 		await editor.until('rejected changes are undone on the disk', async () => read('src/dos.js') === crlf(before.replace('greet(name)', 'hello(name)')) && read('docs/NOTES.md') === undefined, 10_000);
 	},
+	async 'review a notebook cell by cell'() {
+		await assistant.send('Improve the notebook');
+		await assistant.answered('Improved.');
+		await assistant.waitsFor(['analysis.ipynb +3 −3']);
+		check(cells(), ['# Notes\nBetter text.', 'lr = 0.01\nprint(lr)', 'print(lr * 2)', ''], 'the cells are on the disk');
+		await (await assistant.chat()).locator('.pending-file', { hasText: notebook }).click();
+		await editor.page.locator('.notebookOverlay .ai-review-hunk-buttons').first().waitFor();
+		await assistant.picture('notebook');
+		await assistant.decide('Accept');
+		await assistant.waitsFor(['analysis.ipynb +2 −2']);
+		await assistant.decide('Remove Cell');
+		await assistant.waitsFor(['analysis.ipynb +2 −1']);
+		await editor.until('the removed cell is gone on the disk', async () => cells().length === 3, 10_000);
+	},
 	async 'a background command goes on over a restart'() {
 		await editor.close(false);
 		await sleep(3000);
@@ -358,6 +408,27 @@ const steps: Record<string, () => Promise<void>> = {
 		const first = await epoch();
 		await sleep(3000);
 		check([first > 10, await epoch() > first], [true, true], 'it went on');
+	},
+	async 'cells wait over a restart'() {
+		await assistant.waitsFor(['analysis.ipynb +2 −1']);
+		await (await assistant.chat()).locator('.pending-file', { hasText: notebook }).click();
+		await editor.page.locator('.notebookOverlay .ai-review-hunk-buttons').first().waitFor();
+		await assistant.decide('Reject');
+		await assistant.waitsFor(['analysis.ipynb +1']);
+		await assistant.bar('Reject File');
+		await assistant.waitsFor([]);
+		await editor.until('rejected changes are undone on the disk', async () => JSON.stringify(cells()) === JSON.stringify(['# Notes\nBetter text.', 'lr = 0.1\nprint(lr)']), 10_000);
+	},
+	async 'commit message'() {
+		await editor.page.keyboard.press('Control+Shift+KeyG');
+		const box = editor.page.locator('.scm-view .scm-input');
+		await box.first().waitFor();
+		await box.getByRole('button', { name: /Generate Commit Message/ }).click({ timeout: 20_000 });
+		await editor.until('the message is in the box', async () => /Add a readme[^]*It has a title\./.test((await box.locator('.view-lines').innerText()).replace(/\u00a0/g, ' ')), 20_000);
+		const sent = String((await requests()).at(-1)!.messages[0].content);
+		check([/\+# Project/.test(sent), /<message>\nStart\n<\/message>/.test(sent), /analysis\.ipynb/.test(sent)], [true, true, false], 'it is about what is staged');
+		await assistant.picture('commit-message');
+		await editor.page.keyboard.press('Control+Shift+KeyE');
 	},
 	async 'edit in the editor and go back'() {
 		write('src/app.js', before);

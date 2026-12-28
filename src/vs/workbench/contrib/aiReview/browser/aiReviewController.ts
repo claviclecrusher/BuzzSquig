@@ -362,7 +362,8 @@ class HunkButtons implements IOverlayWidget {
 		return {
 			stackOrdinal: 1,
 			preference: {
-				top: Math.max(top, Math.min(0, bottom - buttonsHeight)),
+				// Nor is it cut off at the bottom, as in a notebook cell with a single line.
+				top: Math.min(Math.max(top, Math.min(0, bottom - buttonsHeight)), Math.max(0, height - buttonsHeight)),
 				left: contentLeft + contentWidth - 2 * verticalScrollbarWidth - this._domNode.offsetWidth,
 			},
 		};
