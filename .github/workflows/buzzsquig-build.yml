@@ -395,6 +395,92 @@ jobs:
             *-test/*.png
             *-test/*/logs/**
 
+  # Python and Jupyter from Open VSX on a Linux server, used from the Windows build. The newest extensions are installed,
+  # so this can fail without a change here: nothing waits for it.
+  python-test:
+    name: Test Python on Windows
+    needs: [windows, server]
+    runs-on: windows-2022
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download the Windows package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-windows-x64
+          path: packages
+
+      - name: Download the server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-server-linux-x64
+          path: packages
+
+      # Without conda, which did not finish installing in WSL 1
+      - name: Prepare Ubuntu 22.04 with SSH and Python
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-amd64.tar.gz
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          wsl.exe --import ssh-host "$env:RUNNER_TEMP\ssh-host" rootfs.tar.gz --version 1
+          if ($LASTEXITCODE -ne 0) { throw "wsl --import failed" }
+          ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\key"
+          $script = @'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q > /dev/null
+          apt-get install -yq openssh-server wget curl python3-venv > /dev/null
+          useradd -m -s /bin/bash tester
+          mkdir -p /home/tester/.ssh /run/sshd
+          echo "PUBLICKEY" > /home/tester/.ssh/authorized_keys
+          tr -d '\r' < extensions/ai-assist/test/e2e/pythonServer.sh > /home/tester/pythonServer.sh
+          chown -R tester:tester /home/tester
+          chmod 700 /home/tester/.ssh
+          chmod 600 /home/tester/.ssh/authorized_keys
+          ssh-keygen -A
+          printf 'Port 2222\nListenAddress 127.0.0.1\nUsePAM yes\n' > /etc/ssh/sshd_config
+          printf '#!/bin/sh\nmkdir -p /run/sshd\nexec /usr/sbin/sshd -D -e\n' > /usr/local/bin/start-sshd
+          chmod +x /usr/local/bin/start-sshd
+          su - tester -c 'sh pythonServer.sh --no-conda'
+          '@
+          $script = $script.Replace('PUBLICKEY', (Get-Content "$env:RUNNER_TEMP\key.pub")).Replace("`r", '')
+          [IO.File]::WriteAllText("$PWD\setup.sh", $script + "`n")
+          wsl.exe -d ssh-host -u root --cd "$PWD" bash ./setup.sh
+          if ($LASTEXITCODE -ne 0) { throw "setup failed" }
+
+      - name: Install the editor and test
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem packages\BuzzSquigUserSetup-*.exe | Select-Object -First 1
+          $install = Start-Process -Wait -PassThru $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor"
+          if ($install.ExitCode -ne 0) { throw "the installer failed: $($install.ExitCode)" }
+          $exe = Get-ChildItem editor\*.exe | Where-Object Name -notmatch 'unins' | Select-Object -First 1
+          npm install --prefix "$env:RUNNER_TEMP\playwright" --ignore-scripts playwright-core@1.61.1
+          $env:NODE_PATH = "$env:RUNNER_TEMP\playwright\node_modules"
+          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/local/bin/start-sshd' -RedirectStandardError sshd.log
+          for ($i = 0; -not (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue); $i++) {
+            if ($i -eq 10) { Get-Content sshd.log; throw "the SSH server does not answer" }
+            Start-Sleep 1
+          }
+          node extensions/ai-assist/test/e2e/python.mts --app $exe.FullName --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --out python-test
+          if ($LASTEXITCODE -ne 0) { throw "failed" }
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-test
+          path: python-test/*.jpg
+
   # Every build gets a release named after its commit, which holds the remote server: an editor of
   # that commit downloads the server from there. The Windows installer is next to it. A tag like v1.0.0 also gets a draft release with
   # the packages.
