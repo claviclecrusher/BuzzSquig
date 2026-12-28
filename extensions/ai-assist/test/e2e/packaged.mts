@@ -1,0 +1,397 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// End-to-end test of AI Assist in the built editor, used as a user would: with keys and clicks, on a
+// folder of this computer or on one of a real SSH server. The model is the mock of mock.mjs.
+//
+//   node extensions/ai-assist/test/e2e/packaged.mts --app <editor executable> --out <folder for logs and screenshots>
+//       [--server <server .tar.gz> --port <SSH port on 127.0.0.1> --user <user> --key <private key>]
+//
+// With an SSH server the test writes ~/ai-assist-e2e and appends to ~/.profile of the user there: use one made
+// for the test. Playwright has to be resolvable (NODE_PATH works).
+
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import type { Frame } from 'playwright-core';
+import { Editor, Relay, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import { startMockServer } from './mock.mjs';
+
+const { values: options } = parseArgs({
+	options: {
+		app: { type: 'string' },
+		out: { type: 'string' },
+		server: { type: 'string' },
+		port: { type: 'string' },
+		user: { type: 'string' },
+		key: { type: 'string' },
+	}
+});
+const out = path.resolve(options.out!);
+fs.mkdirSync(out, { recursive: true });
+const isRemote = !!options.server;
+/** Commands and terminals run with PowerShell. */
+const isPowerShell = !isRemote && process.platform === 'win32';
+
+// --- the folder that is worked on
+
+const project = 'my project';
+const before = 'function greet(name) {\n\treturn \'Hello \' + name;\n}\n\n// one\n// two\n// three\n// four\n\nmodule.exports = { greet };\n';
+const crlf = (text: string) => text.replace(/\n/g, '\r\n');
+const files: Record<string, string> = {
+	'src/app.js': before,
+	'src/dos.js': crlf(before),
+};
+const renamed = (text: string) => text.replace('greet(name)', 'hello(name)').replace('{ greet }', '{ hello }');
+
+function ssh(command: string, input?: string): string {
+	return execFileSync('ssh', ['-i', path.resolve(options.key!), '-p', options.port!, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${path.join(out, 'known_hosts_of_the_test')}`, '-o', 'LogLevel=ERROR',
+		`${options.user}@127.0.0.1`, command], { input: input ?? '', encoding: 'utf8' });
+}
+
+const root = isRemote ? `/home/${options.user}/ai-assist-e2e/${project}` : path.join(out, project);
+
+function write(relative: string, text: string): void {
+	if (isRemote) {
+		ssh(`mkdir -p "$(dirname '${root}/${relative}')" && cat > '${root}/${relative}'`, text);
+	} else {
+		fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+		fs.writeFileSync(path.join(root, relative), text);
+	}
+}
+
+/** What is on the disk, or undefined without a file. */
+function read(relative: string): string | undefined {
+	if (isRemote) {
+		const text = ssh(`if [ -e '${root}/${relative}' ]; then echo -n x; cat '${root}/${relative}'; fi`);
+		return text ? text.slice(1) : undefined;
+	}
+	return fs.existsSync(path.join(root, relative)) ? fs.readFileSync(path.join(root, relative), 'utf8') : undefined;
+}
+
+// --- the model
+
+const edits = (file: string) => [
+	[{ tool: 'read_file', input: { path: file } }],
+	[
+		{ tool: 'propose_edit', input: { path: file, find: 'function greet(name) {\n\treturn', replace: 'function hello(name) {\n\treturn' } },
+		{ tool: 'propose_edit', input: { path: file, find: 'module.exports = { greet };', replace: 'module.exports = { hello };' } },
+		{ tool: 'create_file', input: { path: 'docs/NOTES.md', content: '# Notes\n' } },
+	],
+	[{ text: 'Renamed.' }],
+];
+const show = isPowerShell ? 'Get-Content src/app.js -TotalCount 1; (Get-Location).Path; [Environment]::OSVersion.Platform' : 'head -1 src/app.js; pwd; uname -s';
+const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
+const claude: Record<string, object[][]> = {
+	'Rename in app.js': edits('src/app.js'),
+	'Rename in dos.js': edits('src/dos.js'),
+	'Show the file': [[{ tool: 'run_command', input: { command: show } }], [{ text: 'Shown.' }]],
+	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
+	...(isPowerShell ? {
+		'Try PowerShell': [
+			[
+				{ tool: 'run_command', input: { command: 'Get-Item does-not-exist' } },
+				{ tool: 'run_command', input: { command: 'no-such-program --version' } },
+				{ tool: 'run_command', input: { command: 'node -e "console.log(\'한글 out\'); console.error(\'err\'); process.exit(3)"' } },
+				{ tool: 'run_command', input: { command: 'npm --version' } },
+				{ tool: 'run_command', input: { command: 'Write-Output "한글 ""quoted"" $(1+1)"' } },
+				{ tool: 'run_command', input: { command: 'node -e "console.error(1)" 2>&1' } },
+				{ tool: 'run_command', input: { command: 'node --version; Get-Item does-not-exist' } },
+			],
+			[{ text: 'Tried.' }],
+		],
+	} : {}),
+};
+const mock = await startMockServer({ claude, inlineEdit: '\treturn \'Hi \' + name;' });
+
+interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[] }
+
+async function requests(): Promise<Request[]> {
+	return (await fetch(`${mock.url}/log/claude`)).json() as Promise<Request[]>;
+}
+
+/** The results of the tools in the last request. */
+async function results(): Promise<string[]> {
+	const last = (await requests()).at(-1)!.messages.at(-1)!.content;
+	return Array.isArray(last) ? last.filter(block => block.type === 'tool_result').map(block => String(block.content)) : [];
+}
+
+// --- the editor
+
+let relay: Relay | undefined;
+let folder = pathToFileURL(root).toString();
+const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url };
+const settings: Record<string, unknown> = {};
+if (isRemote) {
+	relay = new Relay(Number(options.port));
+	await relay.start();
+	const downloads = await startDownloads(options.server!);
+	const config = path.join(out, 'ssh_config');
+	fs.writeFileSync(config, `Host ai-host\n  HostName 127.0.0.1\n  Port ${relay.port}\n  User ${options.user}\n  IdentityFile ${path.resolve(options.key!)}\n  IdentitiesOnly yes\n`);
+	Object.assign(settings, {
+		'remote.SSH.configFile': config,
+		'remote.SSH.serverDownloadUrlTemplate': `${downloads}/server/\${commit}/\${os}-\${arch}.tar.gz`,
+		'remote.SSH.verifyUnknownHosts': 'accept',
+		'remote.SSH.serverInstallPath': { '*': '~/.ssh-e2e/ai' },
+	});
+	folder = `vscode-remote://ssh-remote+ai-host${encodeURI(root)}`;
+	// Requests to the model leave from the server.
+	ssh(`pkill -u "$(id -u)" -f '[.]ssh-e2e/ai/' ; rm -rf ~/ai-assist-e2e; echo 'export ANTHROPIC_BASE_URL=${mock.url}' >> ~/.profile`);
+}
+for (const [relative, text] of Object.entries(files)) {
+	write(relative, text);
+}
+
+function check(actual: unknown, expected: unknown, what: string): void {
+	const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
+	if (a !== b) {
+		throw new Error(`${what}\n    is        ${a}\n    should be ${b}`);
+	}
+	console.log(`  ${what}`);
+}
+
+class Assistant {
+	readonly editor: Editor;
+
+	constructor(editor: Editor) {
+		this.editor = editor;
+	}
+
+	/** The page of the chat panel. */
+	async chat(): Promise<Frame> {
+		for (const frame of this.editor.page.frames()) {
+			if (await frame.locator('.composer textarea').count().catch(() => 0)) {
+				return frame;
+			}
+		}
+		throw new Error('The chat panel is not there');
+	}
+
+	async command(name: string): Promise<void> {
+		await this.editor.page.keyboard.press('F1');
+		const input = this.editor.page.locator('.quick-input-widget input[type=text]');
+		await input.waitFor();
+		await input.fill(`>${name}`);
+		await this.editor.page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
+		await this.editor.page.keyboard.press('Enter');
+	}
+
+	async setKey(key: string): Promise<void> {
+		await this.command('AI Assist: Set API Key');
+		await this.editor.page.locator('.quick-input-list .monaco-list-row', { hasText: 'Claude' }).click();
+		const input = this.editor.page.locator('.quick-input-widget input[type=password]');
+		await input.fill(key);
+		await input.press('Enter');
+	}
+
+	async open(): Promise<void> {
+		await this.editor.page.keyboard.press('Control+Alt+KeyI');
+		await this.editor.until('chat panel', async () => !!await this.chat());
+	}
+
+	async send(text: string): Promise<void> {
+		const input = (await this.chat()).locator('.composer textarea');
+		await input.fill(text);
+		await input.press('Enter');
+	}
+
+	/** Waits for the answer that ends with `text`. */
+	async answered(text: string): Promise<void> {
+		await this.editor.until(`answer "${text}"`, async () => (await (await this.chat()).locator('.message.assistant:not(.live)').last().innerText()).includes(text));
+	}
+
+	async run(): Promise<void> {
+		const button = (await this.chat()).locator('.question button', { hasText: /^Run$/ });
+		await button.first().click({ timeout: 30_000 });
+	}
+
+	/** The files that wait, as the chat panel lists them. */
+	async waiting(): Promise<string[]> {
+		return (await (await this.chat()).locator('.pending-file').allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim());
+	}
+
+	async waitsFor(expected: string[]): Promise<void> {
+		await this.editor.until(`waiting for review: ${expected.join(', ') || 'nothing'}`, async () => JSON.stringify(await this.waiting()) === JSON.stringify(expected), 20_000);
+	}
+
+	/** Accept or Reject on the change at the cursor. */
+	async decide(decision: 'Accept' | 'Reject'): Promise<void> {
+		await this.editor.page.locator('.ai-review-hunk-buttons button', { hasText: decision }).first().click({ timeout: 10_000 });
+	}
+
+	async bar(button: string): Promise<void> {
+		await this.editor.page.locator('.ai-review-bar button', { hasText: button }).click({ timeout: 10_000 });
+	}
+
+	picture(name: string): Promise<unknown> {
+		return this.editor.page.screenshot({ path: path.join(out, `${name}.png`) });
+	}
+}
+
+const terminalShows = isPowerShell ? 'Get-Content src/app.js -TotalCount 1' : 'head -1 src/app.js';
+
+async function start(): Promise<Assistant> {
+	const editor = await Editor.open('ai', { app: options.app!, out, folder, settings, env });
+	const assistant = new Assistant(editor);
+	try {
+		if (isRemote) {
+			await editor.connected();
+		} else {
+			await editor.until('files of the folder', async () => await editor.page.locator('.explorer-folders-view .monaco-list-row').count() > 0);
+		}
+		return assistant;
+	} catch (error) {
+		await editor.close(true);
+		throw error;
+	}
+}
+
+let assistant = await start();
+let editor = assistant.editor;
+
+const steps: Record<string, () => Promise<void>> = {
+	async 'edit and review change by change'() {
+		await assistant.setKey('mock-key-from-the-user');
+		await assistant.open();
+		await assistant.send('Rename in app.js');
+		await assistant.answered('Renamed.');
+		check((await requests()).at(-1)!.apiKey, 'mock-key-from-the-user', 'the stored key is used');
+		await assistant.waitsFor(['app.js src +2 −2', 'NOTES.md docs new +1']);
+		check(read('src/app.js'), renamed(before), 'edits are on the disk');
+		await assistant.picture('review');
+		await editor.page.locator('.ai-review-bar').waitFor();
+		await assistant.decide('Accept');
+		await assistant.waitsFor(['app.js src +1 −1', 'NOTES.md docs new +1']);
+		await assistant.decide('Reject');
+		await assistant.waitsFor(['NOTES.md docs new +1']);
+		await editor.until('rejected change is undone on the disk', async () => read('src/app.js') === before.replace('greet(name)', 'hello(name)'), 10_000);
+	},
+	async 'reject a created file'() {
+		await assistant.bar('Next File');
+		await assistant.bar('Reject File');
+		await assistant.waitsFor([]);
+		await editor.until('created file is gone', async () => read('docs/NOTES.md') === undefined, 10_000);
+	},
+	async 'a command'() {
+		await assistant.send('Show the file');
+		await assistant.run();
+		await assistant.answered('Shown.');
+		check((await results())[0].split(/\r?\n/), ['Exit code 0.', 'function hello(name) {', root, isPowerShell ? 'Win32NT' : isRemote || process.platform === 'linux' ? 'Linux' : 'Darwin'], 'it ran next to the files');
+	},
+	...(isPowerShell ? {
+		async 'PowerShell'() {
+			await assistant.send('Try PowerShell');
+			for (let i = 0; i < 7; i++) {
+				await assistant.run();
+				await sleep(500);
+				await editor.until('next command', async () => {
+					const chat = await assistant.chat();
+					return await chat.locator('.question button').count() > 0 || /Tried\./.test(await chat.locator('.message.assistant').last().innerText());
+				});
+			}
+			await assistant.answered('Tried.');
+			const all = await results();
+			console.log(all.map(text => `    ${JSON.stringify(text)}`).join('\n'));
+			check(all.map(text => text.split('\n')[0]), ['Exit code 1.', 'Exit code 1.', 'Exit code 3.', 'Exit code 0.', 'Exit code 0.', 'Exit code 0.', 'Exit code 1.'], 'exit codes');
+			check([/한글 out/.test(all[2]), /err/.test(all[2]), all[4].split('\n')[1]], [true, true, '한글 "quoted" 2'], 'output');
+		},
+	} : {}),
+	async 'a file with CRLF'() {
+		await assistant.send('Rename in dos.js');
+		await assistant.answered('Renamed.');
+		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
+		check(read('src/dos.js'), crlf(renamed(before)), 'edits keep CRLF');
+	},
+	async 'changes wait over a restart'() {
+		await editor.close(false);
+		assistant = await start();
+		editor = assistant.editor;
+		await assistant.open();
+		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
+		await editor.until('conversation is still shown', async () => /Rename in dos\.js/.test(await (await assistant.chat()).locator('.messages').innerText()), 10_000);
+		await (await assistant.chat()).locator('.pending-file', { hasText: 'dos.js' }).click();
+		await assistant.decide('Accept');
+		await assistant.waitsFor(['dos.js src +1 −1', 'NOTES.md docs new +1']);
+		await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
+		await assistant.waitsFor([]);
+		await editor.until('rejected changes are undone on the disk', async () => read('src/dos.js') === crlf(before.replace('greet(name)', 'hello(name)')) && read('docs/NOTES.md') === undefined, 10_000);
+	},
+	async 'edit in the editor and go back'() {
+		write('src/app.js', before);
+		write('src/dos.js', crlf(before));
+		await sleep(2000);
+		await (await assistant.chat()).locator('.edited button.file', { hasText: 'src/app.js' }).last().click();
+		await editor.until('app.js is open', async () => /app\.js/.test(await editor.page.locator('.tab.active').innerText()), 10_000);
+		await editor.page.keyboard.press('Control+Home');
+		await editor.page.keyboard.press('ArrowDown');
+		await editor.page.keyboard.press('Control+KeyI');
+		const box = editor.page.locator('[role=dialog][aria-label="Edit with AI"] textarea');
+		await box.fill('Say Hi');
+		await box.press('Enter');
+		await assistant.waitsFor(['app.js src +1 −1']);
+		check(read('src/app.js'), before.replace('Hello', 'Hi'), 'the line is rewritten on the disk');
+		await editor.page.keyboard.press('Alt+KeyY');
+		await assistant.waitsFor([]);
+
+		await assistant.send('Rename in dos.js');
+		await assistant.answered('Renamed.');
+		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
+		await (await assistant.chat()).locator('.message.user button', { hasText: 'Go back here' }).last().click();
+		await editor.page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Go Back' }).first().click();
+		await assistant.waitsFor([]);
+		check([read('src/dos.js'), read('docs/NOTES.md')], [crlf(before), undefined], 'the files are what they were before the message');
+	},
+	...(relay ? {
+		async 'the connection is cut while a command runs'() {
+			await assistant.send('Count slowly');
+			await assistant.run();
+			await sleep(2000);
+			relay.refusing = true;
+			relay.drop();
+			await editor.until('reconnecting shown', async () => /Reconnecting|Disconnected/i.test(await editor.status()));
+			await sleep(4000);
+			relay.refusing = false;
+			await editor.until('reconnected', async () => !/Reconnecting|Disconnected/i.test(await editor.status()));
+			await assistant.answered('Counted.');
+			check((await results())[0].split('\n'), ['Exit code 0.', ...Array.from({ length: 12 }, (_, i) => `tick ${i + 1}`)], 'the command went on');
+		},
+		async 'the connection is cut while changes wait'() {
+			write('src/app.js', before);
+			await sleep(2000);
+			await assistant.send('Rename in app.js');
+			await assistant.answered('Renamed.');
+			relay.drop();
+			await editor.until('reconnecting shown', async () => /Reconnecting|Disconnected/i.test(await editor.status()));
+			await editor.until('reconnected', async () => !/Reconnecting|Disconnected/i.test(await editor.status()));
+			await assistant.waitsFor(['app.js src +2 −2', 'NOTES.md docs new +1']);
+			await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
+			await assistant.waitsFor([]);
+			await editor.until('rejected changes are undone on the disk', async () => read('src/app.js') === before && read('docs/NOTES.md') === undefined, 10_000);
+		},
+	} : {}),
+	async 'terminal'() {
+		await editor.page.keyboard.press('Control+Shift+Backquote');
+		await editor.until('terminal with a prompt', async () => isPowerShell ? />\s*$/.test(await editor.terminalText()) : /[$#] *$/m.test(await editor.terminalText()));
+		await editor.typeInTerminal(terminalShows);
+		await editor.until('terminal is in the folder', async () => /function (hello|greet)\(name\)/.test(await editor.terminalText()));
+	},
+};
+
+let failed = false;
+for (const [name, step] of Object.entries(steps)) {
+	console.log(name);
+	try {
+		await step();
+	} catch (error) {
+		failed = true;
+		console.log(`  FAILED: ${error instanceof Error ? error.message : error}`);
+		await assistant.picture(`failed-${name.replace(/\W+/g, '-')}`).catch(() => { });
+	}
+}
+await editor.close(failed);
+console.log(failed ? 'Failed' : 'All passed');
+process.exit(failed ? 1 : 0);

@@ -6,7 +6,7 @@
 import * as vscode from 'vscode';
 
 // Conversations and the state of files before each message, kept as files in the storage of the
-// workspace. The list of conversations is in the workspace state, so that it is there at once.
+// extension. The list of conversations is in the workspace state, so that it is there at once.
 
 const indexKey = 'aiAssist.chats';
 const maxChats = 100;
@@ -32,7 +32,9 @@ export class ChatStore {
 	private writing: Promise<void> = Promise.resolve();
 
 	constructor(private readonly context: vscode.ExtensionContext) {
-		this.root = vscode.Uri.joinPath(context.storageUri ?? vscode.Uri.joinPath(context.globalStorageUri, 'no-folder'), 'chats');
+		// Not in context.storageUri: over SSH the server can still hold the folder for the last window when the
+		// next one opens, which then gets another, empty one. The ids are unique across workspaces.
+		this.root = vscode.Uri.joinPath(context.globalStorageUri, 'chats');
 	}
 
 	/** The conversations, the latest first. */

@@ -1,9 +1,10 @@
 # Builds the BuzzSquig packages: the Windows installer and zip, the Linux deb and tar.gz, and the server
-# for remote work over SSH. Then connects the Windows build to a Linux SSH server as a test.
+# for remote work over SSH. Then tests the Windows build: connected to a Linux SSH server, and AI Assist
+# (with a mock model) in a folder on that server and in one on Windows.
 #
 # Runs when started by hand (Actions > BuzzSquig Build > Run workflow) and for tags like v1.0.0.
-# The packages are attached to the run as artifacts; for a tag they also go into a GitHub release
-# (a draft, to publish by hand).
+# The packages are attached to the run as artifacts, and the Windows installer to the release of its commit.
+# For a tag they also go into a GitHub release (a draft, to publish by hand).
 #
 # The remote tunnel CLI (cli/, Rust) is not built: the packages come without it.
 name: BuzzSquig Build
@@ -251,9 +252,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  # The Windows build against a real SSH server on Linux, in WSL.
+  # The Windows build, also against a real SSH server on Linux, in WSL.
   ssh-test:
-    name: SSH from Windows to Linux
+    name: Test on Windows
     needs: [windows, server]
     runs-on: windows-2022
     timeout-minutes: 45
@@ -310,18 +311,38 @@ jobs:
           wsl.exe -d ssh-host -u root --cd "$env:RUNNER_TEMP" bash ./setup.sh
           if ($LASTEXITCODE -ne 0) { throw "setup failed" }
 
-      - name: Test
+      - name: Install the editor
         shell: pwsh
         run: |
           # WSL ends a distribution without a foreground process
           Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/sbin/sshd', '-D', '-e' -RedirectStandardError sshd.log
-          $zip = Get-ChildItem packages\buzzsquig-*-win32-x64.zip
-          7z x $zip.FullName -oeditor | Out-Null
+          $setup = Get-ChildItem packages\BuzzSquigUserSetup-*.exe | Select-Object -First 1
+          $install = Start-Process -Wait -PassThru $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor", "/LOG=$PWD\install.log"
+          if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "the installer failed: $($install.ExitCode)" }
           $exe = Get-ChildItem editor\*.exe | Where-Object Name -notmatch 'unins' | Select-Object -First 1
           npm install --prefix "$env:RUNNER_TEMP\playwright" --ignore-scripts playwright-core@1.61.1
-          $env:NODE_PATH = "$env:RUNNER_TEMP\playwright\node_modules"
-          node extensions/open-remote-ssh/test/e2e/run.mts --app $exe.FullName --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --password $env:SSH_TEST_PASSWORD --out ssh-test
-          exit $LASTEXITCODE
+          "NODE_PATH=$env:RUNNER_TEMP\playwright\node_modules" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EDITOR_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Test the connection
+        shell: pwsh
+        run: node extensions/open-remote-ssh/test/e2e/run.mts --app $env:EDITOR_EXE --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --password $env:SSH_TEST_PASSWORD --out ssh-test
+
+      - name: Test AI Assist on the server
+        if: success() || failure()
+        shell: pwsh
+        run: node extensions/ai-assist/test/e2e/packaged.mts --app $env:EDITOR_EXE --server packages/buzzsquig-server-linux-x64.tar.gz --port 2222 --user tester --key "$env:RUNNER_TEMP\key" --out ai-ssh-test
+
+      # Scripts are not allowed, as Windows has it without any settings.
+      - name: Test AI Assist on Windows
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy Restricted -Force"
+          node extensions/ai-assist/test/e2e/packaged.mts --app $env:EDITOR_EXE --out ai-windows-test
+          if ($LASTEXITCODE -ne 0) { throw "failed" }
+          node extensions/ai-assist/test/e2e/run.mjs --app $env:EDITOR_EXE
+          if ($LASTEXITCODE -ne 0) { throw "failed" }
 
       - name: Upload the logs
         if: failure()
@@ -330,11 +351,11 @@ jobs:
           name: ssh-test-logs
           path: |
             sshd.log
-            ssh-test/*.png
-            ssh-test/*/logs/**
+            *-test/*.png
+            *-test/*/logs/**
 
   # Every build gets a release named after its commit, which holds the remote server: an editor of
-  # that commit downloads the server from there. A tag like v1.0.0 also gets a draft release with
+  # that commit downloads the server from there. The Windows installer is next to it. A tag like v1.0.0 also gets a draft release with
   # the packages.
   release:
     name: Release
@@ -352,15 +373,22 @@ jobs:
           path: server
           merge-multiple: true
 
-      - name: Publish the remote server
+      - name: Download the Windows installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-windows-x64
+          path: windows
+
+      - name: Publish the remote server and the installer
         run: |
+          cp windows/BuzzSquigUserSetup-*.exe server/
           tag="build-$GITHUB_SHA"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$tag" server/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$tag" server/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "Remote server for ${GITHUB_SHA:0:8}" \
-              --notes "The server that BuzzSquig built from this commit installs on machines it connects to over SSH. Not a download for people."
+              --title "Build ${GITHUB_SHA:0:8}" \
+              --notes "Test build. The .exe installs BuzzSquig on Windows. It installs the server from here by itself on machines it connects to over SSH."
           fi
 
       - name: Download the packages

@@ -100,7 +100,7 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 			response.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-local', object: 'model', created: 0, owned_by: 'mock' }] }));
 		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
 			const body = JSON.parse(await readBody(request));
-			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'] });
+			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey: request.headers['x-api-key'] ?? request.headers.authorization?.replace(/^Bearer /, '') });
 			if (!body.stream) {
 				response.writeHead(200, { 'content-type': 'application/json' });
 				response.end(JSON.stringify({ id: 'msg', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: completion }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 50, output_tokens: 5 } }));
