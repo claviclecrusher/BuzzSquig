@@ -139,6 +139,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # The server that the editor installs on the other machine when it connects over SSH. The editor
+      # downloads it from the release of its own commit (serverDownloadUrlTemplate in product.json).
+      - name: Build the remote server
+        run: |
+          pnpm run gulp vscode-reh-linux-x64-min
+          mkdir -p server
+          tar -czf server/buzzsquig-server-linux-x64.tar.gz -C .. --transform 's|^vscode-reh-linux-x64|buzzsquig-server-linux-x64|' vscode-reh-linux-x64
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload the remote server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buzzsquig-server-linux-x64
+          path: server/*
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Collect the packages
         run: |
           version=$(node -p "require('./package.json').version")
@@ -155,24 +173,47 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Every build gets a release named after its commit, which holds the remote server: an editor of
+  # that commit downloads the server from there. A tag like v1.0.0 also gets a draft release with
+  # the packages.
   release:
     name: Release
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Download the packages
+      - name: Download the remote server
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: buzzsquig-server-linux-x64
+          path: server
+
+      - name: Publish the remote server
+        run: |
+          tag="build-$GITHUB_SHA"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" server/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" server/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Remote server for ${GITHUB_SHA:0:8}" \
+              --notes "The server that BuzzSquig built from this commit installs on machines it connects to over SSH. Not a download for people."
+          fi
+
+      - name: Download the packages
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: buzzsquig-*-x64
           path: dist
           merge-multiple: true
 
       - name: Create a draft release
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
+          rm -f dist/buzzsquig-server-linux-x64.tar.gz
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft \
             --title "BuzzSquig $GITHUB_REF_NAME" \
             --notes "Unofficial build, not affiliated with Microsoft. The Windows installer is not code-signed. On SmartScreen choose More info, then Run anyway."
-        env:
-          GH_TOKEN: ${{ github.token }}
