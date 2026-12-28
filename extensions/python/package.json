@@ -48,6 +48,7 @@
       }
     ],
     "configurationDefaults": {
+      "python.useEnvironmentsExtension": true,
       "[python]": {
         "diffEditor.ignoreTrimWhitespace": false,
         "editor.defaultColorDecorators": "never"
