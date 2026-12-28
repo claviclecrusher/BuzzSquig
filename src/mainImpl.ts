@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { configurePortable } from './bootstrap-node.js';
 import { bootstrapESM } from './bootstrap-esm.js';
-import { app, protocol, crashReporter, Menu, contentTracing } from 'electron';
+import { app, protocol, crashReporter, Menu, contentTracing, session } from 'electron';
 import minimist from 'minimist';
 import { product } from './bootstrap-meta.js';
 import { parse } from './vs/base/common/jsonc.js';
@@ -177,6 +177,11 @@ if (process.platform === 'win32' || process.platform === 'linux') {
 perf.mark('code/willWaitForAppReady');
 app.once('ready', function () {
 	perf.mark('code/didWaitForAppReady');
+
+	// Chromium downloads a spell checker dictionary from a Google server on every start, although
+	// windows have `spellcheck: false`. Leave the default session without a language right away:
+	// once the download has started, it cannot be stopped. The integrated browser has its own sessions.
+	session.defaultSession.setSpellCheckerLanguages([]);
 	if (args.trace) {
 		let traceOptions: Electron.TraceConfig | Electron.TraceCategoriesAndOptions;
 		if (args['trace-memory-infra']) {

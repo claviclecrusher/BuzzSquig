@@ -1,0 +1,101 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.ai-inline-prompt {
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	box-shadow: var(--vscode-shadow-md);
+	box-sizing: border-box;
+	color: var(--vscode-editorWidget-foreground);
+	font-size: var(--vscode-bodyFontSize);
+	padding: var(--vscode-spacing-size60);
+	z-index: 10;
+}
+
+.ai-inline-prompt textarea {
+	background: none;
+	border: none;
+	box-sizing: border-box;
+	color: var(--vscode-input-foreground);
+	display: block;
+	font: inherit;
+	line-height: 20px;
+	outline: none;
+	padding: 0 var(--vscode-spacing-size20);
+	resize: none;
+	width: 100%;
+}
+
+.ai-inline-prompt textarea::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.ai-inline-prompt .message {
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+	padding: var(--vscode-spacing-size20);
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.ai-inline-prompt .message.error {
+	color: var(--vscode-errorForeground);
+}
+
+.ai-inline-prompt .footer {
+	align-items: center;
+	display: flex;
+	font-size: var(--vscode-bodyFontSize-small);
+	gap: var(--vscode-spacing-size40);
+	padding-top: var(--vscode-spacing-size40);
+}
+
+.ai-inline-prompt .footer .model {
+	color: var(--vscode-descriptionForeground);
+	flex: 1;
+	overflow: hidden;
+	padding-left: var(--vscode-spacing-size20);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ai-inline-prompt button {
+	background: none;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	color: inherit;
+	cursor: pointer;
+	font: inherit;
+	height: 22px;
+	padding: 0 var(--vscode-spacing-size80);
+}
+
+.ai-inline-prompt button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.ai-inline-prompt button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.ai-inline-prompt button.primary {
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.ai-inline-prompt button.primary:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.ai-inline-prompt button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.monaco-editor .ai-inline-prompt-target {
+	background-color: var(--vscode-editor-rangeHighlightBackground);
+}

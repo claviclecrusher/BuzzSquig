@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { complete, friendly, isCancellation } from './model';
 import { PendingEdits } from './pendingEdits';
 import { editMessage, editPrompt } from './prompts';
-import { Settings } from './settings';
+import { ModelPick, Settings } from './settings';
 import { cleanOutput } from './textEdits';
 
 const contextLines = 40;
@@ -22,33 +22,115 @@ function selectedLines(editor: vscode.TextEditor): vscode.Range {
 	return new vscode.Range(selection.start.line, 0, last, editor.document.lineAt(last).text.length);
 }
 
-/** Asks for an instruction (unless one is given) and has the model rewrite the selected lines; the result waits for review. */
+/** Follows the place of `range` in `document` while the user goes on typing elsewhere. */
+class Place implements vscode.Disposable {
+
+	private start: number;
+	private end: number;
+	/** Something was typed inside. */
+	isTouched = false;
+
+	private readonly listener = vscode.workspace.onDidChangeTextDocument(event => {
+		if (event.document !== this.document) {
+			return;
+		}
+		for (const { rangeOffset, rangeLength, text } of event.contentChanges) {
+			if (rangeOffset + rangeLength < this.start || (rangeOffset + rangeLength === this.start && text.endsWith('\n'))) {
+				this.start += text.length - rangeLength;
+				this.end += text.length - rangeLength;
+			} else if (rangeOffset <= this.end) {
+				this.isTouched = true;
+			}
+		}
+	});
+
+	constructor(private readonly document: vscode.TextDocument, range: vscode.Range) {
+		this.start = document.offsetAt(range.start);
+		this.end = document.offsetAt(range.end);
+	}
+
+	get offset(): number {
+		return this.start;
+	}
+
+	get length(): number {
+		return this.end - this.start;
+	}
+
+	dispose(): void {
+		this.listener.dispose();
+	}
+}
+
+/** The result of the last inline edit, so that asking again right after it is about the same lines. */
+let last: { readonly document: vscode.TextDocument; readonly version: number; readonly range: vscode.Range } | undefined;
+
+/**
+ * Asks in the editor what should change (unless `given` says it) and has the model rewrite the
+ * selected lines; the result waits for review. After a failure the box is there again with the
+ * instruction and the reason.
+ */
 export async function inlineEdit(settings: Settings, pending: PendingEdits, given?: string): Promise<void> {
 	const editor = vscode.window.activeTextEditor;
 	if (!editor) {
 		return;
 	}
 	const document = editor.document;
-	const range = selectedLines(editor);
-	let pick;
+	const isFollowUp = editor.selection.isEmpty && last?.document === document && last.version === document.version && last.range.contains(editor.selection.active);
+	const range = isFollowUp ? last!.range : selectedLines(editor);
+	let pick: ModelPick;
 	try {
 		pick = await settings.resolve('edit');
 	} catch (err) {
 		vscode.window.showErrorMessage(friendly(err));
 		return;
 	}
-	const lines = range.start.line === range.end.line
-		? vscode.l10n.t("line {0}", range.start.line + 1)
-		: vscode.l10n.t("lines {0}–{1}", range.start.line + 1, range.end.line + 1);
-	const instruction = typeof given === 'string' ? given : await vscode.window.showInputBox({
-		title: vscode.l10n.t("Edit {0} with {1}", lines, pick.model),
-		placeHolder: vscode.l10n.t("What should change? For example: handle the empty case"),
-		ignoreFocusOut: true,
-	});
-	if (!instruction?.trim()) {
+	if (typeof given === 'string') {
+		try {
+			await rewrite(pending, pick, document, range, given.trim(), new vscode.CancellationTokenSource().token);
+		} catch (err) {
+			vscode.window.showErrorMessage(friendly(err));
+		}
 		return;
 	}
-	const version = document.version;
+
+	let value: string | undefined;
+	let error: string | undefined;
+	for (; ;) {
+		value = await vscode.commands.executeCommand<string | undefined>('_aiInlinePrompt.open', {
+			range: { startLineNumber: range.start.line + 1, startColumn: 1, endLineNumber: range.end.line + 1, endColumn: 1 },
+			model: pick.model,
+			value,
+			error,
+		});
+		if (!value) {
+			return;
+		}
+		const source = new vscode.CancellationTokenSource();
+		vscode.commands.executeCommand('_aiInlinePrompt.cancelled').then(() => source.cancel());
+		try {
+			await rewrite(pending, pick, document, range, value, source.token);
+			await vscode.commands.executeCommand('_aiInlinePrompt.close');
+			return;
+		} catch (err) {
+			if (isCancellation(err) || source.token.isCancellationRequested) {
+				return;
+			}
+			if (vscode.window.activeTextEditor?.document !== document) {
+				// The user went on elsewhere: no box there.
+				await vscode.commands.executeCommand('_aiInlinePrompt.close');
+				vscode.window.showErrorMessage(friendly(err));
+				return;
+			}
+			error = friendly(err);
+		}
+	}
+}
+
+async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.TextDocument, range: vscode.Range, instruction: string, token: vscode.CancellationToken): Promise<void> {
+	if (!instruction) {
+		return;
+	}
 	const beforeStart = Math.max(0, range.start.line - contextLines);
 	const afterEnd = Math.min(document.lineCount - 1, range.end.line + contextLines);
 	const message = editMessage({
@@ -57,47 +139,45 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 		before: document.getText(new vscode.Range(beforeStart, 0, range.start.line, 0)).replace(/\r?\n$/, ''),
 		selection: document.getText(range),
 		after: range.end.line < afterEnd ? document.getText(new vscode.Range(range.end.line + 1, 0, afterEnd, document.lineAt(afterEnd).text.length)) : '',
-		instruction: instruction.trim(),
+		instruction,
 	});
-
+	const place = new Place(document, range);
 	try {
-		const answer = await vscode.window.withProgress(
-			{ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t("{0} is editing {1}…", pick.model, lines), cancellable: true },
-			(_progress, token) => complete(pick, editPrompt, message, token),
-		);
-		const text = cleanOutput(answer);
+		const text = cleanOutput(await complete(pick, editPrompt, message, token));
 		if (!text.trim()) {
 			throw new Error(vscode.l10n.t("The model returned an empty answer."));
 		}
-		if (document.version !== version) {
-			throw new Error(vscode.l10n.t("The file changed while the AI was writing. Nothing was applied; try again."));
+		if (token.isCancellationRequested) {
+			return;
 		}
-		const offset = document.offsetAt(range.start);
-		const result = await pending.propose(document, offset, document.offsetAt(range.end) - offset, text, `AI (${pick.model})`);
-		if (typeof result === 'string') {
-			throw new Error(result);
+		if (place.isTouched || document.isClosed) {
+			throw new Error(vscode.l10n.t("The lines changed while the AI was writing. Nothing was applied; try again."));
 		}
-	} catch (err) {
-		if (!isCancellation(err)) {
-			vscode.window.showErrorMessage(friendly(err));
+		const result = await pending.propose(document, place.offset, place.length, text, `AI (${pick.model})`);
+		if (!result.ok) {
+			throw new Error(result.message);
 		}
+		await pending.reveal(document.uri, false);
+		last = { document, version: document.version, range: new vscode.Range(result.startLine - 1, 0, result.endLine - 1, document.lineAt(result.endLine - 1).text.length) };
+	} finally {
+		place.dispose();
 	}
 }
 
-/** Lets the user pick the model for inline edits. */
-export async function selectEditModel(settings: Settings): Promise<void> {
+/** Lets the user pick the model for `purpose`. */
+export async function selectModel(settings: Settings, purpose: 'edit' | 'completion'): Promise<void> {
 	settings.refresh();
 	const choices = await settings.choices();
 	if (!choices.length) {
 		vscode.window.showWarningMessage(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
 		return;
 	}
-	const current = await settings.current('edit');
+	const current = await settings.current(purpose);
 	const picked = await vscode.window.showQuickPick(
 		choices.map(choice => ({ label: choice.label, description: choice.id === current ? vscode.l10n.t("current") : undefined, id: choice.id })),
-		{ placeHolder: vscode.l10n.t("Model for inline edits") },
+		{ placeHolder: purpose === 'edit' ? vscode.l10n.t("Model for inline edits") : vscode.l10n.t("Model for completion while typing. A small, fast one works best.") },
 	);
 	if (picked) {
-		await settings.remember('edit', picked.id);
+		await settings.remember(purpose, picked.id);
 	}
 }

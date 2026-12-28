@@ -12,14 +12,15 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], references: any[], models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: number, hasFolder: boolean}} */
-	let state = { history: [], references: [], models: [], mode: 'edit', busy: false, pending: 0, hasFolder: true };
-	let streaming = '';
-	let status = '';
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], hasFolder: boolean}} */
+	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], mode: 'edit', busy: false, pending: [], hasFolder: true };
+	/** Size of the conversation in the last request. */
 	let tokens = 0;
 
+	const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+	const modeNames = { edit: 'Edit', read: 'Read', search: 'Search' };
 	const modeHelp = {
-		edit: 'Edit: may change files. Changes wait for you to accept or reject.',
+		edit: 'Edit: may change files and run commands. Changes wait for you to accept or reject; commands wait for your approval.',
 		read: 'Read: answers only, changes nothing.',
 		search: 'Search: highlights the related places in yellow.',
 	};
@@ -38,6 +39,27 @@
 			node.append(child);
 		}
 		return node;
+	}
+
+	/** Shapes of the icons, drawn on a 16 by 16 grid. */
+	const icons = {
+		send: 'M8 13V3.5M3.8 7.7 8 3.5l4.2 4.2',
+		stop: 'M4.5 4.5h7v7h-7z',
+		accept: 'm3.5 8.5 3 3 6-7',
+		reject: 'm4 4 8 8M12 4l-8 8',
+		sparkle: 'M8 2.5 9.4 6.6 13.5 8 9.4 9.4 8 13.5 6.6 9.4 2.5 8l4.1-1.4z',
+	};
+
+	/** @param {keyof typeof icons} name */
+	function icon(name) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', '0 0 16 16');
+		svg.setAttribute('class', `icon ${name}`);
+		svg.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', icons[name]);
+		svg.append(path);
+		return svg;
 	}
 
 	// ------------------------------------------------------------------ markdown ---
@@ -75,14 +97,44 @@
 		return out;
 	}
 
+	/** @param {string} text @param {string} language */
+	function codeBlock(text, language) {
+		/** @param {string} label @param {string} title @param {string} type */
+		const action = (label, title, type) => {
+			const button = el('button', { class: 'small', title }, [label]);
+			button.addEventListener('click', () => {
+				vscode.postMessage({ type, text });
+				if (type === 'copy') {
+					button.textContent = 'Copied';
+					setTimeout(() => button.textContent = label, 1200);
+				}
+			});
+			return button;
+		};
+		return el('div', { class: 'code' }, [
+			el('div', { class: 'code-header' }, [
+				el('span', {}, [language]),
+				action('Copy', 'Copy the code', 'copy'),
+				action('Insert', 'Insert the code at the cursor in the editor', 'insert'),
+			]),
+			el('pre', {}, [el('code', {}, [text])]),
+		]);
+	}
+
+	/** The cells of a table row. A | in code or after a backslash does not separate. @param {string} line */
+	function cells(line) {
+		const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+		return (inner.match(/(?:\\.|`[^`]*`|[^|])+|(?<=\|)(?=\|)/g) ?? []).map(cell => cell.trim().replace(/\\\|/g, '|'));
+	}
+
 	/** @param {string} source */
 	function markdown(source) {
 		const root = el('div', { class: 'markdown' });
 		const lines = source.replace(/\r\n/g, '\n').split('\n');
 		/** @type {string[]} */
 		let paragraph = [];
-		/** @type {HTMLElement | undefined} */
-		let list;
+		/** The open lists, the innermost last. @type {{indent: number, node: HTMLElement}[]} */
+		let lists = [];
 		const flush = () => {
 			if (paragraph.length) {
 				root.append(el('p', {}, [inline(paragraph.join('\n'))]));
@@ -91,50 +143,83 @@
 		};
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
-			const fence = line.match(/^\s*```\s*([\w+#.-]*)\s*$/);
+			const fence = line.match(/^(\s*)(```+|~~~+)\s*([\w+#.-]*)[^`]*$/);
 			if (fence) {
 				flush();
-				list = undefined;
 				const body = [];
-				for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) {
-					body.push(lines[i]);
+				const end = new RegExp(`^\\s*${fence[2]}\\s*$`);
+				for (i++; i < lines.length && !end.test(lines[i]); i++) {
+					// Inside a list the code is indented with it.
+					body.push(lines[i].startsWith(fence[1]) ? lines[i].slice(fence[1].length) : lines[i]);
 				}
-				const pre = el('pre', {}, [el('code', {}, [body.join('\n')])]);
-				if (fence[1]) {
-					pre.setAttribute('data-language', fence[1]);
+				const parent = fence[1] ? lists[lists.length - 1]?.node.lastElementChild : undefined;
+				if (!parent) {
+					lists = [];
 				}
-				root.append(pre);
+				(parent ?? root).append(codeBlock(body.join('\n'), fence[3]));
 				continue;
 			}
-			const heading = line.match(/^(#{1,4})\s+(.*)$/);
+			const heading = line.match(/^(#{1,6})\s+(.*)$/);
 			if (heading) {
 				flush();
-				list = undefined;
-				root.append(el(`h${heading[1].length + 2}`, {}, [inline(heading[2])]));
+				lists = [];
+				root.append(el(`h${Math.min(6, heading[1].length + 2)}`, {}, [inline(heading[2])]));
 				continue;
 			}
-			const item = line.match(/^\s*(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+			if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+				flush();
+				lists = [];
+				root.append(el('hr'));
+				continue;
+			}
+			if (line.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '') && lines[i + 1].includes('|')) {
+				flush();
+				lists = [];
+				const table = el('table', {}, [el('tr', {}, cells(line).map(cell => el('th', {}, [inline(cell)])))]);
+				for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
+					table.append(el('tr', {}, cells(lines[i]).map(cell => el('td', {}, [inline(cell)]))));
+				}
+				i--;
+				root.append(el('div', { class: 'table' }, [table]));
+				continue;
+			}
+			const item = line.match(/^(\s*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
 			if (item) {
 				flush();
-				const tag = item[1] ? 'ul' : 'ol';
-				if (!list || list.tagName.toLowerCase() !== tag) {
-					list = el(tag);
-					root.append(list);
+				const indent = item[1].replace(/\t/g, '    ').length;
+				const tag = item[2] ? 'ul' : 'ol';
+				while (lists.length && lists[lists.length - 1].indent > indent) {
+					lists.pop();
 				}
-				list.append(el('li', {}, [inline(item[3])]));
+				let list = lists[lists.length - 1];
+				if (!list || indent > list.indent + 1 || list.node.tagName.toLowerCase() !== tag) {
+					if (list && indent <= list.indent + 1) {
+						lists.pop();
+					}
+					const parent = lists[lists.length - 1]?.node.lastElementChild ?? root;
+					list = { indent, node: el(tag, item[3] && item[3] !== '1' ? { start: item[3] } : {}) };
+					parent.append(list.node);
+					lists.push(list);
+				}
+				list.node.append(el('li', {}, [inline(item[4])]));
 				continue;
 			}
 			if (!line.trim()) {
 				flush();
-				list = undefined;
 				continue;
 			}
-			if (list && /^\s+\S/.test(line) && list.lastElementChild) {
+			if (lists.length && /^\s+\S/.test(line)) {
 				// Continuation of a list item.
-				list.lastElementChild.append(' ', inline(line.trim()));
+				lists[lists.length - 1].node.lastElementChild?.append(' ', inline(line.trim()));
 				continue;
 			}
-			list = undefined;
+			lists = [];
+			const quote = line.match(/^>\s?(.*)$/);
+			if (quote) {
+				flush();
+				root.append(el('blockquote', {}, [inline(quote[1])]));
+				continue;
+			}
 			paragraph.push(line);
 		}
 		flush();
@@ -151,18 +236,127 @@
 		return link;
 	}
 
-	/** @param {any} message */
-	function renderMessage(message) {
-		const node = el('div', { class: `message ${message.role}` });
-		if (message.role === 'user') {
-			for (const reference of message.references ?? []) {
-				node.append(el('div', { class: 'chips' }, [fileLink(reference.path, reference.startLine, reference.endLine)]));
-			}
-			node.append(el('div', { class: 'text' }, [message.content]));
-			node.append(el('div', { class: 'meta' }, [message.mode ?? 'edit']));
+	/** What is attached, as a link where there is a file to open. @param {any} reference */
+	function referenceLabel(reference) {
+		switch (reference.kind) {
+			case 'image': return el('img', { src: `data:${reference.image.mediaType};base64,${reference.image.data}`, alt: reference.path });
+			case 'terminal': return el('span', { title: reference.text }, [`Terminal: ${reference.path}`]);
+			case 'folder':
+			case 'problems':
+			case 'changes': return el('span', {}, [`@${reference.path}`]);
+			default: return fileLink(reference.path, reference.startLine, reference.endLine);
+		}
+	}
+
+	/** @param {string} state */
+	function stepIcon(state) {
+		return state === 'done' ? icon('accept') : state === 'failed' ? icon('reject') : state === 'waiting' ? '?' : state === 'running' ? '…' : '–';
+	}
+
+	/** @param {any} step */
+	function renderStep(step) {
+		const line = el('div', { class: 'step-line' }, [
+			el('span', { class: 'state', role: 'img', 'aria-label': step.state }, [stepIcon(step.state)]),
+			el('span', {}, [step.label]),
+			...(step.path ? [fileLink(step.path, step.line)] : []),
+			...(step.folder ? [el('span', { class: 'folder' }, [`in ${step.folder}`])] : []),
+		]);
+		const node = el('div', { class: `step ${step.state}` }, [line]);
+		if (step.problem) {
+			line.title = step.problem;
+		}
+		if (!step.command) {
 			return node;
 		}
-		if (message.content) {
+		node.classList.add('command');
+		node.append(el('pre', { class: 'command-line' }, [el('code', {}, [step.command])]));
+		if (step.state === 'waiting') {
+			/** @param {string} label @param {string} answer @param {string} title @param {string} [kind] */
+			const button = (label, answer, title, kind) => {
+				const button = el('button', { title, class: kind ?? '' }, [label]);
+				button.addEventListener('click', () => vscode.postMessage({ type: 'answerCommand', id: step.id, answer }));
+				return button;
+			};
+			node.append(el('div', { class: 'question' }, [
+				button('Run', 'run', 'Run this command once', 'primary'),
+				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),
+				button('Skip', 'skip', 'Do not run it; the assistant goes on without it'),
+			]));
+		}
+		if (step.output?.trim()) {
+			const output = el('pre', { class: 'output' }, [step.output.trimEnd()]);
+			const details = /** @type {HTMLDetailsElement} */ (el('details', {}, [el('summary', {}, [step.problem ?? 'Output']), output]));
+			details.open = step.state === 'running' || step.state === 'failed';
+			details.addEventListener('toggle', () => output.scrollTop = output.scrollHeight);
+			node.append(details);
+			requestAnimationFrame(() => output.scrollTop = output.scrollHeight);
+		} else if (step.problem && step.state !== 'skipped') {
+			node.append(el('div', { class: 'folder' }, [step.problem]));
+		}
+		return node;
+	}
+
+	/** @param {any} part */
+	function renderPart(part) {
+		return part.kind === 'step' ? renderStep(part.step)
+			: part.kind === 'progress' ? el('div', { class: 'progress' }, [inline(part.text.trim())])
+				: markdown(part.text);
+	}
+
+	/** The parts of a finished answer. Lookups and edits in a row become one line that opens. @param {any[]} parts */
+	function renderParts(parts) {
+		const out = [];
+		/** @type {any[]} */
+		let steps = [];
+		const flush = () => {
+			const nodes = steps.map(renderPart);
+			if (nodes.length > 2) {
+				const failed = steps.filter(part => part.step?.state === 'failed').length;
+				const count = steps.filter(part => part.step).length;
+				out.push(el('details', { class: 'steps' }, [el('summary', {}, [`${count} steps${failed ? `, ${failed} failed` : ''}`]), ...nodes]));
+			} else {
+				out.push(...nodes);
+			}
+			steps = [];
+		};
+		for (const part of parts) {
+			if (part.kind !== 'step' && !part.text.trim()) {
+				continue;
+			}
+			if (part.kind === 'text' || part.step?.command) {
+				flush();
+				out.push(renderPart(part));
+			} else {
+				steps.push(part);
+			}
+		}
+		flush();
+		return out;
+	}
+
+	/** @param {any} message @param {number} index */
+	function renderMessage(message, index) {
+		const node = el('div', { class: `message ${message.role}` });
+		if (message.role === 'user') {
+			if (message.references?.length) {
+				node.append(el('div', { class: 'chips' }, message.references.map((/** @type {any} */ reference) => el('span', { class: 'attached' }, [referenceLabel(reference)]))));
+			}
+			node.append(el('div', { class: 'text' }, [message.content]));
+			const meta = el('div', { class: 'meta' });
+			if (message.mode && message.mode !== 'edit') {
+				meta.append(el('span', {}, [modeNames[/** @type {'read'|'search'} */ (message.mode)] ?? message.mode]));
+			}
+			if (!state.busy && message.id) {
+				const restore = el('button', { class: 'small text', title: 'Put the files back to before this message and edit the message' }, ['↩ Go back here']);
+				restore.addEventListener('click', () => vscode.postMessage({ type: 'restore', index }));
+				meta.append(restore);
+			}
+			node.append(meta);
+			return node;
+		}
+		if (message.parts?.length) {
+			node.append(...renderParts(message.parts));
+		} else if (message.content) {
 			node.append(markdown(message.content));
 		}
 		if (message.marks?.length) {
@@ -185,8 +379,13 @@
 		if (message.error) {
 			node.append(el('div', { class: 'error' }, [message.error]));
 		}
+		if (message.unfinished && !state.busy && index === state.history.length - 1) {
+			const goOn = el('button', {}, [message.content || message.parts?.length ? 'Continue' : 'Try Again']);
+			goOn.addEventListener('click', () => vscode.postMessage({ type: 'continue' }));
+			node.append(el('div', { class: 'question' }, [goOn]));
+		}
 		if (message.model) {
-			node.append(el('div', { class: 'meta' }, [message.model]));
+			node.append(el('div', { class: 'meta' }, [state.models.find(model => model.id.endsWith(`:${message.model}`))?.label ?? message.model]));
 		}
 		return node;
 	}
@@ -194,75 +393,218 @@
 	const messages = el('div', { class: 'messages' });
 	const live = el('div', { class: 'message assistant live' });
 	const statusLine = el('div', { class: 'status' });
+	const queueBar = el('div', { class: 'queue' });
 	const pendingBar = el('div', { class: 'pending' });
 	const chips = el('div', { class: 'chips' });
-	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '3', placeholder: 'Ask about the project, or ask for a change…' }));
+	const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { rows: '2', placeholder: 'Ask about the project, or ask for a change. @ adds files.' }));
+	const suggestionList = el('div', { class: 'suggestions', role: 'listbox' });
+	suggestionList.hidden = true;
 	const modelSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Model' }));
 	const modeSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Mode' }, [
 		el('option', { value: 'edit' }, ['Edit']),
 		el('option', { value: 'read' }, ['Read']),
 		el('option', { value: 'search' }, ['Search']),
 	]));
-	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }, ['Send']));
+	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
 
 	app.append(
 		messages,
 		pendingBar,
+		queueBar,
 		el('div', { class: 'composer' }, [
-			chips,
-			input,
-			el('div', { class: 'controls' }, [modeSelect, modelSelect, usage, sendButton]),
+			suggestionList,
+			el('div', { class: 'input-box' }, [
+				chips,
+				input,
+				el('div', { class: 'controls' }, [
+					el('span', { class: 'select mode' }, [modeSelect]),
+					el('span', { class: 'select model' }, [modelSelect]),
+					usage,
+					sendButton,
+				]),
+			]),
 		]),
 	);
 
-	function atBottom() {
-		return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40;
-	}
+	/** The end is in view. New content, and a panel that opens below, must then not push it out. */
+	let isAtBottom = true;
+	messages.addEventListener('scroll', () => isAtBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40);
+	new ResizeObserver(() => {
+		if (isAtBottom) {
+			scrollDown();
+		}
+	}).observe(messages);
 
 	function scrollDown() {
 		messages.scrollTop = messages.scrollHeight;
 	}
 
-	function renderLive() {
-		const stick = atBottom();
-		live.replaceChildren();
-		if (streaming) {
-			live.append(markdown(streaming));
+	/** The parts of the answer that is being written, with what shows them. @type {{part: any, node: HTMLElement}[]} */
+	let liveParts = [];
+	/** Text comes in many small pieces: it is drawn once a frame. @type {Set<{part: any, node: HTMLElement}>} */
+	const changed = new Set();
+
+	/** @param {any} part */
+	function addLivePart(part) {
+		const entry = { part, node: renderPart(part) };
+		liveParts.push(entry);
+		live.insertBefore(entry.node, statusLine);
+	}
+
+	/** Shows the answer that is being written from its start. @param {any} [answer] */
+	function resetLive(answer) {
+		liveParts = [];
+		changed.clear();
+		live.replaceChildren(statusLine);
+		for (const part of answer?.parts ?? []) {
+			addLivePart(part);
 		}
-		statusLine.textContent = status;
-		live.append(statusLine);
-		if (stick) {
-			scrollDown();
+	}
+
+	/** @param {{part: any, node: HTMLElement}} entry */
+	function drawSoon(entry) {
+		if (!changed.size) {
+			requestAnimationFrame(() => {
+				const stick = isAtBottom;
+				for (const entry of changed) {
+					const node = renderPart(entry.part);
+					entry.node.replaceWith(node);
+					entry.node = node;
+				}
+				changed.clear();
+				if (stick) {
+					scrollDown();
+				}
+			});
 		}
+		changed.add(entry);
+	}
+
+	/** @param {'text' | 'progress'} kind @param {string} text */
+	function onDelta(kind, text) {
+		const last = liveParts[liveParts.length - 1];
+		if (last?.part.kind === kind) {
+			last.part.text += text;
+			drawSoon(last);
+		} else {
+			const stick = isAtBottom;
+			addLivePart({ kind, text });
+			if (stick) {
+				scrollDown();
+			}
+		}
+	}
+
+	/** @param {any} step */
+	function onStep(step) {
+		const entry = liveParts.find(({ part }) => part.step?.id === step.id);
+		if (entry) {
+			entry.part.step = step;
+			drawSoon(entry);
+		} else {
+			const stick = isAtBottom;
+			addLivePart({ kind: 'step', step });
+			if (stick) {
+				scrollDown();
+			}
+		}
+	}
+
+	/** @param {string} text */
+	function setStatus(text) {
+		statusLine.textContent = text;
+	}
+
+	function renderQueue() {
+		queueBar.hidden = !state.queue.length;
+		queueBar.replaceChildren(...state.queue.map((text, index) => {
+			const remove = el('button', { class: 'small', title: 'Do not send', 'aria-label': 'Do not send' }, [icon('reject')]);
+			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeQueued', index }));
+			return el('div', { class: 'queued', title: 'The assistant gets this after its current step' }, [el('span', {}, [text || 'Picture']), remove]);
+		}));
+		if (state.queue.length) {
+			const now = el('button', { title: 'Stop the current work and start with this' }, ['Stop and Send Now']);
+			now.addEventListener('click', () => vscode.postMessage({ type: 'sendQueued' }));
+			queueBar.append(now);
+		}
+	}
+
+	function renderChips() {
+		chips.replaceChildren();
+		if (state.activeFile) {
+			const file = state.activeFile;
+			const toggle = el('button', {
+				class: 'active-file',
+				'aria-pressed': String(state.useActiveFile),
+				title: state.useActiveFile ? `The assistant is told that ${file} is open and where the cursor is. Click to leave that out.` : 'The assistant is not told which file is open. Click to tell it.',
+			}, [file.slice(file.lastIndexOf('/') + 1)]);
+			toggle.addEventListener('click', () => {
+				state.useActiveFile = !state.useActiveFile;
+				vscode.postMessage({ type: 'useActiveFile', use: state.useActiveFile });
+				renderChips();
+			});
+			chips.append(toggle);
+		}
+		state.references.forEach((reference, index) => {
+			const remove = el('button', { class: 'remove', title: 'Remove', 'aria-label': `Remove ${reference.path}` }, ['×']);
+			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeReference', index }));
+			chips.append(el('span', { class: 'chip' }, [referenceLabel(reference), remove]));
+		});
 	}
 
 	function renderPending() {
 		pendingBar.replaceChildren();
-		pendingBar.hidden = !state.pending;
-		if (!state.pending) {
+		pendingBar.hidden = !state.pending.length;
+		if (!state.pending.length) {
 			return;
 		}
-		/** @param {string} label @param {string} command */
-		const action = (label, command) => {
-			const button = el('button', {}, [label]);
+		/** @param {string} label @param {string} command @param {string} title @param {string} [kind] */
+		const action = (label, command, title, kind) => {
+			const button = el('button', { title, class: kind ?? '' }, [label]);
 			button.addEventListener('click', () => vscode.postMessage({ type: 'command', command }));
 			return button;
 		};
-		pendingBar.append(
-			el('span', {}, [state.pending === 1 ? '1 edit waits for review' : `${state.pending} edits wait for review`]),
-			action('Review', 'aiAssist.reviewEdits'),
-			action('Accept All', 'aiAssist.acceptAllEdits'),
-			action('Reject All', 'aiAssist.rejectAllEdits'),
-		);
+		pendingBar.append(el('div', { class: 'pending-header' }, [
+			el('span', { class: 'title', title: 'Files with changes that wait for review' }, [state.pending.length === 1 ? '1 file' : `${state.pending.length} files`]),
+			action('Review', 'aiReview.reviewAll', 'Show all changes side by side', 'quiet'),
+			action('Accept All', 'aiReview.acceptAll', 'Accept the changes in all files', 'primary'),
+			action('Reject All', 'aiReview.rejectAll', 'Reject the changes in all files', 'quiet'),
+		]));
+		const list = el('div', { class: 'pending-files' });
+		for (const file of state.pending) {
+			/** @param {'open' | 'accept' | 'reject'} name */
+			const send = name => vscode.postMessage({ type: 'review', action: name, uri: file.uri });
+			const slash = file.path.lastIndexOf('/');
+			const open = el('button', { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
+				el('span', { class: 'name' }, [file.path.slice(slash + 1)]),
+				el('span', { class: 'folder' }, [slash > 0 ? file.path.slice(0, slash) : '']),
+				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : []),
+				...(file.linesAdded ? [el('span', { class: 'added' }, [`+${file.linesAdded}`])] : []),
+				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
+			]);
+			open.addEventListener('click', () => send('open'));
+			const reject = el('button', { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, [icon('reject')]);
+			reject.addEventListener('click', () => send('reject'));
+			const accept = el('button', { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, [icon('accept')]);
+			accept.addEventListener('click', () => send('accept'));
+			list.append(el('div', { class: 'pending-row' }, [open, accept, reject]));
+		}
+		pendingBar.append(list);
 	}
 
 	function render() {
 		messages.replaceChildren();
 		if (!state.history.length && !state.busy) {
 			const empty = el('div', { class: 'empty' }, [
-				el('p', {}, ['Ask a question about this project, or ask for a change.']),
-				el('p', {}, ['Ctrl+L adds the selected lines to the message. Ctrl+I rewrites the selected lines in place.']),
+				icon('sparkle'),
+				el('p', { class: 'lead' }, ['Ask about this project, or ask for a change.']),
+				el('p', {}, ['You accept or reject each change before it stays.']),
+				el('div', { class: 'keys' }, [
+					el('kbd', {}, [`${modifier}L`]), el('span', {}, ['Add the selected lines to the message']),
+					el('kbd', {}, [`${modifier}I`]), el('span', {}, ['Rewrite the selected lines in place']),
+					el('kbd', {}, ['@']), el('span', {}, ['Attach files, folders, problems or changes']),
+				]),
 			]);
 			if (!state.hasFolder) {
 				empty.append(el('p', { class: 'notice' }, ['Open a folder to let the assistant read and change files.']));
@@ -276,20 +618,13 @@
 			}
 			messages.append(empty);
 		}
-		for (const message of state.history) {
-			messages.append(renderMessage(message));
-		}
+		state.history.forEach((message, index) => messages.append(renderMessage(message, index)));
 		if (state.busy) {
 			messages.append(live);
-			renderLive();
+			resetLive(state.live);
 		}
-
-		chips.replaceChildren();
-		state.references.forEach((reference, index) => {
-			const remove = el('button', { class: 'remove', title: 'Remove' }, ['×']);
-			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeReference', index }));
-			chips.append(el('span', { class: 'chip' }, [fileLink(reference.path, reference.startLine, reference.endLine), remove]));
-		});
+		renderChips();
+		renderQueue();
 
 		modelSelect.replaceChildren(...state.models.map(model => {
 			const option = el('option', { value: model.id }, [model.label]);
@@ -301,32 +636,152 @@
 		modelSelect.disabled = !state.models.length;
 		modeSelect.value = state.mode;
 		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
-		sendButton.textContent = state.busy ? 'Stop' : 'Send';
-		sendButton.classList.toggle('stop', state.busy);
-		usage.textContent = tokens ? `${tokens.toLocaleString()} tokens` : '';
+		renderSendButton();
+		renderUsage();
 		renderPending();
 		scrollDown();
 	}
 
+	function renderUsage() {
+		usage.textContent = tokens ? new Intl.NumberFormat('en', { notation: 'compact' }).format(tokens) : '';
+		usage.title = `${tokens.toLocaleString()} tokens: the size of the conversation with everything the assistant looked at. A new chat starts small again.`;
+	}
+
+	function hasDraft() {
+		return !!input.value.trim() || state.references.some(reference => reference.kind === 'image');
+	}
+
+	/** While an answer is written the button stops it, unless there is something to send. */
+	function renderSendButton() {
+		const stops = state.busy && !hasDraft();
+		sendButton.replaceChildren(icon(stops ? 'stop' : 'send'));
+		sendButton.title = stops ? 'Stop (Escape)' : state.busy ? 'Send to the assistant while it works (Enter)' : 'Send (Enter)';
+		sendButton.setAttribute('aria-label', stops ? 'Stop' : 'Send');
+		sendButton.disabled = !state.busy && !hasDraft();
+		sendButton.classList.toggle('stop', stops);
+	}
+
 	function send() {
-		if (state.busy) {
-			vscode.postMessage({ type: 'stop' });
+		if (!hasDraft()) {
+			if (state.busy) {
+				vscode.postMessage({ type: 'stop' });
+			}
 			return;
 		}
-		const text = input.value.trim();
-		if (!text) {
-			return;
-		}
+		vscode.postMessage({ type: 'send', text: input.value.trim() });
 		input.value = '';
-		vscode.postMessage({ type: 'send', text });
+		closeSuggestions();
+		renderSendButton();
+	}
+
+	// --------------------------------------------------------------- @ mentions ---
+
+	/** @type {{kind: string, path: string, detail?: string}[]} */
+	let suggestions = [];
+	let selected = 0;
+
+	/** The @ word the cursor is in. */
+	function mention() {
+		const end = input.selectionStart;
+		const match = input.value.slice(0, end).match(/(?:^|\s)@([^\s@]*)$/);
+		return match ? { query: match[1], start: end - match[1].length - 1, end } : undefined;
+	}
+
+	function askSuggestions() {
+		const at = mention();
+		if (at) {
+			vscode.postMessage({ type: 'suggest', query: at.query });
+		} else {
+			closeSuggestions();
+		}
+	}
+
+	function closeSuggestions() {
+		suggestions = [];
+		suggestionList.hidden = true;
+	}
+
+	function renderSuggestions() {
+		suggestionList.hidden = !suggestions.length;
+		suggestionList.replaceChildren(...suggestions.map((item, index) => {
+			const path = item.path.replace(/\/$/, '');
+			const slash = path.lastIndexOf('/');
+			const row = el('div', { class: 'suggestion', role: 'option', 'aria-selected': String(index === selected) }, [
+				el('span', { class: 'name' }, [`${path.slice(slash + 1)}${item.kind === 'folder' ? '/' : ''}`]),
+				el('span', { class: 'folder' }, [item.detail ?? (slash > 0 ? path.slice(0, slash) : '')]),
+			]);
+			// Before the input loses the focus.
+			row.addEventListener('mousedown', event => {
+				event.preventDefault();
+				pick(index);
+			});
+			return row;
+		}));
+		suggestionList.children[selected]?.scrollIntoView({ block: 'nearest' });
+	}
+
+	/** @param {number} index */
+	function pick(index) {
+		const item = suggestions[index];
+		const at = mention();
+		if (!item || !at) {
+			return;
+		}
+		// The name stays in the text, so that the sentence still says which file is meant.
+		input.setRangeText(`@${item.path} `, at.start, at.end, 'end');
+		vscode.postMessage({ type: 'attach', kind: item.kind, path: item.path });
+		closeSuggestions();
+		renderSendButton();
 	}
 
 	sendButton.addEventListener('click', send);
+	input.addEventListener('input', () => {
+		askSuggestions();
+		renderSendButton();
+	});
+	input.addEventListener('blur', closeSuggestions);
 	input.addEventListener('keydown', event => {
-		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+		if (event.isComposing) {
+			return;
+		}
+		if (suggestions.length) {
+			const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? suggestions.length - 1 : 0;
+			if (step) {
+				selected = (selected + step) % suggestions.length;
+				renderSuggestions();
+			} else if (event.key === 'Enter' || event.key === 'Tab') {
+				pick(selected);
+			} else if (event.key === 'Escape') {
+				closeSuggestions();
+			} else {
+				return;
+			}
 			event.preventDefault();
-			if (!state.busy) {
+			event.stopPropagation();
+			return;
+		}
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			if (hasDraft()) {
 				send();
+			}
+		} else if (event.key === 'Escape' && state.busy) {
+			vscode.postMessage({ type: 'stop' });
+		}
+	});
+	input.addEventListener('paste', event => {
+		const pictures = [...event.clipboardData?.items ?? []].filter(item => item.type.startsWith('image/'));
+		// A copied piece of a document can come as text and as a picture of it: the text is meant.
+		if (!pictures.length || event.clipboardData?.types.includes('text/plain')) {
+			return;
+		}
+		event.preventDefault();
+		for (const picture of pictures) {
+			const file = picture.getAsFile();
+			if (file) {
+				const reader = new FileReader();
+				reader.addEventListener('load', () => vscode.postMessage({ type: 'attachImage', mediaType: file.type, data: String(reader.result).replace(/^[^,]*,/, '') }));
+				reader.readAsDataURL(file);
 			}
 		}
 	});
@@ -346,31 +801,53 @@
 			case 'state':
 				state = message;
 				if (!state.busy) {
-					streaming = '';
-					status = '';
+					setStatus('');
 				}
 				render();
 				break;
-			case 'begin':
-				streaming = '';
-				status = '';
-				tokens = 0;
-				break;
 			case 'delta':
-				streaming += message.text;
-				status = '';
-				renderLive();
+				setStatus('');
+				onDelta(message.kind, message.text);
+				break;
+			case 'step':
+				setStatus('');
+				onStep(message.step);
 				break;
 			case 'status':
-				status = message.text;
-				renderLive();
+				setStatus(message.text);
 				break;
 			case 'usage':
 				tokens = message.tokens;
-				usage.textContent = `${tokens.toLocaleString()} tokens`;
+				renderUsage();
+				break;
+			case 'queue':
+				state.queue = message.queue;
+				renderQueue();
+				break;
+			case 'references':
+				state.references = message.references;
+				renderChips();
+				renderSendButton();
+				break;
+			case 'activeFile':
+				state.activeFile = message.path;
+				renderChips();
+				break;
+			case 'suggestions':
+				// An answer to what was typed before is of no use.
+				if (mention()?.query === message.query) {
+					suggestions = message.items;
+					selected = 0;
+					renderSuggestions();
+				}
+				break;
+			case 'draft':
+				input.value = [message.text, input.value.trim()].filter(text => text).join('\n\n');
+				input.focus();
+				renderSendButton();
 				break;
 			case 'pending':
-				state.pending = message.count;
+				state.pending = message.files;
 				renderPending();
 				break;
 			case 'focus':

@@ -68,6 +68,12 @@ class TestContextViewService implements IContextViewService {
 }
 
 suite('IssueReporterOverlay', () => {
+	// These tests cover reports to VS Code's public and private repositories, whichever repository this product reports to
+	const productMetadata = product as { reportIssueUrl?: string };
+	const reportIssueUrl = product.reportIssueUrl;
+	setup(() => productMetadata.reportIssueUrl = 'https://github.com/microsoft/vscode/issues/new');
+	teardown(() => productMetadata.reportIssueUrl = reportIssueUrl);
+
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const screenshot = { dataUrl: issueReporterImageFixture, width: 48, height: 32 };
 	const annotatedScreenshot = { dataUrl: 'data:image/png;base64,YW5ub3RhdGVk', width: 24, height: 16 };

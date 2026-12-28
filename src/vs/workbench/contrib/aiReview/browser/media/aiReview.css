@@ -1,0 +1,88 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.ai-review-bar,
+.ai-review-hunk-buttons {
+	align-items: center;
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	box-shadow: var(--vscode-shadow-md);
+	color: var(--vscode-editorWidget-foreground);
+	cursor: default;
+	display: flex;
+	font-family: var(--vscode-font-family, inherit);
+	font-size: var(--vscode-bodyFontSize-small);
+	gap: var(--vscode-spacing-size20);
+	line-height: 16px;
+	padding: var(--vscode-spacing-size20);
+	user-select: none;
+	-webkit-user-select: none;
+	white-space: nowrap;
+	z-index: 10;
+}
+
+.ai-review-bar .label {
+	padding: 0 var(--vscode-spacing-size60);
+}
+
+.ai-review-bar .label.count {
+	font-variant-numeric: tabular-nums;
+	min-width: 48px;
+	text-align: center;
+}
+
+.ai-review-bar .separator {
+	align-self: stretch;
+	background-color: var(--vscode-editorWidget-border, var(--vscode-widget-border));
+	margin: var(--vscode-spacing-size40);
+	width: 1px;
+}
+
+.ai-review-bar button,
+.ai-review-hunk-buttons button {
+	align-items: center;
+	background: none;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	color: inherit;
+	cursor: pointer;
+	display: inline-flex;
+	font: inherit;
+	height: 22px;
+	justify-content: center;
+}
+
+.ai-review-bar button.text,
+.ai-review-hunk-buttons button.text {
+	padding: 0 var(--vscode-spacing-size80);
+}
+
+.ai-review-bar button.icon {
+	padding: 0;
+	width: 22px;
+}
+
+.ai-review-bar button:hover,
+.ai-review-hunk-buttons button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.ai-review-bar button:focus-visible,
+.ai-review-hunk-buttons button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.ai-review-bar button.primary,
+.ai-review-hunk-buttons button.primary {
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.ai-review-bar button.primary:hover,
+.ai-review-hunk-buttons button.primary:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}

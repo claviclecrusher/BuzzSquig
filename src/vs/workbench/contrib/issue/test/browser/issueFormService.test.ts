@@ -44,6 +44,12 @@ import { issueReporterAvifFixture, issueReporterGifFixture, issueReporterImageFi
 import { registerTestIframe } from '../../../../../base/test/browser/testWindow.js';
 
 suite('IssueFormService', () => {
+	// These tests cover reports to VS Code's public and private repositories, whichever repository this product reports to
+	const productMetadata = product as { reportIssueUrl?: string };
+	const reportIssueUrl = product.reportIssueUrl;
+	setup(() => productMetadata.reportIssueUrl = 'https://github.com/microsoft/vscode/issues/new');
+	teardown(() => productMetadata.reportIssueUrl = reportIssueUrl);
+
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => restore());
 

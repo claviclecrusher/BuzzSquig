@@ -12,6 +12,12 @@
     "AI",
     "Chat"
   ],
+  "enabledApiProposals": [
+    "findFiles2",
+    "findTextInFiles2",
+    "terminalSelection",
+    "textSearchProvider2"
+  ],
   "capabilities": {
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
@@ -62,6 +68,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "aiAssist.chatHistory",
+        "title": "Show Chat History…",
+        "category": "AI Assist",
+        "icon": "$(history)"
+      },
+      {
         "command": "aiAssist.ask",
         "title": "Ask…",
         "category": "AI Assist"
@@ -72,6 +84,36 @@
         "category": "AI Assist"
       },
       {
+        "command": "aiAssist.addTerminalSelectionToChat",
+        "title": "Add Terminal Selection to Chat",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.addFileToChat",
+        "title": "Add File to Chat",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.stop",
+        "title": "Stop the Assistant",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.runWaitingCommand",
+        "title": "Run the Command That Waits for Approval",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.skipWaitingCommand",
+        "title": "Skip the Command That Waits for Approval",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.forgetAllowedCommands",
+        "title": "Ask Again Before Every Command",
+        "category": "AI Assist"
+      },
+      {
         "command": "aiAssist.inlineEdit",
         "title": "Edit Selection with AI…",
         "category": "AI Assist"
@@ -79,6 +121,16 @@
       {
         "command": "aiAssist.selectEditModel",
         "title": "Choose Model for Inline Edits…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.toggleCompletion",
+        "title": "Toggle Completion While Typing",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.selectCompletionModel",
+        "title": "Choose Model for Completion While Typing…",
         "category": "AI Assist"
       },
       {
@@ -94,38 +146,6 @@
         "icon": "$(gear)"
       },
       {
-        "command": "aiAssist.acceptEdit",
-        "title": "Accept AI Edit",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.rejectEdit",
-        "title": "Reject AI Edit",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.showEditDiff",
-        "title": "Show AI Edit as Diff",
-        "category": "AI Assist"
-      },
-      {
-        "command": "aiAssist.acceptAllEdits",
-        "title": "Accept All AI Edits",
-        "category": "AI Assist",
-        "icon": "$(check-all)"
-      },
-      {
-        "command": "aiAssist.rejectAllEdits",
-        "title": "Reject All AI Edits",
-        "category": "AI Assist",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "aiAssist.reviewEdits",
-        "title": "Review AI Edits…",
-        "category": "AI Assist"
-      },
-      {
         "command": "aiAssist.clearMarks",
         "title": "Clear Search Highlights",
         "category": "AI Assist"
@@ -139,14 +159,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "aiAssist.setApiKey",
+          "command": "aiAssist.chatHistory",
           "when": "view == aiAssist.chat",
           "group": "navigation@2"
         },
         {
-          "command": "aiAssist.openSettings",
+          "command": "aiAssist.setApiKey",
           "when": "view == aiAssist.chat",
           "group": "navigation@3"
+        },
+        {
+          "command": "aiAssist.openSettings",
+          "when": "view == aiAssist.chat",
+          "group": "navigation@4"
         }
       ],
       "editor/context": [
@@ -160,30 +185,28 @@
           "group": "1_aiAssist@2"
         }
       ],
-      "editor/title": [
+      "terminal/context": [
         {
-          "command": "aiAssist.acceptAllEdits",
-          "when": "aiAssist.activeEditorHasEdits",
-          "group": "navigation@1"
-        },
+          "command": "aiAssist.addTerminalSelectionToChat",
+          "when": "terminalTextSelected",
+          "group": "1_aiAssist@1"
+        }
+      ],
+      "explorer/context": [
         {
-          "command": "aiAssist.rejectAllEdits",
-          "when": "aiAssist.activeEditorHasEdits",
-          "group": "navigation@2"
+          "command": "aiAssist.addFileToChat",
+          "when": "resourceScheme != untitled",
+          "group": "5_cutcopypaste@100"
         }
       ],
       "commandPalette": [
         {
-          "command": "aiAssist.acceptEdit",
-          "when": "false"
+          "command": "aiAssist.runWaitingCommand",
+          "when": "aiAssist.commandWaiting"
         },
         {
-          "command": "aiAssist.rejectEdit",
-          "when": "false"
-        },
-        {
-          "command": "aiAssist.showEditDiff",
-          "when": "false"
+          "command": "aiAssist.skipWaitingCommand",
+          "when": "aiAssist.commandWaiting"
         }
       ]
     },
@@ -199,6 +222,12 @@
         "key": "ctrl+l",
         "mac": "cmd+l",
         "when": "editorTextFocus && editorHasSelection"
+      },
+      {
+        "command": "aiAssist.addTerminalSelectionToChat",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "terminalFocus && terminalTextSelected"
       },
       {
         "command": "aiAssist.openChat",
@@ -259,11 +288,13 @@
           "default": 30,
           "minimum": 1,
           "description": "How many rounds of lookups and edits the assistant may make for one message."
+        },
+        "aiAssist.completion.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Suggest code while you type; Tab takes it over. Every pause in typing sends the text around the cursor to the model, which costs money unless the model is a local one. Pick the model with \"AI Assist: Choose Model for Completion While Typing…\"; without a pick it is the first Haiku model."
         }
       }
-    },
-    "configurationDefaults": {
-      "chat.disableAIFeatures": true
     }
   },
   "dependencies": {

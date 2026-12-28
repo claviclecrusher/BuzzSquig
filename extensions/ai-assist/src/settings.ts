@@ -13,7 +13,7 @@ export const providers: readonly Provider[] = ['claude', 'openai', 'local'];
 export const providerNames: Record<Provider, string> = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
 
 /** What a model is picked for. The choice is remembered per purpose. */
-export type Purpose = 'chat' | 'edit';
+export type Purpose = 'chat' | 'edit' | 'completion';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -38,6 +38,16 @@ export interface ModelPick extends ModelChoice {
 const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
 const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
 
+/** The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, else the provider and the id. */
+function modelLabel(provider: Provider, model: string): string {
+	const claude = provider === 'claude' ? /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(model) : null;
+	if (claude) {
+		const [, family, major, minor] = claude;
+		return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+	}
+	return `${providerNames[provider]} · ${model}`;
+}
+
 /** Settings, stored API keys and the list of models on offer. */
 export class Settings {
 
@@ -58,6 +68,14 @@ export class Settings {
 
 	get maxToolRounds(): number {
 		return Math.max(1, this.config.get<number>('chat.maxToolRounds', 30));
+	}
+
+	get completionEnabled(): boolean {
+		return this.config.get<boolean>('completion.enabled', false);
+	}
+
+	setCompletionEnabled(enabled: boolean): Thenable<void> {
+		return this.config.update('completion.enabled', enabled, vscode.ConfigurationTarget.Global);
 	}
 
 	get localBaseUrl(): string {
@@ -110,7 +128,7 @@ export class Settings {
 		const out: ModelChoice[] = [];
 		const add = (provider: Provider, models: string[]) => {
 			for (const model of models) {
-				out.push({ id: `${provider}:${model}`, provider, model, label: `${providerNames[provider]} · ${model}` });
+				out.push({ id: `${provider}:${model}`, provider, model, label: modelLabel(provider, model) });
 			}
 		};
 		add('claude', this.configured('claude'));
@@ -127,8 +145,7 @@ export class Settings {
 		if (!choices.length) {
 			throw new Error(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
 		}
-		const remembered = this.context.globalState.get<string>(rememberedName(purpose));
-		const choice = choices.find(c => c.id === choiceId) ?? choices.find(c => c.id === remembered) ?? choices[0];
+		const choice = choices.find(c => c.id === choiceId) ?? this.preferred(purpose, choices);
 		return {
 			...choice,
 			key: await this.key(choice.provider),
@@ -140,8 +157,15 @@ export class Settings {
 	/** The id of the model `resolve` would return for `purpose`, or undefined when none is on offer. */
 	async current(purpose: Purpose): Promise<string | undefined> {
 		const choices = await this.choices();
+		return choices.length ? this.preferred(purpose, choices).id : undefined;
+	}
+
+	private preferred(purpose: Purpose, choices: readonly ModelChoice[]): ModelChoice {
 		const remembered = this.context.globalState.get<string>(rememberedName(purpose));
-		return (choices.find(c => c.id === remembered) ?? choices[0])?.id;
+		return choices.find(c => c.id === remembered)
+			// A completion has to be there before the user has typed it, and there are many of them.
+			?? (purpose === 'completion' ? choices.find(c => /haiku/.test(c.model)) : undefined)
+			?? choices[0];
 	}
 
 	remember(purpose: Purpose, choiceId: string): Thenable<void> {

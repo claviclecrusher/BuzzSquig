@@ -5,46 +5,6 @@
 
 // Text helpers with no dependency on the editor, so they can be tested on their own.
 
-/** A span of a document, as offsets into its text. `end` is exclusive. */
-export interface Span {
-	start: number;
-	end: number;
-}
-
-/** One replacement in a document: `length` characters at `offset` became `inserted` characters. */
-export interface Change {
-	readonly offset: number;
-	readonly length: number;
-	readonly inserted: number;
-}
-
-/**
- * Moves a tracked span after a set of changes made to the same document state.
- *
- * A change before the span shifts it, a change after it leaves it alone, and a change that
- * touches it is taken to be part of it (the span grows or shrinks with the change).
- */
-export function shiftSpan(span: Span, changes: readonly Change[]): Span {
-	let { start, end } = span;
-	// From the last change to the first, so that offsets of the changes still to come stay valid.
-	const ordered = changes.slice().sort((a, b) => b.offset - a.offset);
-	for (const change of ordered) {
-		const changeEnd = change.offset + change.length;
-		const delta = change.inserted - change.length;
-		if (changeEnd <= start) {
-			// Before the span (text typed right at its start stays outside).
-			start += delta;
-			end += delta;
-		} else if (change.offset >= end) {
-			// After the span.
-		} else {
-			start = Math.min(start, change.offset);
-			end = Math.max(end + delta, start);
-		}
-	}
-	return { start, end };
-}
-
 /** The result of looking for the text an edit replaces. */
 export type FindResult =
 	| { readonly kind: 'found'; readonly offset: number }
@@ -78,11 +38,6 @@ export function findUnique(text: string, needle: string): FindResult {
 	return { kind: 'missing' };
 }
 
-/** Replaces the line endings of `value` with `eol`. */
-export function withEol(value: string, eol: string): string {
-	return value.replace(/\r\n|\n/g, eol);
-}
-
 /** Removes one enclosing code fence and leading or trailing blank lines from a model answer. */
 export function cleanOutput(value: string): string {
 	let text = value;
@@ -93,14 +48,91 @@ export function cleanOutput(value: string): string {
 	return text.replace(/^\n+|\n+$/g, '');
 }
 
-/** Lines `first`..`last` (1-based, inclusive) of `text`, each prefixed with its line number. */
-export function numberedLines(text: string, first: number, last: number): string {
+/**
+ * Lines `first`..`last` (1-based, inclusive) of `text`, each prefixed with its line number. Stops
+ * before `maxLength` characters, though not before one line, and cuts lines at `maxLineLength`.
+ */
+export function numberedLines(text: string, first: number, last: number, maxLength = Infinity, maxLineLength = Infinity): { readonly text: string; readonly lastLine: number; readonly cutLines: number } {
 	const lines = text.split(/\r\n|\n/);
 	const from = Math.max(1, first);
 	const to = Math.min(lines.length, last);
 	const out: string[] = [];
-	for (let line = from; line <= to; line++) {
-		out.push(`${line}\t${lines[line - 1]}`);
+	let length = 0;
+	let cutLines = 0;
+	let line = from;
+	for (; line <= to; line++) {
+		let content = lines[line - 1];
+		const isCut = content.length > maxLineLength;
+		if (isCut) {
+			content = `${content.slice(0, maxLineLength)}…`;
+		}
+		length += content.length;
+		if (length > maxLength && out.length) {
+			break;
+		}
+		cutLines += isCut ? 1 : 0;
+		out.push(`${line}\t${content}`);
 	}
-	return out.join('\n');
+	return { text: out.join('\n'), lastLine: line - 1, cutLines };
+}
+
+/** `text` with its middle left out when it is longer than `max` characters: the end of an output says most, the start what it is about. */
+export function keepEnds(text: string, max: number): string {
+	if (text.length <= max) {
+		return text;
+	}
+	const start = Math.floor(max / 4);
+	const end = max - start;
+	return `${text.slice(0, start)}\n[… ${text.length - max} characters left out …]\n${text.slice(-end)}`;
+}
+
+/** The text a terminal would show for `output`: without colours and with overwritten lines (progress bars) in their last state. */
+export function plainOutput(output: string): string {
+	return output
+		// eslint-disable-next-line no-control-regex
+		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
+		.replace(/\r+\n/g, '\n')
+		.replace(/^.*\r(?!\n)/gm, '');
+}
+
+/**
+ * Makes the answer of a model fit the cursor: `linePrefix` and `lineSuffix` are the text of the line
+ * before and after it, `nextLine` is the next line with text. Returns '' when there is nothing to insert.
+ */
+export function fitCompletion(answer: string, linePrefix: string, lineSuffix: string, nextLine: string, cutOff: boolean): string {
+	let text = answer.replace(/\r\n/g, '\n');
+	const fence = text.match(/^\s*```[\w+#.-]*\n(?<body>[\s\S]*?)(?:\n?```\s*)?$/);
+	if (fence?.groups) {
+		text = fence.groups.body;
+	}
+	// Models like to start with the line they were given.
+	if (linePrefix.trim() && text.startsWith(linePrefix)) {
+		text = text.slice(linePrefix.length);
+	} else if (linePrefix.trim().length > 2 && text.trimStart().startsWith(linePrefix.trim())) {
+		text = text.trimStart().slice(linePrefix.trim().length);
+		if (/\s$/.test(linePrefix)) {
+			text = text.trimStart();
+		}
+	}
+	if (cutOff) {
+		// The last line is not finished.
+		const end = text.lastIndexOf('\n');
+		text = end < 0 ? '' : text.slice(0, end);
+	}
+	if (lineSuffix.trim()) {
+		// Text after the cursor stays, so one line has to do, without what is there already.
+		text = text.split('\n')[0];
+		if (text.trimEnd().endsWith(lineSuffix.trim())) {
+			text = text.trimEnd().slice(0, -lineSuffix.trim().length);
+		}
+	} else if (nextLine.trim().length > 2) {
+		// … or to go on with what follows the cursor.
+		const lines = text.split('\n');
+		const repeated = lines.findIndex((line, index) => index > 0 && line.trim() === nextLine.trim());
+		if (repeated > 0) {
+			text = lines.slice(0, repeated).join('\n');
+		}
+	}
+	text = text.trimEnd();
+	return text.trim() ? text : '';
 }
