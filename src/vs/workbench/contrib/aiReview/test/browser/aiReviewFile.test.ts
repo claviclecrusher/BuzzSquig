@@ -231,4 +231,96 @@ suite('AiReviewFile', () => {
 			undone: { text: `user ${base.replace('two', 'TWO').replace('six', 'SIX')}`, changes: [] },
 		});
 	});
+
+	test('redo brings an AI edit back for review also after another one was accepted', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		await aiEdit(file, 'five', 'FIVE');
+		await undo(file);
+		file.acceptHunk(file.hunks.get()[0]);
+		await file.settled();
+		await redo(file);
+		const redone = changes(file);
+		file.acceptAll();
+		await undo(file);
+		await redo(file);
+		assert.deepStrictEqual({ redone, accepted: changes(file) }, { redone: ['five -> FIVE'], accepted: [] });
+	});
+
+	test('a change cannot be decided by its old place while the text is another one', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'five', 'FIVE');
+		await aiEdit(file, 'seven', 'SEVEN');
+		const [hunk] = file.hunks.get();
+		model.pushEditOperations(null, [EditOperation.insert(new Position(1, 1), 'mine\n')], () => null);
+		const text = model.getValue();
+		const decided = [file.rejectHunk(hunk), file.acceptHunk(hunk)];
+		await file.settled();
+		assert.deepStrictEqual({ decided, text: model.getValue(), changes: changes(file) }, { decided: [false, false], text, changes: ['five -> FIVE', 'seven -> SEVEN'] });
+	});
+
+	test('after any sequence of edits, decisions, undo and redo the original is the text without what waits', async () => {
+		// Each AI edit marks a word with `<`, and the user with `+`. A word of the original never has a `<` that was
+		// not accepted, and what the user wrote elsewhere is always in it.
+		const failures: string[] = [];
+		for (let seed = 1; seed <= 150; seed++) {
+			let state = seed;
+			const random = (count: number) => {
+				state = (state * 1103515245 + 12345) & 0x7fffffff;
+				return (state >> 8) % count;
+			};
+			const { file, model } = create();
+			const accepted = new Set<string>();
+			const steps: string[] = [];
+			for (let step = 0; step < 12; step++) {
+				const line = 1 + random(model.getLineCount());
+				switch (random(6)) {
+					case 0:
+					case 1: {
+						const mark = `<${step}`;
+						steps.push(`ai ${line}`);
+						file.applyAiEdit(new Range(line, model.getLineMaxColumn(line), line, model.getLineMaxColumn(line)), mark, 'AI');
+						break;
+					}
+					case 2:
+						steps.push(`user ${line}`);
+						await type(file, line, 1, '+');
+						break;
+					case 3: {
+						const hunk = file.hunks.get()[0];
+						if (hunk) {
+							steps.push('accept');
+							const lines = hunk.modified.mapToLineArray(line => model.getLineContent(line)).join();
+							if (file.acceptHunk(hunk)) {
+								lines.match(/<\d+/g)?.forEach(mark => accepted.add(mark));
+							}
+						}
+						break;
+					}
+					case 4: {
+						const hunk = file.hunks.get()[0];
+						if (hunk) {
+							steps.push('reject');
+							file.rejectHunk(hunk);
+						}
+						break;
+					}
+					case 5:
+						steps.push('undo, redo');
+						await undo(file);
+						if (random(2)) {
+							await redo(file);
+						}
+						break;
+				}
+				await file.settled();
+				const wrong = file.original.getValue().match(/<\d+/g)?.filter(mark => !accepted.has(mark)) ?? [];
+				if (wrong.length) {
+					failures.push(`${seed}: ${steps.join('; ')}: ${wrong} accepted without a decision`);
+					break;
+				}
+			}
+		}
+		assert.deepStrictEqual(failures, []);
+	});
 });
