@@ -7,14 +7,16 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { Attachments, Reference, referenceText } from './attachments';
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
+import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
 import { agentLoop, ChatImage, ChatTurn, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
+import { fileOf, isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { chatPrompt } from './prompts';
 import { projectRules } from './rules';
 import { Settings } from './settings';
-import { keepEnds, plainOutput } from './textEdits';
-import { Marks, Mode, ToolLog, toolsFor, WorkspaceTools } from './tools';
+import { duration, keepEnds, plainOutput } from './textEdits';
+import { Approval, Marks, Mode, ToolLog, toolsFor, WorkspaceTools } from './tools';
 
 // The chat panel: a webview that shows the conversation, and the code that runs a message.
 
@@ -33,7 +35,9 @@ interface Step {
 	readonly path?: string;
 	readonly line?: number;
 	/** The command line, for a command. */
-	readonly command?: string;
+	command?: string;
+	/** What the user is asked about the command. Missing: to run it and wait for it. */
+	kind?: Approval['kind'];
 	/** Where the command runs, when that is not the workspace folder. */
 	folder?: string;
 	/** Of a command: the end of what it printed. */
@@ -123,6 +127,7 @@ type FromView =
 	| { readonly type: 'removeReference'; readonly index: number }
 	| { readonly type: 'open'; readonly path: string; readonly line?: number; readonly endLine?: number }
 	| { readonly type: 'review'; readonly action: 'open' | 'accept' | 'reject'; readonly uri: string }
+	| { readonly type: 'background'; readonly action: 'show' | 'stop' | 'remove'; readonly id: number }
 	| { readonly type: 'command'; readonly command: ViewCommand };
 
 /** Where the one conversation was kept before there were several. */
@@ -133,6 +138,8 @@ const allowedCommandsKey = 'aiAssist.allowedCommands';
 const maxImageLength = 5_000_000;
 /** What the chat shows of the output of a command. */
 const maxShownOutput = 8000;
+/** A background command that ran longer than this is not stopped by a single click. */
+const askBeforeStopping = 10 * 60 * 1000;
 const modeKey = 'aiAssist.chat.mode';
 const modes: readonly Mode[] = ['edit', 'read', 'search'];
 
@@ -159,6 +166,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		private readonly tools: WorkspaceTools,
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
+		private readonly background: BackgroundCommands,
 	) {
 		this.store = new ChatStore(context);
 		this.attachments = new Attachments(tools);
@@ -168,7 +176,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.mode = modes.includes(mode) ? mode : 'edit';
 		this.subscription = vscode.Disposable.from(
 			pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() })),
+			background.onDidChange(() => this.post({ type: 'background', commands: this.backgroundCommands() })),
 			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
+			vscode.window.onDidChangeActiveNotebookEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
 		);
 	}
 
@@ -236,6 +246,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			mode: this.mode,
 			busy: !!this.running,
 			pending: this.pendingFiles(),
+			background: this.backgroundCommands(),
 			hasFolder: !!vscode.workspace.workspaceFolders?.length,
 		});
 	}
@@ -249,6 +260,35 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			linesAdded: file.linesAdded,
 			linesRemoved: file.linesRemoved,
 		}));
+	}
+
+	/** The background commands, as the webview shows them. */
+	private backgroundCommands() {
+		return this.background.list().map(({ id, command, folder, state, exitCode, startedAt, endedAt }) => ({
+			// How long and not since when: the clock of a server can differ.
+			id, command, folder, state, exitCode, elapsed: (endedAt ?? Date.now()) - startedAt,
+		}));
+	}
+
+	private async actOnBackground(action: 'show' | 'stop' | 'remove', id: number): Promise<void> {
+		const command = this.background.get(id);
+		if (!command) {
+			return;
+		}
+		if (action === 'show') {
+			this.background.show(id);
+		} else if (action === 'remove') {
+			await this.background.remove(id);
+		} else {
+			if (Date.now() - command.startedAt > askBeforeStopping) {
+				const stop = vscode.l10n.t("Stop");
+				const picked = await vscode.window.showWarningMessage(vscode.l10n.t("Stop this command? It has been running for {0}.", duration(Date.now() - command.startedAt)), { modal: true, detail: command.command }, stop);
+				if (picked !== stop) {
+					return;
+				}
+			}
+			await this.background.stop(id);
+		}
 	}
 
 	private async save(chat = this.chat, history = this.history): Promise<void> {
@@ -451,6 +491,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				}
 				break;
 			}
+			case 'background':
+				await this.actOnBackground(message.action, message.id);
+				break;
 			case 'command':
 				if (viewCommands.includes(message.command)) {
 					await vscode.commands.executeCommand(message.command);
@@ -461,7 +504,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	private async open(path: string, line?: number, endLine?: number): Promise<void> {
 		try {
-			const document = await vscode.workspace.openTextDocument(this.tools.resolve(path));
+			// A cell is named "path cell 3".
+			const [, file, cell] = /^(.*?)(?: cell (\d+))?$/.exec(path)!;
+			const uri = this.tools.resolve(file);
+			if (isNotebook(uri)) {
+				const notebook = await vscode.workspace.openNotebookDocument(uri);
+				const index = Math.min(notebook.cellCount, Number(cell ?? 1)) - 1;
+				await vscode.window.showNotebookDocument(notebook, { preview: false, ...(cell && index >= 0 ? { selections: [new vscode.NotebookRange(index, index + 1)] } : {}) });
+				return;
+			}
+			const document = await vscode.workspace.openTextDocument(uri);
 			const editor = await vscode.window.showTextDocument(document, { preview: false });
 			if (line) {
 				const first = Math.min(document.lineCount, line) - 1;
@@ -487,14 +539,18 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	/** The file in the active editor, when it belongs to the workspace. */
 	private activeFile(): string | undefined {
-		const uri = vscode.window.activeTextEditor?.document.uri;
+		const uri = vscode.window.activeNotebookEditor?.notebook.uri ?? vscode.window.activeTextEditor?.document.uri;
 		return uri && vscode.workspace.getWorkspaceFolder(uri) ? this.tools.display(uri) : undefined;
 	}
 
 	/** What the editor shows, for the model: the active file and where the cursor is. */
 	private editorContext(): string | undefined {
 		const editor = vscode.window.activeTextEditor;
-		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
+		const notebook = vscode.window.activeNotebookEditor;
+		if (this.useActiveFile && notebook && !(editor && fileOf(editor.document.uri).toString() === notebook.notebook.uri.toString()) && vscode.workspace.getWorkspaceFolder(notebook.notebook.uri)) {
+			return `<editor file="${this.tools.display(notebook.notebook.uri)}">cell ${notebook.selection.start + 1} selected</editor>`;
+		}
+		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(fileOf(editor.document.uri))) {
 			return undefined;
 		}
 		const selection = editor.selection;
@@ -601,7 +657,15 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	private async userMessage(draft: Draft, mode: Mode): Promise<ChatMessage> {
-		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode, references: await this.attachments.resolve(draft.references), context: this.editorContext() };
+		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode, references: await this.attachments.resolve(draft.references), context: await this.messageContext() };
+	}
+
+	/** What the editor adds to a message by itself. */
+	private async messageContext(): Promise<string | undefined> {
+		const editor = this.editorContext();
+		await this.background.ready;
+		const commands = this.background.list().map(command => describeBackground({ ...command, command: command.command.replace(/\s+/g, ' ').slice(0, 300) }).replace('\n', ' '));
+		return [...(editor ? [editor] : []), ...(commands.length ? [`<background_commands>\n${commands.join('\n')}\n</background_commands>`] : [])].join('\n') || undefined;
 	}
 
 	private async start(draft: Draft, mode: Mode): Promise<void> {
@@ -769,7 +833,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			id: ++this.lastStep,
 			tool: name,
 			...this.tools.describeCall(name, input),
-			...(name === 'run_command' ? { command: String(input.command).trim() } : {}),
+			...(name === 'run_command' ? { command: String(input.command).trim(), ...(input.background ? { kind: 'background' } : {}) } : {}),
 			state: 'running',
 		};
 		run.answer.parts!.push({ kind: 'step', step });
@@ -781,10 +845,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			log: run.log,
 			token: run.source.token,
 			willChange: uri => this.keepSnapshot(run, uri),
-			approve: (_command, folder) => {
+			approve: ({ kind, command, folder }) => {
+				step.command = command;
+				step.kind = kind;
 				step.folder = folder;
 				return this.approve(run, step, update);
 			},
+			hasMessage: () => run.queue.length > 0,
 			onOutput: output => {
 				step.output = plainOutput(output.slice(-maxShownOutput));
 				if (Date.now() - lastOutput > 150) {
@@ -794,10 +861,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			},
 		}).catch((error): ToolOutcome => ({ ok: false, text: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }));
 		if (step.state === 'running') {
-			step.state = run.source.token.isCancellationRequested ? 'stopped' : outcome.ok ? 'done' : 'failed';
+			step.state = run.source.token.isCancellationRequested && step.kind !== 'background' ? 'stopped' : outcome.ok ? 'done' : 'failed';
 		}
 		if (step.command && step.state !== 'skipped') {
-			// The first line is the exit code.
+			// The first line says how it ended.
 			step.problem = outcome.ok ? undefined : outcome.text.split('\n')[0];
 		} else if (!outcome.ok) {
 			step.problem = outcome.text.slice(0, 300);
@@ -819,8 +886,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	private async approve(run: Run, step: Step, update: () => void): Promise<boolean> {
 		// The folder counts too: the same command does something else elsewhere.
-		const key = JSON.stringify([step.command, step.folder ?? '']);
-		if (this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(key)) {
+		if (step.kind !== 'stop' && this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(commandKey(step))) {
 			return true;
 		}
 		step.state = 'waiting';
@@ -844,9 +910,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	async answerCommand(answer: CommandAnswer, id?: number): Promise<boolean> {
 		for (const [step, resolve] of this.running?.questions ?? []) {
 			if (id === undefined || step.id === id) {
-				if (answer === 'always') {
+				if (answer === 'always' && step.kind !== 'stop') {
 					const allowed = this.context.workspaceState.get<string[]>(allowedCommandsKey, []);
-					await this.context.workspaceState.update(allowedCommandsKey, [...allowed, JSON.stringify([step.command, step.folder ?? ''])]);
+					await this.context.workspaceState.update(allowedCommandsKey, [...allowed, commandKey(step)]);
 				}
 				resolve(answer !== 'skip');
 				return true;
@@ -928,7 +994,12 @@ function newAnswer(): ChatMessage {
 }
 
 function newLog(): ToolLog {
-	return { edited: new Map(), marks: [] };
+	return { edited: new Map(), marks: [], started: new Set() };
+}
+
+/** What Always Run allows. In the background a command has no time limit, so that is allowed on its own. */
+function commandKey(step: Step): string {
+	return JSON.stringify([step.command, step.folder ?? '', ...(step.kind === 'background' ? ['background'] : [])]);
 }
 
 function joinDrafts(drafts: readonly Draft[]): Draft {
@@ -943,8 +1014,10 @@ function describeWork(message: ChatMessage): string[] {
 		if (part.kind !== 'step') {
 			continue;
 		}
-		const { tool, command, state, problem, path } = part.step;
-		if (command) {
+		const { tool, command, kind, label, state, problem, path } = part.step;
+		if (kind === 'background' || tool === 'stop_command') {
+			out.push(`${label}${command ? ` \`${command}\`` : ''}: ${kind === 'background' && state === 'done' ? 'started' : problem ?? state}`);
+		} else if (command) {
 			out.push(`Ran \`${command}\`: ${state === 'done' ? 'exit code 0' : problem ?? state}`);
 		} else if (tool === 'read_file' && path) {
 			read.add(path);

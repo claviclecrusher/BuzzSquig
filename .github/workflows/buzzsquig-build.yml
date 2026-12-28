@@ -294,7 +294,7 @@ jobs:
           set -e
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q > /dev/null
-          apt-get install -yq openssh-server wget > /dev/null
+          apt-get install -yq openssh-server wget git > /dev/null
           useradd -m -s /bin/bash tester
           echo "tester:PASSWORD" | chpasswd
           mkdir -p /home/tester/.ssh /home/tester/proj /run/sshd

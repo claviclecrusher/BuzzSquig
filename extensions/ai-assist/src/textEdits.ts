@@ -49,6 +49,31 @@ export function cleanOutput(value: string): string {
 }
 
 /**
+ * Shortens the output of `git diff` to about `maxLength` characters. Small files stay whole and the big
+ * ones, often generated, share what is left. Lines are cut at `maxLineLength`.
+ */
+export function shortenDiff(diff: string, maxLength: number, maxLineLength = 500): string {
+	const files = diff.split(/^(?=diff --git )/m).filter(file => file).map((text, index) => ({
+		index,
+		text: text.split('\n').map(line => line.length > maxLineLength ? `${line.slice(0, maxLineLength)}…` : line).join('\n'),
+	}));
+	let left = maxLength;
+	const out: string[] = [];
+	for (const [done, { index, text }] of [...files].sort((a, b) => a.text.length - b.text.length).entries()) {
+		const share = Math.floor(left / (files.length - done));
+		if (text.length <= share) {
+			out[index] = text;
+		} else {
+			// At least the line that names the file.
+			const end = Math.max(text.lastIndexOf('\n', share), text.indexOf('\n')) + 1;
+			out[index] = `${text.slice(0, end)}[… ${text.slice(end).split('\n').length - 1} more lines of this file left out …]\n`;
+		}
+		left = Math.max(0, left - out[index].length);
+	}
+	return out.join('');
+}
+
+/**
  * Lines `first`..`last` (1-based, inclusive) of `text`, each prefixed with its line number. Stops
  * before `maxLength` characters, though not before one line, and cuts lines at `maxLineLength`.
  */
@@ -93,6 +118,22 @@ export function plainOutput(output: string): string {
 		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
 		.replace(/\r+\n/g, '\n')
 		.replace(/^.*\r(?!\n)/gm, '');
+}
+
+/** The last `count` lines of `output`, as a terminal would show them. `isCut` tells that it starts in the middle. */
+export function lastLines(output: string, count: number, isCut = false): string {
+	const text = isCut ? output.slice(output.search(/[\r\n]/) + 1) : output;
+	// A progress bar that returns to the start of its line shows until something is written over it.
+	const lines = plainOutput(text.replace(/\r+$/, '')).trimEnd().split('\n');
+	return lines.slice(-count).join('\n');
+}
+
+/** A time in the two largest units that say something: `45s`, `12m 5s`, `3h 20m`, `2d 4h`. */
+export function duration(milliseconds: number): string {
+	const seconds = Math.max(0, Math.round(milliseconds / 1000));
+	const units: [number, string][] = [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'], [Math.floor(seconds / 60) % 60, 'm'], [seconds % 60, 's']];
+	const first = units.findIndex(([value]) => value);
+	return first < 0 ? '0s' : units.slice(first, first + 2).filter(([value]) => value).map(([value, unit]) => `${value}${unit}`).join(' ');
 }
 
 /**

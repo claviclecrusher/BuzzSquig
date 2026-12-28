@@ -17,7 +17,7 @@ import { offsetEditFromContentChanges, offsetEditFromLineRangeMapping, offsetEdi
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
-import { IAiReviewFile } from '../common/aiReview.js';
+import { IAiReviewFile, resourceOf } from '../common/aiReview.js';
 
 /** The original that belonged to a state of the file, for when undo or redo returns to that state. */
 interface IStoredOriginal {
@@ -35,6 +35,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private readonly _isNew = observableValue<boolean>(this, false);
 	readonly isNew: IObservable<boolean> = this._isNew;
+
+	private readonly _removal = observableValue<boolean>(this, false);
+	/** With text in it, from the user or by undo, the cell is one with changes like any other. */
+	readonly isRemoved: IObservable<boolean> = derived(this, reader => this._removal.read(reader) && this._hunks.read(reader).length > 0 && !this.modified.getValueLength());
 
 	readonly pending = derived(this, reader => this._isNew.read(reader) || this._hunks.read(reader).length > 0);
 
@@ -69,6 +73,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		return this.modified.uri;
 	}
 
+	get resource(): URI {
+		return resourceOf(this.uri);
+	}
+
 	/** Resolves when `hunks` describes the current text. */
 	async settled(): Promise<void> {
 		let diff: Promise<void> | undefined;
@@ -86,7 +94,19 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._setOriginal(this.modified.getValue());
 		}
 		this.by = by;
+		this._removal.set(false, undefined);
 		return this._applyToModified('edit', [{ range, text: newText }])[0];
+	}
+
+	/** Takes the text away until the removal of the cell is accepted. */
+	removeAll(by: string): void {
+		this.applyAiEdit(this.modified.getFullModelRange(), '', by);
+		this.markRemoved();
+	}
+
+	/** The text is gone because the cell is to be removed. */
+	markRemoved(): void {
+		this._removal.set(true, undefined);
 	}
 
 	/** Goes back to an earlier state. Undo takes that back. */

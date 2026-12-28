@@ -8,6 +8,7 @@
 // mock model server and checks what happens to the files.
 
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const vscode = require('vscode');
 
 const mock = /** @type {string} */ (process.env.AI_ASSIST_E2E_MOCK);
@@ -98,7 +99,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'run_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -171,7 +172,7 @@ async function lookingAround() {
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',
-		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'src/app.js'].join('\n'),
+		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
 		'Tool failed: The path is outside the workspace.',
 	]);
 }
@@ -218,7 +219,7 @@ async function messageWhileWorking() {
 	// It came with the result, and the next message holds the conversation in its order.
 	const results = lastResults(requests);
 	await vscode.commands.executeCommand('aiAssist.ask', 'And now?');
-	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '')}`);
+	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '').replace(/<background_commands>[^]*?<\/background_commands>\n/g, '')}`);
 	assert.deepStrictEqual({ results, turns }, {
 		results: ['Exit code 0.\n(no output)', 'USER [Mode: edit]\n\nDo it differently'],
 		turns: [
@@ -226,6 +227,53 @@ async function messageWhileWorking() {
 			'assistant: Changed course.',
 			'user: [Mode: edit]\n\nAnd now?',
 		],
+	});
+}
+
+/** Without what is different each time. @param {string} text */
+function steady(text) {
+	return text.replace(/\d+[smh]( \d+[smh])?/g, 'T').replace(/\r/g, '').replace(/The whole output is in .*[\\/]background[\\/].*[\\/]output\.log\n/, 'LOG\n');
+}
+
+async function backgroundCommands() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Start the training');
+	await answerCommand('run');
+	await answerCommand('run');
+	// The answer ends although the command goes on.
+	await done;
+	const command = JSON.parse(JSON.stringify((await log('/log/claude')).at(-1).messages.at(-2).content.find((/** @type {any} */ block) => block.type === 'tool_use').input.command));
+	const started = lastResults(await log('/log/claude')).map(steady);
+	const alive = await onDisk('alive');
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'How is it going?', 'read');
+	const asked = steady((await log('/log/claude')).at(-1).messages[0].content);
+	const checked = lastResults(await log('/log/claude')).map(steady);
+	await until(async () => await onDisk('alive') !== alive);
+
+	// Another message than the one that started it: the user is asked.
+	const { done: stopped } = await sendAndArrive('Stop the training');
+	await answerCommand('skip');
+	await answerCommand('run');
+	await stopped;
+	const requests = await log('/log/claude');
+	const kept = lastResults(requests.slice(0, -1)).map(steady);
+	const ended = lastResults(requests).map(steady);
+	const last = await onDisk('alive');
+	await new Promise(resolve => setTimeout(resolve, 1000));
+	assert.deepStrictEqual({ started, asked: asked.slice(asked.indexOf('<background')), checked, kept, ended, isGone: await onDisk('alive') === last }, {
+		started: [
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
+			'Background command 2: ended T ago with exit code 3. It ran for T.\nCommand: echo "no such data"; exit 3\nLOG\nThe last lines of it (at most 50):\nno such data',
+		],
+		asked: `<background_commands>\nBackground command 1: running for T. Command: ${command}\nBackground command 2: ended T ago with exit code 3. It ran for T. Command: echo "no such data"; exit 3\n</background_commands>\n\nHow is it going?`,
+		checked: [
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
+			'There is no background command 7. There are: 1, 2.',
+		],
+		kept: ['The user wants this command to go on.'],
+		ended: [`Background command 1: stopped by request T ago. It ran for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 20):\nepoch 1`],
+		isGone: true,
 	});
 }
 
@@ -251,6 +299,88 @@ async function goBack() {
 		// The first change waited for review at that time, and does so again.
 		second: { app: original.replace('Hello', 'First'), extra: false, pending: ['src/app.js: 1 changes +1 -1'] },
 		first: { app: original, pending: [] },
+	});
+}
+
+/** The cells of a notebook in its file. @param {string} relative */
+async function cellsOnDisk(relative) {
+	// The metadata of a new cell is filled in and saved a moment after the cell.
+	await until(async () => vscode.workspace.notebookDocuments.every(notebook => !notebook.isDirty));
+	return JSON.parse(await onDisk(relative)).cells.map((/** @type {any} */ cell) => `${cell.cell_type}: ${[cell.source].flat().join('')}${cell.outputs?.length ? ` > ${cell.outputs[0].text.join('')}` : ''}`);
+}
+
+async function notebook() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const before = await cellsOnDisk('analysis.ipynb');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
+	const requests = await log('/log/claude');
+	const read = lastResults(requests.slice(0, -1));
+	const results = lastResults(requests).map((/** @type {string} */ text) => text.split('\n')[0]);
+	const changed = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+
+	// One change after the other: accept the text, reject the number, accept the new cell, keep the removed one.
+	const steps = [];
+	await vscode.commands.executeCommand('_aiReview.reveal', file('analysis.ipynb'), false);
+	for (const decision of ['acceptChange', 'rejectChange', 'acceptChange', 'rejectChange']) {
+		if (steps.length) {
+			await vscode.commands.executeCommand('aiReview.nextChange');
+		}
+		await until(async () => vscode.window.activeTextEditor?.document.uri.scheme === 'vscode-notebook-cell');
+		const count = JSON.stringify(await pending());
+		await vscode.commands.executeCommand(`aiReview.${decision}`);
+		await until(async () => JSON.stringify(await pending()) !== count);
+		steps.push((await pending()).join());
+	}
+	const decided = await cellsOnDisk('analysis.ipynb');
+
+	// Back to before the message, then the same again and all of it at once.
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	const restored = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const rejected = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
+	await vscode.commands.executeCommand('aiReview.acceptAll');
+	const accepted = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
+	assert.deepStrictEqual({ read, results, changed, steps, decided, restored, rejected, accepted }, {
+		read: [[
+			'analysis.ipynb — cells 1-4 of 4',
+			'<cell number="1" markdown>', '1\t# Title', '2\tSome text.', '</cell>',
+			'<cell number="2" language="python" run="1">', '1\tx = 1', '2\tprint(x)', '<output>', '1', '</output>', '</cell>',
+			'<cell number="3" language="python">', '1\ty = 2', '</cell>',
+			'<cell number="4" language="python">', '1\tunused = 3', '</cell>',
+		].join('\n')],
+		results: [
+			'Applied to analysis.ipynb cell 2 (now lines 1-2). It waits for the user to accept or reject it.',
+			'find occurs 3 times in the file. Include more surrounding lines so that it occurs once.',
+			'Applied to analysis.ipynb cell 1 (now lines 2-2). It waits for the user to accept or reject it.',
+			'Added as cell 4 of analysis.ipynb; the cells after it moved by one. It waits for the user to accept or reject it.',
+			'The first line of cell 4 is another one: z = x + y',
+			'Cell 5 of analysis.ipynb is empty now and goes away when the user accepts that. The numbers of the other cells stay.',
+		],
+		changed: {
+			pending: ['analysis.ipynb: 4 changes +4 -3'],
+			disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)', 'code: '],
+		},
+		steps: ['analysis.ipynb: 3 changes +3 -2', 'analysis.ipynb: 2 changes +2 -1', 'analysis.ipynb: 1 changes +0 -1', ''],
+		decided: ['markdown: # Title\nBetter text.', 'code: x = 1\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)', 'code: unused = 3'],
+		restored: { pending: [], disk: before },
+		rejected: { pending: [], disk: before },
+		accepted: { pending: [], disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)'] },
+	});
+}
+
+async function newNotebook() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Create a notebook', 'edit');
+	const results = lastResults(await log('/log/claude'));
+	const created = { pending: await pending(), disk: await cellsOnDisk('new.ipynb') };
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	assert.deepStrictEqual({ results, created, pending: await pending(), exists: await exists(file('new.ipynb')) }, {
+		results: ['The content of a notebook has to be its JSON (nbformat 4).', 'Created new.ipynb. It waits for the user to accept or reject it.'],
+		created: { pending: ['new.ipynb: new'], disk: ['markdown: # New', 'code: a = 1\na'] },
+		pending: [],
+		exists: false,
 	});
 }
 
@@ -340,6 +470,64 @@ async function inlineEdit() {
 	});
 }
 
+async function commitMessage() {
+	const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: file('.').fsPath });
+	const api = (await vscode.extensions.getExtension('vscode.git')?.activate()).getAPI(1);
+	await until(async () => api.repositories.length > 0);
+	const { inputBox } = api.repositories[0];
+	const sent = async () => {
+		const requests = await log('/log/claude');
+		return requests[requests.length - 1].messages[0].content;
+	};
+	const part = (/** @type {string} */ content, /** @type {string} */ name) => new RegExp(`<${name}>\\n(?<body>[\\s\\S]*?)\\n?</${name}>`).exec(content)?.groups?.body;
+
+	// Nothing is staged and there is no commit: all changes, and no example to follow.
+	await vscode.commands.executeCommand('aiAssist.generateCommitMessage');
+	const first = await sent();
+
+	git('add', 'README.md');
+	git('commit', '-q', '-m', 'docs: start');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode('# Staged\n'));
+	git('add', 'README.md');
+	await vscode.workspace.fs.writeFile(file('README.md'), new TextEncoder().encode('# Not staged\n'));
+	const generated = inputBox.value;
+	await vscode.commands.executeCommand('aiAssist.generateCommitMessage', api.repositories[0].rootUri);
+	const second = await sent();
+
+	// Notes of the user are for the model; what they write meanwhile stays.
+	inputBox.value = 'closes #7';
+	const source = new vscode.CancellationTokenSource();
+	const running = vscode.commands.executeCommand('aiAssist.generateCommitMessage', api.repositories[0].rootUri, [], source.token);
+	const requests = (await log('/log/claude')).length;
+	await until(async () => (await log('/log/claude')).length > requests);
+	source.cancel();
+	await running;
+
+	assert.deepStrictEqual({
+		allChanges: part(first, 'files')?.split('\n').includes('src/app.js (new, not in the diff)'),
+		noExample: part(first, 'message'),
+		generated,
+		files: part(second, 'files'),
+		example: part(second, 'message'),
+		diff: part(second, 'diff')?.split('\n').filter((/** @type {string} */ line) => /^[+-]/.test(line)),
+		rules: second.includes('Use tabs.'),
+		notesOfOwn: part(second, 'notes'),
+		notes: part(await sent(), 'notes'),
+		afterStop: inputBox.value,
+	}, {
+		allChanges: true,
+		noExample: undefined,
+		generated: 'Add a greeting\n\nIt says hi.',
+		files: 'README.md',
+		example: 'docs: start',
+		diff: ['--- a/README.md', '+++ b/README.md', '-# Scratch project', '+# Staged'],
+		rules: true,
+		notesOfOwn: undefined,
+		notes: 'closes #7',
+		afterStop: 'closes #7',
+	});
+}
+
 exports.run = async () => {
 	const extension = vscode.extensions.getExtension('vscode.ai-assist');
 	assert.ok(extension, 'AI Assist is not a built-in extension of this build');
@@ -350,8 +538,9 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, messageWhileWorking, stop, goBack, completion, localSearch, inlineEdit };
-	for (const [name, step] of Object.entries(steps)) {
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, backgroundCommands, messageWhileWorking, stop, goBack, notebook, newNotebook, completion, localSearch, inlineEdit, commitMessage };
+	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
+	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();
 		console.log(`[e2e] ok: ${name}`);
 	}

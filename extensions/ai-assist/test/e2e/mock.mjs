@@ -9,13 +9,13 @@
 import * as http from 'node:http';
 
 /**
- * @param {{ claude: Record<string, object[][]>, openai?: object[][], inlineEdit?: string, completion?: string }} scripts
+ * @param {{ claude: Record<string, object[][]>, openai?: object[][], inlineEdit?: string, commitMessage?: object[], completion?: string }} scripts
  * What the "model" does in each round: parts that are `{ text }`, `{ progress }`, `{ tool, input }` or
  * `{ wait }` (milliseconds). For Claude there is one script for each message, found by a piece of its text.
- * `inlineEdit` answers streamed requests without tools, `completion` those that are not streamed.
+ * `inlineEdit` and `commitMessage` answer streamed requests without tools, `completion` those that are not streamed.
  * @returns {Promise<{ url: string, close(): void }>}
  */
-export async function startMockServer({ claude: claudeScript, openai: openaiScript = [], inlineEdit = '', completion = '' }) {
+export async function startMockServer({ claude: claudeScript, openai: openaiScript = [], inlineEdit = '', commitMessage = [], completion = '' }) {
 	const logs = { claude: [], openai: [] };
 
 	function readBody(request) {
@@ -32,8 +32,8 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 		const seen = body.messages.slice(asked).filter(isResult).length;
 		const question = JSON.stringify(body.messages[asked].content);
 		const script = Object.entries(claudeScript).find(([text]) => question.includes(text))?.[1] ?? [[{ text: 'No script.' }]];
-		// A request without tools is the inline edit.
-		const step = body.tools ? script[Math.min(seen, script.length - 1)] : [{ text: inlineEdit }];
+		// A request without tools is the inline edit or, by its last line, the commit message.
+		const step = body.tools ? script[Math.min(seen, script.length - 1)] : question.includes('Write the commit message.') ? commitMessage : [{ text: inlineEdit }];
 		const send = (event, data) => response.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
 		response.writeHead(200, { 'content-type': 'text/event-stream' });
 		send('message_start', { message: { id: `msg_${seen}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });

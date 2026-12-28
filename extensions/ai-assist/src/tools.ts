@@ -5,10 +5,12 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { BackgroundCommands, describeBackground } from './background';
 import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
+import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
 import { PendingEdits } from './pendingEdits';
-import { findUnique, numberedLines } from './textEdits';
+import { findUnique, keepEnds, numberedLines } from './textEdits';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
 // editor reports, edits that wait for review and commands (edit mode) and highlights (search mode).
@@ -29,6 +31,17 @@ export interface ToolLog {
 	/** Files it changed. */
 	readonly edited: Map<string, vscode.Uri>;
 	readonly marks: Mark[];
+	/** Background commands it started. */
+	readonly started: Set<number>;
+}
+
+/** Something the user has to agree to. */
+export interface Approval {
+	/** Run a command and wait for it, let one run in the background, or stop one that does. */
+	readonly kind: 'run' | 'background' | 'stop';
+	readonly command: string;
+	/** Where it runs, when that is not the workspace folder. */
+	readonly folder: string;
 }
 
 /** What a tool call has to do with the chat it is made for. */
@@ -39,10 +52,12 @@ export interface ToolCall {
 	readonly token: vscode.CancellationToken;
 	/** Called before a file is changed or created. */
 	willChange(uri: vscode.Uri): Promise<void>;
-	/** Asks the user whether a command may run in `folder`. */
-	approve(command: string, folder: string): Promise<boolean>;
+	/** Asks the user. */
+	approve(approval: Approval): Promise<boolean>;
 	/** What a running command printed so far. */
 	onOutput(output: string): void;
+	/** Whether the user wrote something that the model gets after this call. */
+	hasMessage(): boolean;
 }
 
 const maxReadLines = 2000;
@@ -55,6 +70,14 @@ const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
 const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
+
+const defaultOutputLines = 50;
+const maxOutputLines = 1000;
+/** Longest output of a background command in one look. */
+const maxOutputLength = 30_000;
+const maxWaitSeconds = 600;
+/** What a background command gets to fail at once, for example over a missing file. */
+const firstLookSeconds = 4;
 
 const readTools: ToolDefinition[] = [
 	{
@@ -71,7 +94,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'read_file',
-		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file.`,
+		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file. A notebook (.ipynb) comes as numbered cells with their lines and the text they printed, not as JSON; start_line and end_line then count cells.`,
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -85,7 +108,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'search',
-		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched.',
+		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched. In notebooks (.ipynb) it finds lines of the JSON; use read_file to see the cells.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -114,7 +137,7 @@ const readTools: ToolDefinition[] = [
 const editTools: ToolDefinition[] = [
 	{
 		name: 'propose_edit',
-		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace.',
+		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace. In a notebook (.ipynb) it changes text within one cell; the outputs stay until the cell is run again.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -128,7 +151,7 @@ const editTools: ToolDefinition[] = [
 	},
 	{
 		name: 'create_file',
-		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file.',
+		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. The content of a notebook (.ipynb) is its JSON.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -141,17 +164,78 @@ const editTools: ToolDefinition[] = [
 	},
 ];
 
+const notebookTools: ToolDefinition[] = [
+	{
+		name: 'insert_cell',
+		description: 'Add a cell to a notebook (.ipynb). The user can reject it, which removes it. The cells after it get the next number.',
+		input_schema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
+				after_cell: { type: 'integer', description: 'The number of the cell it comes after, from read_file. 0 puts it at the top.' },
+				kind: { type: 'string', description: '"code" or "markdown".' },
+				content: { type: 'string', description: 'The text of the cell.' },
+			},
+			required: ['path', 'after_cell', 'kind', 'content'],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: 'delete_cell',
+		description: 'Remove a cell from a notebook (.ipynb). Until the user accepts that, the cell stays in its place without text, so the numbers of the others do not change.',
+		input_schema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
+				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
+				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
+			},
+			required: ['path', 'cell', 'first_line'],
+			additionalProperties: false,
+		},
+	},
+];
+
 const commandTool: ToolDefinition = {
 	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit), and do not start servers or anything else that does not end.',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
 	input_schema: {
 		type: 'object',
 		properties: {
 			command: { type: 'string', description: 'The command line.' },
-			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}.` },
+			background: { type: 'boolean', description: 'Let the command go on in the background. The call returns after a few seconds with a number for check_command and stop_command, and what it printed until then. Default false.' },
+			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}. Not for background commands: they have no limit.` },
 			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
 		},
 		required: ['command'],
+		additionalProperties: false,
+	},
+};
+
+const checkCommandTool: ToolDefinition = {
+	name: 'check_command',
+	description: 'See how a background command is doing: whether it still runs, its exit code, and the end of its output. Commands go on after your answer and over restarts of the editor; the user message lists them. Do not call it again and again to watch a long run: say how it stands and that the user can ask again.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			id: { type: 'integer', description: 'The number of the background command.' },
+			lines: { type: 'integer', description: `How many lines of the end of the output to return. Default ${defaultOutputLines}, at most ${maxOutputLines}.` },
+			wait_seconds: { type: 'integer', description: `Wait up to this long for the command to end before looking. Default 0, at most ${maxWaitSeconds}.` },
+		},
+		required: ['id'],
+		additionalProperties: false,
+	},
+};
+
+const stopCommandTool: ToolDefinition = {
+	name: 'stop_command',
+	description: 'End a background command with everything it started. It gets an interrupt first, as from Ctrl+C, and a few seconds to finish. The user is asked before, unless you started it for the current message.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			id: { type: 'integer', description: 'The number of the background command.' },
+		},
+		required: ['id'],
 		additionalProperties: false,
 	},
 };
@@ -173,7 +257,11 @@ const markTool: ToolDefinition = {
 };
 
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
-	return mode === 'edit' ? [...readTools, ...editTools, ...(withCommands ? [commandTool] : [])] : mode === 'search' ? [...readTools, markTool] : readTools;
+	switch (mode) {
+		case 'edit': return [...readTools, ...editTools, ...notebookTools, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
+		case 'read': return [...readTools, ...(withCommands ? [checkCommandTool] : [])];
+		case 'search': return [...readTools, markTool];
+	}
 }
 
 /** Yellow highlights of the places the model marked in search mode. */
@@ -221,14 +309,19 @@ export class WorkspaceTools {
 	constructor(
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
+		private readonly background: BackgroundCommands,
 	) { }
 
 	private get folders(): readonly vscode.WorkspaceFolder[] {
 		return vscode.workspace.workspaceFolders ?? [];
 	}
 
-	/** The path the model uses for a file. */
+	/** The path the model uses for a file. A cell is named by its notebook and number. */
 	display(uri: vscode.Uri): string {
+		const cell = cellOf(uri);
+		if (cell) {
+			return `${this.display(cell.notebook.uri)} cell ${cell.index + 1}`;
+		}
 		return vscode.workspace.asRelativePath(uri, this.folders.length > 1).replace(/\\/g, '/');
 	}
 
@@ -308,7 +401,11 @@ export class WorkspaceTools {
 			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
 			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
 			case 'create_file': return { label: vscode.l10n.t("Create"), path };
-			case 'run_command': return { label: vscode.l10n.t("Run") };
+			case 'insert_cell': return { label: vscode.l10n.t("Add a cell to"), path };
+			case 'delete_cell': return { label: vscode.l10n.t("Remove cell {0} of", String(input.cell)), path };
+			case 'run_command': return { label: input.background ? vscode.l10n.t("Run in the background") : vscode.l10n.t("Run") };
+			case 'check_command': return { label: vscode.l10n.t("Check background command {0}", String(input.id)) };
+			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
 			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
 			default: return { label: name };
 		}
@@ -322,7 +419,11 @@ export class WorkspaceTools {
 			case 'get_problems': return this.getProblems(input, call.token);
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
+			case 'insert_cell': return this.insertCell(input, call);
+			case 'delete_cell': return this.deleteCell(input, call);
 			case 'run_command': return this.runCommand(input, call);
+			case 'check_command': return this.checkCommand(input, call);
+			case 'stop_command': return this.stopCommand(input, call);
 			case 'mark': return this.mark(input, call.log);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
@@ -347,6 +448,9 @@ export class WorkspaceTools {
 
 	private async readFile(input: ToolInput): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
+		if (isNotebook(uri)) {
+			return this.readNotebook(uri, Number(input.start_line ?? 1), Number(input.end_line ?? Infinity));
+		}
 		const document = await vscode.workspace.openTextDocument(uri);
 		const total = document.lineCount;
 		const first = Math.max(1, Number(input.start_line ?? 1));
@@ -362,6 +466,27 @@ export class WorkspaceTools {
 			...(cutLines ? [`${cutLines} lines are longer than ${maxLineLength} characters and end with …; they cannot be used in find.`] : []),
 		];
 		return { ok: true, text: `${header}\n${text}${notes.length ? `\n(${notes.join(' ')})` : ''}` };
+	}
+
+	private async readNotebook(uri: vscode.Uri, start: number, end: number): Promise<ToolOutcome> {
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const first = Math.max(1, start);
+		if (first > notebook.cellCount) {
+			return notebook.cellCount ? { ok: false, text: `The notebook has only ${notebook.cellCount} cells.` } : { ok: true, text: `${this.display(uri)} is a notebook without cells.` };
+		}
+		const { text, lastCell } = notebookText(notebook, first, end, maxReadLength, maxLineLength);
+		const isCut = lastCell < Math.min(end, notebook.cellCount);
+		return { ok: true, text: `${this.display(uri)} — cells ${first}-${lastCell} of ${notebook.cellCount}\n${text}${isCut ? `\n(Stopped at cell ${lastCell}. Call read_file again with start_line ${lastCell + 1} for the rest.)` : ''}` };
+	}
+
+	/** The content of a file, at most `maxLength` characters of it. */
+	async fileText(uri: vscode.Uri, maxLength: number): Promise<string> {
+		if (isNotebook(uri)) {
+			const { text, lastCell } = notebookText(await vscode.workspace.openNotebookDocument(uri), 1, Infinity, maxLength, maxLineLength);
+			return `${text}\n(Cells up to ${lastCell}; read_file has the rest, if any.)`;
+		}
+		const text = (await vscode.workspace.openTextDocument(uri)).getText();
+		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
 	}
 
 	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
@@ -436,7 +561,8 @@ export class WorkspaceTools {
 		const lines: string[] = [];
 		let more = 0;
 		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
-			if (only ? uri.toString() !== only : !vscode.workspace.getWorkspaceFolder(uri)) {
+			const file = fileOf(uri);
+			if (only ? file.toString() !== only : !vscode.workspace.getWorkspaceFolder(file)) {
 				continue;
 			}
 			for (const diagnostic of diagnostics) {
@@ -460,14 +586,15 @@ export class WorkspaceTools {
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
-		const document = await vscode.workspace.openTextDocument(uri);
 		const find = String(input.find);
-		const found = findUnique(document.getText(), find);
+		const inCells = isNotebook(uri) ? findInCells(await vscode.workspace.openNotebookDocument(uri), find) : undefined;
+		const document = inCells ? inCells.cell?.document : await vscode.workspace.openTextDocument(uri);
+		const found = inCells?.found ?? findUnique(document!.getText(), find);
 		if (found.kind === 'missing') {
 			return { ok: false, text: 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.' };
 		}
-		if (found.kind === 'ambiguous') {
-			return { ok: false, text: `find occurs ${found.count} times in the file. Include more surrounding lines so that it occurs once.` };
+		if (found.kind === 'ambiguous' || !document) {
+			return { ok: false, text: `find occurs ${found.kind === 'ambiguous' ? found.count : 0} times in the file. Include more surrounding lines so that it occurs once.` };
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
@@ -477,7 +604,7 @@ export class WorkspaceTools {
 			return { ok: false, text: result.message };
 		}
 		await this.logEdit(uri, call.log);
-		return { ok: true, text: `Applied to ${this.display(uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
+		return { ok: true, text: `Applied to ${this.display(document.uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
 	}
 
 	private async createFile(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -488,13 +615,70 @@ export class WorkspaceTools {
 		} catch {
 			// Not there: it can be created.
 		}
+		let content = String(input.content);
+		if (isNotebook(uri)) {
+			const notebook = newNotebook(content);
+			if (notebook.problem !== undefined) {
+				return { ok: false, text: notebook.problem };
+			}
+			content = notebook.text;
+		}
 		await call.willChange(uri);
-		const result = await this.pending.proposeFile(uri, String(input.content), call.by);
+		const result = await this.pending.proposeFile(uri, content, call.by);
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
 		await this.logEdit(uri, call.log);
 		return { ok: true, text: `Created ${this.display(uri)}. It waits for the user to accept or reject it.` };
+	}
+
+	private async insertCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const uri = this.resolve(String(input.path));
+		if (!isNotebook(uri) || (input.kind !== 'code' && input.kind !== 'markdown')) {
+			return { ok: false, text: 'path has to be a notebook (.ipynb) and kind "code" or "markdown".' };
+		}
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const after = Number(input.after_cell);
+		if (after < 0 || after > notebook.cellCount) {
+			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
+		}
+		await call.willChange(uri);
+		const result = await this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by);
+		if (!result.ok) {
+			return { ok: false, text: result.message };
+		}
+		await this.logEdit(uri, call.log);
+		return { ok: true, text: `Added as cell ${after + 1} of ${this.display(uri)}; the cells after it moved by one. It waits for the user to accept or reject it.` };
+	}
+
+	private async deleteCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const uri = this.resolve(String(input.path));
+		if (!isNotebook(uri)) {
+			return { ok: false, text: 'path has to be a notebook (.ipynb).' };
+		}
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const number = Number(input.cell);
+		const cell = number >= 1 && number <= notebook.cellCount ? notebook.cellAt(number - 1) : undefined;
+		if (!cell) {
+			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
+		}
+		const firstLine = cell.document.lineAt(0).text;
+		if (firstLine.trim() !== String(input.first_line).split('\n')[0].trim()) {
+			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
+		}
+		await call.willChange(uri);
+		const before = notebook.cellCount;
+		const result = await this.pending.removeCell(cell.document.uri, call.by);
+		if (!result.ok) {
+			return { ok: false, text: result.message };
+		}
+		await this.logEdit(uri, call.log);
+		return {
+			ok: true,
+			text: notebook.cellCount < before
+				? `Removed cell ${number} of ${this.display(uri)}; the cells after it moved up by one.`
+				: `Cell ${number} of ${this.display(uri)} is empty now and goes away when the user accepts that. The numbers of the other cells stay.`,
+		};
 	}
 
 	/** Shows the first file a request changes. The others are listed in the chat; opening each would take the user from file to file. */
@@ -513,8 +697,14 @@ export class WorkspaceTools {
 			return { ok: false, text: 'The command is empty.' };
 		}
 		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
-		if (!await call.approve(command, folder.path === this.folders[0].uri.path ? '' : this.display(folder))) {
+		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
+		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label })) {
 			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
+		}
+		if (input.background) {
+			const { id } = await this.background.start(command, folder, label);
+			call.log.started.add(id);
+			return this.look(id, firstLookSeconds, defaultOutputLines, call);
 		}
 		const seconds = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : undefined;
 		const result = await runCommand(command, folder, seconds, call.token, output => call.onOutput(output));
@@ -522,6 +712,43 @@ export class WorkspaceTools {
 		this.lastChange = Date.now();
 		const end = result.timedOut ? 'Ended: it took too long. The output so far:' : result.exitCode === undefined ? 'Ended before it finished.' : `Exit code ${result.exitCode}.`;
 		return { ok: result.exitCode === 0 && !result.timedOut, text: `${end}\n${result.output || '(no output)'}` };
+	}
+
+	private async checkCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const count = (value: unknown, otherwise: number, min: number, max: number) => typeof value === 'number' ? Math.max(min, Math.min(max, value)) : otherwise;
+		return this.look(Number(input.id), count(input.wait_seconds, 0, 0, maxWaitSeconds), count(input.lines, defaultOutputLines, 1, maxOutputLines), call);
+	}
+
+	/** How a background command is doing, after waiting up to `seconds` for its end. */
+	private async look(id: number, seconds: number, lines: number, call: ToolCall): Promise<ToolOutcome> {
+		await this.background.ready;
+		const output = async () => keepEnds(await this.background.output(id, lines), maxOutputLength);
+		await this.background.wait(id, seconds, () => call.token.isCancellationRequested || call.hasMessage(), async () => call.onOutput(await output()));
+		const command = this.background.get(id);
+		if (!command) {
+			const known = this.background.list().map(({ id }) => id);
+			return { ok: false, text: `There is no background command ${id}. ${known.length ? `There are: ${known.join(', ')}.` : 'There are none.'}` };
+		}
+		if (command.state === 'ended') {
+			this.lastChange = Math.max(this.lastChange, command.endedAt!);
+		}
+		const text = await output();
+		call.onOutput(text);
+		return {
+			ok: command.state !== 'lost' && !command.exitCode,
+			text: `${describeBackground(command)}\nThe whole output is in ${command.log}\n${text ? `The last lines of it (at most ${lines}):\n${text}` : '(no output yet)'}`,
+		};
+	}
+
+	private async stopCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		await this.background.ready;
+		const id = Number(input.id);
+		const command = this.background.get(id);
+		if (command?.state === 'running' && !call.log.started.has(id) && !await call.approve({ kind: 'stop', command: command.command, folder: command.folder })) {
+			return { ok: false, text: 'The user wants this command to go on.' };
+		}
+		await this.background.stop(id);
+		return { ...await this.look(id, 0, 20, call), ...(command ? { ok: true } : {}) };
 	}
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {

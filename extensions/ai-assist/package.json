@@ -13,6 +13,7 @@
     "Chat"
   ],
   "enabledApiProposals": [
+    "contribSourceControlInputBoxMenu",
     "findFiles2",
     "findTextInFiles2",
     "terminalSelection",
@@ -120,8 +121,14 @@
       },
       {
         "command": "aiAssist.selectEditModel",
-        "title": "Choose Model for Inline Edits…",
+        "title": "Choose Model for Inline Edits and Commit Messages…",
         "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.generateCommitMessage",
+        "title": "Generate Commit Message",
+        "category": "AI Assist",
+        "icon": "$(sparkle)"
       },
       {
         "command": "aiAssist.toggleCompletion",
@@ -172,6 +179,12 @@
           "command": "aiAssist.openSettings",
           "when": "view == aiAssist.chat",
           "group": "navigation@4"
+        }
+      ],
+      "scm/inputBox": [
+        {
+          "command": "aiAssist.generateCommitMessage",
+          "when": "scmProvider == git"
         }
       ],
       "editor/context": [
