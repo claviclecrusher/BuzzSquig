@@ -153,9 +153,7 @@ kbd {
 }
 
 .markdown pre {
-	background: var(--vscode-textCodeBlock-background);
-	border-radius: 6px;
-	margin: 0 0 8px;
+	margin: 0;
 	overflow-x: auto;
 	padding: 8px 10px;
 }
@@ -532,4 +530,234 @@ button.send:disabled {
 button.send.stop {
 	background: var(--vscode-button-secondaryBackground);
 	color: var(--vscode-button-secondaryForeground);
+}
+
+/* --- answers: code, tables, steps, commands --- */
+
+.code {
+	background: var(--vscode-textCodeBlock-background);
+	border-radius: 6px;
+	margin: 0 0 8px;
+}
+
+.code-header {
+	align-items: center;
+	color: var(--vscode-descriptionForeground);
+	display: flex;
+	font-size: 0.85em;
+	padding: 2px 4px 0 8px;
+}
+
+.code-header span {
+	flex: 1;
+}
+
+.code-header button.small, button.small.text {
+	color: inherit;
+	padding: 0 6px;
+	width: auto;
+}
+
+.markdown li > ul, .markdown li > ol {
+	margin-bottom: 0;
+}
+
+.markdown blockquote {
+	border-left: 2px solid var(--vscode-textBlockQuote-border);
+	color: var(--vscode-descriptionForeground);
+	margin: 0 0 8px;
+	padding-left: 8px;
+}
+
+.markdown hr {
+	border: none;
+	border-top: 1px solid var(--vscode-panel-border);
+}
+
+.table {
+	margin: 0 0 8px;
+	overflow-x: auto;
+}
+
+.table table {
+	border-collapse: collapse;
+}
+
+.table th, .table td {
+	border: 1px solid var(--vscode-panel-border);
+	overflow-wrap: normal;
+	padding: 2px 8px;
+	text-align: left;
+}
+
+.progress, .steps, .step {
+	color: var(--vscode-descriptionForeground);
+	margin: 2px 0;
+}
+
+summary {
+	cursor: pointer;
+}
+
+.steps, .step.command {
+	margin: 6px 0;
+}
+
+.steps > .step, .steps > .progress {
+	margin-left: 12px;
+}
+
+.step-line {
+	align-items: baseline;
+	display: flex;
+	gap: 6px;
+}
+
+.step .state {
+	flex: none;
+	text-align: center;
+	width: 14px;
+}
+
+.step .state .icon {
+	height: 12px;
+	vertical-align: -2px;
+	width: 12px;
+}
+
+.step.failed .state {
+	color: var(--vscode-errorForeground);
+}
+
+.step.command {
+	border: 1px solid var(--vscode-panel-border, transparent);
+	border-radius: 6px;
+	padding: 6px 8px;
+}
+
+.step pre {
+	font-family: var(--vscode-editor-font-family);
+	font-size: var(--vscode-editor-font-size);
+	margin: 4px 0;
+	white-space: pre-wrap;
+}
+
+.step .command-line {
+	color: var(--vscode-foreground);
+}
+
+.step .output {
+	max-height: 200px;
+	overflow-y: auto;
+}
+
+.question {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 6px 0 2px;
+}
+
+.message.user .meta:empty {
+	display: none;
+}
+
+.message.user .meta {
+	align-items: center;
+	display: flex;
+	gap: 8px;
+	justify-content: space-between;
+}
+
+.message.user .meta button {
+	opacity: 0;
+}
+
+.message.user:hover .meta button, .message.user .meta button:focus-visible {
+	opacity: 1;
+}
+
+/* --- composer: queued messages, @ list, attachments --- */
+
+.queue {
+	padding: 0 12px 8px;
+}
+
+.queue[hidden], .suggestions[hidden] {
+	display: none;
+}
+
+.queued {
+	align-items: center;
+	color: var(--vscode-descriptionForeground);
+	display: flex;
+	gap: 4px;
+	margin-bottom: 4px;
+}
+
+.queued span {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.composer {
+	position: relative;
+}
+
+.suggestions {
+	background: var(--vscode-editorSuggestWidget-background);
+	border: 1px solid var(--vscode-editorSuggestWidget-border);
+	border-radius: 4px;
+	bottom: 100%;
+	left: 12px;
+	max-height: 240px;
+	overflow-y: auto;
+	position: absolute;
+	right: 12px;
+	z-index: 1;
+}
+
+.suggestion {
+	cursor: pointer;
+	display: flex;
+	gap: 8px;
+	padding: 2px 8px;
+	white-space: nowrap;
+}
+
+.suggestion:hover {
+	background: var(--vscode-list-hoverBackground);
+}
+
+.suggestion[aria-selected="true"] {
+	background: var(--vscode-editorSuggestWidget-selectedBackground);
+	color: var(--vscode-editorSuggestWidget-selectedForeground);
+}
+
+.suggestion .folder {
+	color: var(--vscode-descriptionForeground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.active-file {
+	background: none;
+	border: 1px solid var(--vscode-panel-border, transparent);
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+	padding: 0 6px;
+}
+
+.active-file[aria-pressed="false"] {
+	opacity: 0.6;
+	text-decoration: line-through;
+}
+
+.chip img, .attached img {
+	border-radius: 3px;
+	display: block;
+	max-height: 64px;
+	max-width: 120px;
 }

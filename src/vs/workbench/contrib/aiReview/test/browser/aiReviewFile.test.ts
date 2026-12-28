@@ -212,4 +212,23 @@ suite('AiReviewFile', () => {
 		await file.settled();
 		assert.deepStrictEqual(changes(file), ['two -> TWO']);
 	});
+
+	test('restoring an earlier state brings back its text and what waited in it', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two', 'TWO');
+		const earlier = { text: model.getValue(), original: file.original.getValue() };
+		await aiEdit(file, 'six', 'SIX');
+		file.acceptAll();
+		await file.settled();
+		await type(file, 1, 1, 'user ');
+
+		file.restore(earlier.text, earlier.original, false);
+		await file.settled();
+		const restored = { text: model.getValue(), changes: changes(file) };
+		await undo(file);
+		assert.deepStrictEqual({ restored, undone: { text: model.getValue(), changes: changes(file) } }, {
+			restored: { text: base.replace('two', 'TWO'), changes: ['two -> TWO'] },
+			undone: { text: `user ${base.replace('two', 'TWO').replace('six', 'SIX')}`, changes: [] },
+		});
+	});
 });

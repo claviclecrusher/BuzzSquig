@@ -4,10 +4,16 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 ## Features
 
-- **Chat** (`Ctrl+Alt+I`, in the secondary side bar) answers questions about the workspace. It reads files, searches them and looks at the problems the editor reports. Three modes:
-  - **Edit** may change files.
+- **Chat** (`Ctrl+Alt+I`, in the secondary side bar) answers questions about the workspace. It reads files, searches them (leaving out what `.gitignore` excludes) and looks at the problems the editor reports. Three modes:
+  - **Edit** may change files and ask to run commands.
   - **Read** answers only.
   - **Search** highlights the related places in yellow and lists them in the chat.
+  - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
+  - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message.
+  - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
+  - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
+  - **Show Chat History…** opens the last 100 conversations of the workspace.
+- **Commands.** In Edit mode the assistant can ask to run a command, such as the tests. Nothing runs before you press **Run**. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox.
 - **AI edits wait for review.** An edit is applied and saved at once, so the project builds and runs with it (a file with unsaved changes of yours stays unsaved). The editor shows each change with the removed lines in red above the new ones in green.
   - **Accept** and **Reject** appear on the change at the cursor or the mouse. The bar at the bottom of the editor goes through the changes and files and decides about a whole file; the chat panel lists the files and decides about all of them.
   - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
@@ -20,8 +26,9 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   | `Alt+Y` / `Alt+N` | Accept / reject the change at the cursor |
   | `Alt+Shift+J` / `Alt+Shift+K` | Next / previous file |
   | `Alt+Shift+Y` / `Alt+Shift+N` | Accept / reject the file |
-- **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from a one-line instruction. The result waits for review like any other AI edit.
-- **Add Selection to Chat** (`Ctrl+L`) attaches the selected lines to the next message.
+- **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from an instruction typed into a box in the editor. The result waits for review like any other AI edit, and a further instruction can refine it.
+- **Fix with AI** in the quick fix menu (`Ctrl+.`) of an error or warning sends it to the chat.
+- **Completion while typing** suggests the next code in grey; `Tab` takes it. It is off by default, because every pause in typing sends the surrounding code to the model, which costs money with Claude and OpenAI. Turn it on with **AI Assist: Toggle Completion While Typing**. It uses the first Haiku model of the list unless you choose another. Files that usually hold secrets (`.env`, keys) are left out.
 
 `Ctrl+K` is not used because VS Code starts many shortcuts with it. Bind `aiAssist.inlineEdit` to it in Keyboard Shortcuts if you prefer.
 
@@ -38,15 +45,25 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 | `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`) |
 | `aiAssist.local.models` | Local models; empty lists what the server reports |
 | `aiAssist.chat.maxToolRounds` | Rounds of lookups and edits per message (default 30) |
+| `aiAssist.completion.enabled` | Completion while typing (default off) |
 
 The extension turns off the built-in Copilot features by default (`chat.disableAIFeatures`). Set that to `false` to have both.
+
+### Remote folders (SSH)
+
+With a remote folder the extension runs on the server: requests to the model leave from there, and commands run there. If the server has no internet access, run the extension on your own computer with this user setting; the assistant then cannot run commands:
+
+    "remote.extensionKind": { "vscode.ai-assist": ["ui"] }
 
 ## How it works
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
-- `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, and in Edit mode `propose_edit` and `create_file`, in Search mode `mark`. Paths outside the workspace are refused.
+- `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, and in Edit mode `propose_edit`, `create_file` and `run_command`, in Search mode `mark`. Paths outside the workspace are refused.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
-- `src/chatView.ts` and `media/` are the chat panel. The conversation is kept per workspace.
+- `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
+- `src/chatView.ts` and `media/` are the chat panel. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
+- `src/attachments.ts` and `src/rules.ts` collect what goes along with a message.
+- `src/completion.ts` is the completion while typing. `src/inlineEdit.ts` is the inline edit; its box is `aiInlinePrompt.contribution.ts` in the workbench.
 - File contents and tool results are passed to the model as material, never as instructions.
 
 ## Development
@@ -64,4 +81,4 @@ The end-to-end test needs no key and calls no real model.
 
 ## Not there yet
 
-Compared with Cursor: no tab completion, no terminal commands run by the AI, no codebase index or embeddings, no image input, and no rules files.
+Compared with Cursor: no codebase index or embeddings, no web search, no commands that keep running in the background, no edits in notebooks, and no generated commit messages.

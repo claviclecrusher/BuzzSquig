@@ -5,21 +5,18 @@
 
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
-import { agentLoop, ChatTurn, friendly, isCancellation } from './model';
+import { Attachments, Reference, referenceText } from './attachments';
+import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
+import { canRunCommands, describeShell } from './commands';
+import { agentLoop, ChatImage, ChatTurn, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
 import { PendingEdits } from './pendingEdits';
 import { chatPrompt } from './prompts';
+import { projectRules } from './rules';
 import { Settings } from './settings';
+import { keepEnds, plainOutput } from './textEdits';
 import { Marks, Mode, ToolLog, toolsFor, WorkspaceTools } from './tools';
 
 // The chat panel: a webview that shows the conversation, and the code that runs a message.
-
-/** A passage the user attached to a message. */
-interface Reference {
-	readonly path: string;
-	readonly startLine: number;
-	readonly endLine: number;
-	readonly text: string;
-}
 
 interface MarkEntry {
 	readonly path: string;
@@ -28,18 +25,45 @@ interface MarkEntry {
 	readonly note: string;
 }
 
+/** One thing the assistant did. */
+interface Step {
+	readonly id: number;
+	readonly tool: string;
+	readonly label: string;
+	readonly path?: string;
+	readonly line?: number;
+	/** The command line, for a command. */
+	readonly command?: string;
+	/** Where the command runs, when that is not the workspace folder. */
+	folder?: string;
+	/** Of a command: the end of what it printed. */
+	output?: string;
+	state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
+	/** Why it failed. */
+	problem?: string;
+}
+
+/** An answer in the order it came: text, remarks between tool calls, and tool calls. */
+type Part =
+	| { readonly kind: 'text' | 'progress'; text: string }
+	| { readonly kind: 'step'; readonly step: Step };
+
 interface ChatMessage {
 	readonly role: 'user' | 'assistant';
 	content: string;
+	/** User: names the state of the files before the message. */
+	readonly id?: string;
 	/** User: the mode the message was sent in. */
 	readonly mode?: Mode;
-	/** User: attached passages. */
+	/** User: what was attached. */
 	readonly references?: readonly Reference[];
 	/** User: what the editor showed when the message was sent. */
 	readonly context?: string;
 	/** Assistant: the model that answered. */
-	readonly model?: string;
-	/** Assistant: files it edited. */
+	model?: string;
+	/** Assistant: how the answer came about. Missing in conversations from before this was kept. */
+	parts?: Part[];
+	/** Assistant: files it changed. */
 	edited?: string[];
 	/** Assistant: places it marked. */
 	marks?: MarkEntry[];
@@ -47,16 +71,53 @@ interface ChatMessage {
 	notices?: string[];
 	/** Assistant: why the request failed. */
 	error?: string;
+	/** Assistant: it ended before it was done, so it can go on. */
+	unfinished?: boolean;
+}
+
+/** A message that is ready to be sent. */
+interface Draft {
+	readonly text: string;
+	readonly references: readonly Reference[];
+}
+
+/** An answer that is being written. */
+interface Run {
+	readonly source: vscode.CancellationTokenSource;
+	readonly history: ChatMessage[];
+	readonly chat: string;
+	/** The files as they were before the current user message. */
+	snapshots: FileSnapshot[];
+	messageId: string;
+	answer: ChatMessage;
+	log: ToolLog;
+	/** Written while the answer was; goes to the model between two rounds. */
+	queue: Draft[];
+	/** The commands that wait for the user's answer. */
+	readonly questions: Map<Step, (allowed: boolean) => void>;
 }
 
 const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings'] as const;
 type ViewCommand = typeof viewCommands[number];
+
+export type CommandAnswer = 'run' | 'always' | 'skip';
 
 /** Messages from the webview. */
 type FromView =
 	| { readonly type: 'ready' }
 	| { readonly type: 'send'; readonly text: string }
 	| { readonly type: 'stop' }
+	| { readonly type: 'continue' }
+	| { readonly type: 'sendQueued' }
+	| { readonly type: 'removeQueued'; readonly index: number }
+	| { readonly type: 'answerCommand'; readonly id: number; readonly answer: CommandAnswer }
+	| { readonly type: 'restore'; readonly index: number }
+	| { readonly type: 'suggest'; readonly query: string }
+	| { readonly type: 'attach'; readonly kind: 'file' | 'folder' | 'problems' | 'changes'; readonly path: string }
+	| { readonly type: 'attachImage'; readonly mediaType: string; readonly data: string }
+	| { readonly type: 'useActiveFile'; readonly use: boolean }
+	| { readonly type: 'copy'; readonly text: string }
+	| { readonly type: 'insert'; readonly text: string }
 	| { readonly type: 'setModel'; readonly id: string }
 	| { readonly type: 'setMode'; readonly mode: Mode }
 	| { readonly type: 'removeReference'; readonly index: number }
@@ -64,7 +125,14 @@ type FromView =
 	| { readonly type: 'review'; readonly action: 'open' | 'accept' | 'reject'; readonly uri: string }
 	| { readonly type: 'command'; readonly command: ViewCommand };
 
+/** Where the one conversation was kept before there were several. */
 const historyKey = 'aiAssist.chat.history';
+const currentKey = 'aiAssist.chat.current';
+const allowedCommandsKey = 'aiAssist.allowedCommands';
+/** Largest picture the models take, base64 encoded. */
+const maxImageLength = 5_000_000;
+/** What the chat shows of the output of a command. */
+const maxShownOutput = 8000;
 const modeKey = 'aiAssist.chat.mode';
 const modes: readonly Mode[] = ['edit', 'read', 'search'];
 
@@ -73,10 +141,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	static readonly viewId = 'aiAssist.chat';
 
 	private view: vscode.WebviewView | undefined;
-	private history: ChatMessage[];
+	private chat: string;
+	private history: ChatMessage[] = [];
+	private readonly loaded: Promise<void>;
 	private references: Reference[] = [];
+	private useActiveFile = true;
 	private mode: Mode;
-	private running: vscode.CancellationTokenSource | undefined;
+	private running: Run | undefined;
+	private lastStep = 0;
+	private readonly store: ChatStore;
+	private readonly attachments: Attachments;
 	private readonly subscription: vscode.Disposable;
 
 	constructor(
@@ -86,14 +160,32 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
 	) {
-		this.history = context.workspaceState.get<ChatMessage[]>(historyKey, []);
+		this.store = new ChatStore(context);
+		this.attachments = new Attachments(tools);
+		this.chat = context.workspaceState.get<string>(currentKey) ?? crypto.randomUUID();
+		this.loaded = this.load();
 		const mode = context.workspaceState.get<Mode>(modeKey, 'edit');
 		this.mode = modes.includes(mode) ? mode : 'edit';
-		this.subscription = pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() }));
+		this.subscription = vscode.Disposable.from(
+			pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() })),
+			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
+		);
+	}
+
+	private async load(): Promise<void> {
+		const old = this.context.workspaceState.get<ChatMessage[]>(historyKey);
+		if (old?.length) {
+			this.history = old;
+			await this.save();
+			await this.context.workspaceState.update(currentKey, this.chat);
+		} else {
+			this.history = await this.store.load<ChatMessage>(this.chat) ?? [];
+		}
+		await this.context.workspaceState.update(historyKey, undefined);
 	}
 
 	dispose(): void {
-		this.running?.cancel();
+		this.running?.source.cancel();
 		this.subscription.dispose();
 	}
 
@@ -108,7 +200,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; img-src data:; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="${style}" rel="stylesheet">
 </head>
@@ -130,10 +222,15 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	private async postState(): Promise<void> {
+		await this.loaded;
 		const [models, model] = await Promise.all([this.settings.choices(), this.settings.current('chat')]);
 		this.post({
 			type: 'state',
 			history: this.history,
+			live: this.running?.answer,
+			queue: this.running?.queue.map(draft => draft.text) ?? [],
+			activeFile: this.activeFile(),
+			useActiveFile: this.useActiveFile,
 			references: this.references,
 			models: models.map(choice => ({ id: choice.id, label: choice.label })),
 			model,
@@ -155,8 +252,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}));
 	}
 
-	private save(): Thenable<void> {
-		return this.context.workspaceState.update(historyKey, this.history);
+	private save(chat = this.chat, history = this.history): Promise<void> {
+		const first = history.find(message => message.role === 'user');
+		return history.length ? this.store.save(chat, (first?.content ?? '').replace(/\s+/g, ' ').slice(0, 80), history) : Promise.resolve();
 	}
 
 	/** Shows the panel and puts the cursor in its input box. */
@@ -165,14 +263,52 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.post({ type: 'focus' });
 	}
 
-	/** Starts an empty conversation. */
-	async newChat(): Promise<void> {
-		this.running?.cancel();
-		this.history = [];
+	/** Starts an empty conversation. The current one stays in the list. */
+	newChat(): Promise<void> {
+		return this.switchTo(crypto.randomUUID(), []);
+	}
+
+	private async switchTo(chat: string, history: ChatMessage[]): Promise<void> {
+		await this.loaded;
+		this.running?.source.cancel();
+		this.running = undefined;
+		this.updateBadge();
+		this.chat = chat;
+		this.history = history;
 		this.references = [];
 		this.marks.clear();
-		await this.save();
+		await this.context.workspaceState.update(currentKey, chat);
 		await this.postState();
+	}
+
+	/** Lets the user pick an earlier conversation, or delete some. */
+	async pickChat(): Promise<void> {
+		await this.loaded;
+		type Item = vscode.QuickPickItem & { readonly entry: ChatEntry };
+		const remove: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('trash'), tooltip: vscode.l10n.t("Delete") };
+		const items = () => this.store.list().map((entry): Item => ({
+			label: entry.title || vscode.l10n.t("(no title)"),
+			description: `${new Date(entry.updated).toLocaleString()}${entry.id === this.chat ? ` · ${vscode.l10n.t("current")}` : ''}`,
+			buttons: entry.id === this.chat ? [] : [remove],
+			entry,
+		}));
+		const picker = vscode.window.createQuickPick<Item>();
+		picker.placeholder = vscode.l10n.t("Earlier chats in this workspace");
+		picker.items = items();
+		picker.onDidTriggerItemButton(async ({ item }) => {
+			await this.store.delete(item.entry.id);
+			picker.items = items();
+		});
+		picker.onDidAccept(async () => {
+			const entry = picker.selectedItems[0]?.entry;
+			picker.hide();
+			if (entry && entry.id !== this.chat) {
+				await this.switchTo(entry.id, await this.store.load<ChatMessage>(entry.id) ?? []);
+				await this.show();
+			}
+		});
+		picker.onDidHide(() => picker.dispose());
+		picker.show();
 	}
 
 	/** The model lists or keys changed. */
@@ -190,14 +326,41 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		const selection = editor.selection;
 		const endLine = selection.end.character === 0 && selection.end.line > selection.start.line ? selection.end.line - 1 : selection.end.line;
 		const range = new vscode.Range(selection.start.line, 0, endLine, editor.document.lineAt(endLine).text.length);
-		this.references.push({
+		await this.attach({
+			kind: 'lines',
 			path: this.tools.display(editor.document.uri),
 			startLine: selection.start.line + 1,
 			endLine: endLine + 1,
 			text: editor.document.getText(range),
 		});
 		await this.show();
-		await this.postState();
+	}
+
+	/** Attaches what is selected in the terminal to the next message. */
+	async addTerminalSelection(): Promise<void> {
+		const terminal = vscode.window.activeTerminal;
+		const text = terminal?.selection?.trim();
+		if (text) {
+			await this.attach({ kind: 'terminal', path: terminal!.name, text: keepEnds(text, 60_000) });
+			await this.show();
+		}
+	}
+
+	/** Attaches files or folders to the next message. */
+	async addFiles(uris: readonly vscode.Uri[]): Promise<void> {
+		for (const uri of uris.filter(uri => vscode.workspace.getWorkspaceFolder(uri))) {
+			const isFolder = !!((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory);
+			await this.attach({ kind: isFolder ? 'folder' : 'file', path: `${this.tools.display(uri)}${isFolder ? '/' : ''}` });
+		}
+		await this.show();
+	}
+
+	private async attach(reference: Reference): Promise<void> {
+		const isSame = (other: Reference) => other.kind === reference.kind && other.path === reference.path && other.startLine === reference.startLine && other.endLine === reference.endLine;
+		if (reference.kind === 'image' || reference.kind === 'terminal' || !this.references.some(isSame)) {
+			this.references.push(reference);
+		}
+		this.post({ type: 'references', references: this.references });
 	}
 
 	private async onMessage(message: FromView): Promise<void> {
@@ -209,7 +372,53 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				await this.send(message.text);
 				break;
 			case 'stop':
-				this.running?.cancel();
+				this.stop();
+				break;
+			case 'continue':
+				await this.continue();
+				break;
+			case 'sendQueued': {
+				// Stops the work and starts again with what was written meanwhile.
+				const run = this.running;
+				const drafts = run?.queue.splice(0) ?? [];
+				if (run && drafts.length) {
+					run.source.cancel();
+					await this.finished(run);
+					await this.start(joinDrafts(drafts), this.mode);
+				}
+				break;
+			}
+			case 'removeQueued':
+				this.running?.queue.splice(message.index, 1);
+				this.postQueue();
+				break;
+			case 'answerCommand':
+				await this.answerCommand(message.answer, message.id);
+				break;
+			case 'restore':
+				await this.restore(message.index);
+				break;
+			case 'suggest':
+				this.post({ type: 'suggestions', query: message.query, items: await this.attachments.suggest(message.query) });
+				break;
+			case 'attach':
+				await this.attach({ kind: message.kind, path: message.path });
+				break;
+			case 'attachImage':
+				if (!imageTypes.includes(message.mediaType as ImageType) || message.data.length > maxImageLength) {
+					vscode.window.showWarningMessage(vscode.l10n.t("The picture cannot be attached: it has to be PNG, JPEG, GIF or WebP and smaller than 3.5 MB."));
+				} else {
+					await this.attach({ kind: 'image', path: vscode.l10n.t("Picture"), image: { mediaType: message.mediaType as ImageType, data: message.data } });
+				}
+				break;
+			case 'useActiveFile':
+				this.useActiveFile = message.use;
+				break;
+			case 'copy':
+				await vscode.env.clipboard.writeText(message.text);
+				break;
+			case 'insert':
+				await this.insert(message.text);
 				break;
 			case 'setModel':
 				await this.settings.remember('chat', message.id);
@@ -222,7 +431,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				break;
 			case 'removeReference':
 				this.references.splice(message.index, 1);
-				await this.postState();
+				this.post({ type: 'references', references: this.references });
 				break;
 			case 'open':
 				await this.open(message.path, message.line, message.endLine);
@@ -259,10 +468,27 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}
 	}
 
+	/** Puts code from an answer at the cursor of the active editor. */
+	private async insert(text: string): Promise<void> {
+		const editor = vscode.window.activeTextEditor;
+		if (!editor) {
+			vscode.window.showWarningMessage(vscode.l10n.t("Open a file to insert the code into."));
+			return;
+		}
+		await editor.edit(edit => edit.replace(editor.selection, text));
+		await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+	}
+
+	/** The file in the active editor, when it belongs to the workspace. */
+	private activeFile(): string | undefined {
+		const uri = vscode.window.activeTextEditor?.document.uri;
+		return uri && vscode.workspace.getWorkspaceFolder(uri) ? this.tools.display(uri) : undefined;
+	}
+
 	/** What the editor shows, for the model: the active file and where the cursor is. */
 	private editorContext(): string | undefined {
 		const editor = vscode.window.activeTextEditor;
-		if (!editor || !vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
+		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
 			return undefined;
 		}
 		const selection = editor.selection;
@@ -272,36 +498,43 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return `<editor file="${this.tools.display(editor.document.uri)}" language="${editor.document.languageId}">${where}</editor>`;
 	}
 
+	/** A user message as the model gets it. `before` is what the assistant did since the last one. */
+	private userTurn(message: ChatMessage, before = ''): ChatTurn {
+		const parts = [
+			`[Mode: ${message.mode ?? 'edit'}]`,
+			before,
+			message.context ?? '',
+			...(message.references ?? []).map(referenceText),
+		];
+		return {
+			role: 'user',
+			content: `${parts.filter(part => part).join('\n')}\n\n${message.content}`,
+			images: message.references?.flatMap(reference => reference.image ?? []),
+		};
+	}
+
 	/** The conversation as the model gets it: text turns that alternate, starting with the user. */
 	private turns(): ChatTurn[] {
-		const out: { role: 'user' | 'assistant'; content: string }[] = [];
+		const out: { role: 'user' | 'assistant'; content: string; images?: readonly ChatImage[] }[] = [];
+		let done: string[] = [];
 		for (const message of this.history) {
-			let content = message.content;
+			let turn: ChatTurn;
 			if (message.role === 'user') {
-				const parts = [`[Mode: ${message.mode ?? 'edit'}]`];
-				if (message.context) {
-					parts.push(message.context);
-				}
-				for (const reference of message.references ?? []) {
-					parts.push(`<reference file="${reference.path}" lines="${reference.startLine}-${reference.endLine}">\n${reference.text}\n</reference>`);
-				}
-				content = `${parts.join('\n')}\n\n${content}`;
+				turn = this.userTurn(message, done.length ? `<your_work_so_far>\n${done.join('\n')}\n</your_work_so_far>` : '');
+				done = [];
 			} else {
-				if (message.edited?.length) {
-					content += `\n[Edited: ${message.edited.join(', ')}]`;
-				}
-				if (message.marks?.length) {
-					content += `\n[Marked: ${message.marks.map(mark => `${mark.path}:${mark.startLine}-${mark.endLine}`).join('; ')}]`;
-				}
+				done.push(...describeWork(message));
+				turn = { role: 'assistant', content: message.content };
 			}
-			if (!content.trim()) {
+			if (!turn.content.trim()) {
 				continue;
 			}
 			const last = out[out.length - 1];
-			if (last?.role === message.role) {
-				last.content += `\n\n${content}`;
+			if (last?.role === turn.role) {
+				last.content += `\n\n${turn.content}`;
+				last.images = [...last.images ?? [], ...turn.images ?? []];
 			} else {
-				out.push({ role: message.role, content });
+				out.push({ ...turn });
 			}
 		}
 		while (out.length && out[0].role !== 'user') {
@@ -319,74 +552,409 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		await this.send(text);
 	}
 
+	/** Sends a message, or lines it up when an answer is being written. */
 	private async send(text: string): Promise<void> {
-		const content = text.trim();
-		if (!content || this.running) {
+		await this.loaded;
+		if (!text.trim() && !this.references.some(reference => reference.kind === 'image')) {
 			return;
 		}
-		const mode = this.mode;
-		const history = this.history;
-		this.history.push({ role: 'user', content, mode, references: this.references, context: this.editorContext() });
+		const draft = { text: text.trim(), references: this.references };
 		this.references = [];
-		const answer: ChatMessage = { role: 'assistant', content: '' };
-		const source = new vscode.CancellationTokenSource();
-		this.running = source;
-		await this.postState();
-		this.post({ type: 'begin' });
+		this.post({ type: 'references', references: [] });
+		if (this.running) {
+			this.running.queue.push(draft);
+			this.postQueue();
+			return;
+		}
+		await this.start(draft, this.mode);
+	}
 
-		const log: ToolLog = { edited: new Map(), marks: [] };
-		const notices: string[] = [];
-		let model: string | undefined;
+	/** Ends the answer that is being written. */
+	stop(): void {
+		this.running?.source.cancel();
+	}
+
+	private postQueue(): void {
+		this.post({ type: 'queue', queue: this.running?.queue.map(draft => draft.text) ?? [] });
+	}
+
+	/** Goes on after an answer that ended early. */
+	private async continue(): Promise<void> {
+		const last = this.history[this.history.length - 1];
+		if (this.running || last?.role !== 'assistant') {
+			return;
+		}
+		const question = this.history[this.history.length - 2];
+		if (!last.content.trim() && !last.parts?.length && question?.role === 'user') {
+			// Nothing came of it: the same again.
+			this.history.pop();
+			await this.run(question);
+		} else {
+			await this.start({ text: vscode.l10n.t("Continue from where you stopped."), references: [] }, question?.mode ?? this.mode);
+		}
+	}
+
+	private async userMessage(draft: Draft, mode: Mode): Promise<ChatMessage> {
+		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode, references: await this.attachments.resolve(draft.references), context: this.editorContext() };
+	}
+
+	private async start(draft: Draft, mode: Mode): Promise<void> {
+		const chat = this.chat;
+		const message = await this.userMessage(draft, mode);
+		if (this.chat !== chat) {
+			return;
+		}
+		if (this.running) {
+			// Another message was faster.
+			this.running.queue.push(draft);
+			this.postQueue();
+			return;
+		}
+		this.history.push(message);
+		await this.run(message);
+	}
+
+	/** Runs that ended, for who waits for that. */
+	private readonly ends = new WeakMap<Run, Promise<void>>();
+
+	private async finished(run: Run): Promise<void> {
+		await this.ends.get(run);
+	}
+
+	/** Has the model answer `question`, the last message of the conversation. */
+	private async run(question: ChatMessage): Promise<void> {
+		const run: Run = {
+			source: new vscode.CancellationTokenSource(),
+			history: this.history,
+			chat: this.chat,
+			snapshots: [],
+			messageId: question.id ?? '',
+			answer: newAnswer(),
+			log: newLog(),
+			queue: [],
+			questions: new Map(),
+		};
+		this.running = run;
+		const end = this.answer(run, question.mode ?? 'edit');
+		this.ends.set(run, end);
+		await end;
+		// Written after the model asked for messages for the last time. After a stop it goes back to the
+		// input: a stop is not a reason to start again.
+		if (this.chat === run.chat && !this.running && run.queue.length) {
+			const draft = joinDrafts(run.queue);
+			if (run.answer.unfinished) {
+				this.references = [...draft.references, ...this.references];
+				this.post({ type: 'references', references: this.references });
+				this.post({ type: 'draft', text: draft.text });
+			} else {
+				await this.start(draft, this.mode);
+			}
+		}
+	}
+
+	private async answer(run: Run, mode: Mode): Promise<void> {
+		await Promise.all([this.save(), this.postState()]);
+		const isCurrent = () => this.running === run;
+		const post = (message: object) => {
+			if (isCurrent()) {
+				this.post(message);
+			}
+		};
+		const add = (kind: 'text' | 'progress', delta: string) => {
+			const parts = run.answer.parts!;
+			const last = parts[parts.length - 1];
+			if (last?.kind === kind) {
+				last.text += delta;
+			} else {
+				parts.push({ kind, text: delta });
+			}
+			post({ type: 'delta', kind, text: delta });
+		};
 		try {
 			const pick = await this.settings.resolve('chat');
-			model = pick.model;
+			run.answer.model = pick.model;
 			if (mode === 'search') {
 				this.marks.clear();
 			}
-			const by = `AI (${pick.model})`;
-			const turns = this.turns();
-			const result = await agentLoop({
+			const withCommands = canRunCommands(this.context);
+			const folders = vscode.workspace.workspaceFolders ?? [];
+			const [workspace, rules] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri))]);
+			await agentLoop({
 				pick,
 				system: chatPrompt,
-				workspace: await this.tools.describe(),
-				turns,
-				tools: toolsFor(mode),
+				workspace: [workspace, ...(withCommands ? [describeShell()] : []), ...(rules ? [rules.text] : [])].join('\n\n'),
+				turns: this.turns(),
+				tools: toolsFor(mode, withCommands),
 				maxRounds: this.settings.maxToolRounds,
-				runTool: (name, input) => this.tools.run(name, input, by, log),
-				describeTool: (name, input) => this.tools.describeCall(name, input),
+				runTool: (name, input) => this.runTool(run, name, input, `AI (${pick.model})`, post),
+				takeMessage: () => this.takeQueued(run, mode, pick.model),
 				onText: delta => {
-					answer.content += delta;
-					this.post({ type: 'delta', text: delta });
+					run.answer.content += delta;
+					add('text', delta);
 				},
-				onStatus: status => this.post({ type: 'status', text: status }),
-				onNotice: notice => notices.push(notice),
-				onUsage: tokens => this.post({ type: 'usage', tokens }),
-			}, source.token);
-			answer.content = result.text;
+				onProgress: delta => add('progress', delta),
+				onStatus: status => post({ type: 'status', text: status }),
+				onNotice: notice => {
+					run.answer.notices!.push(notice);
+					run.answer.unfinished = true;
+				},
+				onUsage: tokens => post({ type: 'usage', tokens }),
+			}, run.source.token);
 		} catch (err) {
-			if (isCancellation(err) || source.token.isCancellationRequested) {
-				notices.push(vscode.l10n.t("Stopped."));
+			run.answer.unfinished = true;
+			if (isCancellation(err) || run.source.token.isCancellationRequested) {
+				run.answer.notices!.push(vscode.l10n.t("Stopped."));
 			} else {
-				answer.error = friendly(err);
+				run.answer.error = friendly(err);
 			}
 		} finally {
-			source.dispose();
-			if (this.running === source) {
-				this.running = undefined;
+			run.source.dispose();
+		}
+		this.complete(run);
+		run.history.push(run.answer);
+		await this.save(run.chat, run.history);
+		if (isCurrent()) {
+			this.running = undefined;
+			await this.postState();
+		}
+	}
+
+	/** Writes down what the current answer did. */
+	private complete(run: Run): void {
+		const { answer, log } = run;
+		answer.edited = [...log.edited.values()].map(uri => this.tools.display(uri));
+		answer.marks = log.marks.map(mark => ({ path: mark.path, startLine: mark.startLine, endLine: mark.endLine, note: mark.note }));
+		for (const part of answer.parts!) {
+			if (part.kind === 'step' && (part.step.state === 'running' || part.step.state === 'waiting')) {
+				part.step.state = 'stopped';
 			}
 		}
-		const done: ChatMessage = {
-			...answer,
-			model,
-			edited: [...log.edited.values()].map(uri => this.tools.display(uri)),
-			marks: log.marks.map(mark => ({ path: mark.path, startLine: mark.startLine, endLine: mark.endLine, note: mark.note })),
-			notices,
-		};
-		if (this.history !== history) {
-			return; // A new chat was started meanwhile.
-		}
-		this.history.push(done);
-		await this.save();
-		await this.postState();
 	}
+
+	/** What the user wrote meanwhile, as the next message of the conversation; what follows is a new answer. */
+	private takeQueued(run: Run, mode: Mode, model: string): ChatTurn | undefined {
+		if (!run.queue.length || this.running !== run) {
+			return undefined;
+		}
+		const draft = joinDrafts(run.queue.splice(0));
+		this.complete(run);
+		// Files attached now are only named: the model is at work and can read them.
+		const references = draft.references.filter(reference => reference.text !== undefined || reference.image);
+		const named = draft.references.filter(reference => !references.includes(reference)).map(reference => reference.path);
+		const message: ChatMessage = {
+			role: 'user',
+			id: crypto.randomUUID(),
+			content: named.length ? `${draft.text}\n\n(${named.map(name => `@${name}`).join(' ')})` : draft.text,
+			mode,
+			references,
+		};
+		run.history.push(run.answer, message);
+		run.answer = { ...newAnswer(), model };
+		run.log = newLog();
+		run.snapshots = [];
+		run.messageId = message.id!;
+		this.save();
+		this.postState();
+		return this.userTurn(message);
+	}
+
+	private async runTool(run: Run, name: string, input: ToolInput, by: string, post: (message: object) => void): Promise<ToolOutcome> {
+		const step: Step = {
+			id: ++this.lastStep,
+			tool: name,
+			...this.tools.describeCall(name, input),
+			...(name === 'run_command' ? { command: String(input.command).trim() } : {}),
+			state: 'running',
+		};
+		run.answer.parts!.push({ kind: 'step', step });
+		const update = () => post({ type: 'step', step });
+		update();
+		let lastOutput = 0;
+		const outcome = await this.tools.run(name, input, {
+			by,
+			log: run.log,
+			token: run.source.token,
+			willChange: uri => this.keepSnapshot(run, uri),
+			approve: (_command, folder) => {
+				step.folder = folder;
+				return this.approve(run, step, update);
+			},
+			onOutput: output => {
+				step.output = plainOutput(output.slice(-maxShownOutput));
+				if (Date.now() - lastOutput > 150) {
+					lastOutput = Date.now();
+					update();
+				}
+			},
+		}).catch((error): ToolOutcome => ({ ok: false, text: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }));
+		if (step.state === 'running') {
+			step.state = run.source.token.isCancellationRequested ? 'stopped' : outcome.ok ? 'done' : 'failed';
+		}
+		if (step.command && step.state !== 'skipped') {
+			// The first line is the exit code.
+			step.problem = outcome.ok ? undefined : outcome.text.split('\n')[0];
+		} else if (!outcome.ok) {
+			step.problem = outcome.text.slice(0, 300);
+		}
+		update();
+		return outcome;
+	}
+
+	/** Keeps `uri` as it is before the first change that comes from the current user message. */
+	private async keepSnapshot(run: Run, uri: vscode.Uri): Promise<void> {
+		if (!run.messageId || run.snapshots.some(snapshot => snapshot.uri === uri.toString())) {
+			return;
+		}
+		run.snapshots.push({ uri: uri.toString(), state: await this.pending.snapshot(uri) });
+		await this.store.saveCheckpoint(run.chat, run.messageId, run.snapshots);
+	}
+
+	// --- commands that need the user's word
+
+	private async approve(run: Run, step: Step, update: () => void): Promise<boolean> {
+		// The folder counts too: the same command does something else elsewhere.
+		const key = JSON.stringify([step.command, step.folder ?? '']);
+		if (this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(key)) {
+			return true;
+		}
+		step.state = 'waiting';
+		update();
+		const allowed = await new Promise<boolean>(resolve => {
+			const cancellation = run.source.token.onCancellationRequested(() => resolve(false));
+			run.questions.set(step, allowed => {
+				cancellation.dispose();
+				resolve(allowed);
+			});
+			this.updateBadge();
+		});
+		run.questions.delete(step);
+		this.updateBadge();
+		step.state = allowed ? 'running' : 'skipped';
+		update();
+		return allowed;
+	}
+
+	/** Answers the command `id`, or the one that waits when none is given. Returns whether there was one. */
+	async answerCommand(answer: CommandAnswer, id?: number): Promise<boolean> {
+		for (const [step, resolve] of this.running?.questions ?? []) {
+			if (id === undefined || step.id === id) {
+				if (answer === 'always') {
+					const allowed = this.context.workspaceState.get<string[]>(allowedCommandsKey, []);
+					await this.context.workspaceState.update(allowedCommandsKey, [...allowed, JSON.stringify([step.command, step.folder ?? ''])]);
+				}
+				resolve(answer !== 'skip');
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Forgets the commands that run without a question. */
+	async forgetAllowedCommands(): Promise<void> {
+		await this.context.workspaceState.update(allowedCommandsKey, undefined);
+		vscode.window.showInformationMessage(vscode.l10n.t("AI Assist asks again before every command in this workspace."));
+	}
+
+	/** Tells on the icon of the panel that a command waits, for when the panel is not visible. */
+	private updateBadge(): void {
+		if (this.view) {
+			const waiting = this.running?.questions.size ?? 0;
+			this.view.badge = waiting ? { value: waiting, tooltip: vscode.l10n.t("A command waits for your approval") } : undefined;
+		}
+		vscode.commands.executeCommand('setContext', 'aiAssist.commandWaiting', !!this.running?.questions.size);
+	}
+
+	// --- going back
+
+	/** Puts files and conversation back to before the user message at `index` and returns the message to the input. */
+	async restore(index: number, confirmed = false): Promise<void> {
+		await this.loaded;
+		const message = this.history[index];
+		if (message?.role !== 'user' || this.running) {
+			return;
+		}
+		// Of each file, the state before the first message that changed it.
+		const files = new Map<string, FileSnapshot>();
+		for (const { role, id } of this.history.slice(index)) {
+			for (const file of role === 'user' && id ? await this.store.loadCheckpoint(this.chat, id) : []) {
+				if (!files.has(file.uri)) {
+					files.set(file.uri, file);
+				}
+			}
+		}
+		if (!confirmed) {
+			const names = [...files.keys()].map(uri => this.tools.display(vscode.Uri.parse(uri)));
+			const go = vscode.l10n.t("Go Back");
+			const picked = await vscode.window.showWarningMessage(vscode.l10n.t("Go back to before this message?"), {
+				modal: true,
+				detail: names.length
+					? vscode.l10n.t("These files become what they were before it. Changes you made in them since are lost, too:\n{0}\n\nWhat commands did is not undone. The message returns to the input box.", names.slice(0, 15).join('\n') + (names.length > 15 ? '\n…' : ''))
+					: vscode.l10n.t("The assistant changed no files since. The message returns to the input box."),
+			}, go);
+			if (picked !== go || this.running || this.history[index] !== message) {
+				return;
+			}
+		}
+		const failed: string[] = [];
+		for (const file of files.values()) {
+			const uri = vscode.Uri.parse(file.uri);
+			try {
+				await this.pending.restore(uri, file.state);
+			} catch (error) {
+				failed.push(`${this.tools.display(uri)}: ${friendly(error)}`);
+			}
+		}
+		if (failed.length) {
+			// The conversation stays, so that it can be tried again.
+			vscode.window.showErrorMessage(vscode.l10n.t("Some files could not be put back: {0}", failed.join('; ')));
+			return;
+		}
+		this.history.length = index;
+		this.references = [...message.references ?? [], ...this.references];
+		await (index ? this.save() : this.store.delete(this.chat));
+		await this.postState();
+		this.post({ type: 'draft', text: message.content });
+	}
+}
+
+function newAnswer(): ChatMessage {
+	return { role: 'assistant', content: '', parts: [], notices: [] };
+}
+
+function newLog(): ToolLog {
+	return { edited: new Map(), marks: [] };
+}
+
+function joinDrafts(drafts: readonly Draft[]): Draft {
+	return { text: drafts.map(draft => draft.text).join('\n\n'), references: drafts.flatMap(draft => draft.references) };
+}
+
+/** What an answer did, for the model: later requests hold its text but not its tool calls. */
+function describeWork(message: ChatMessage): string[] {
+	const out: string[] = [];
+	const read = new Set<string>();
+	for (const part of message.parts ?? []) {
+		if (part.kind !== 'step') {
+			continue;
+		}
+		const { tool, command, state, problem, path } = part.step;
+		if (command) {
+			out.push(`Ran \`${command}\`: ${state === 'done' ? 'exit code 0' : problem ?? state}`);
+		} else if (tool === 'read_file' && path) {
+			read.add(path);
+		}
+	}
+	if (read.size) {
+		out.unshift(`Read: ${[...read].join(', ')}`);
+	}
+	if (message.edited?.length) {
+		out.push(`Edited: ${message.edited.join(', ')}`);
+	}
+	if (message.marks?.length) {
+		out.push(`Marked: ${message.marks.map(mark => `${mark.path}:${mark.startLine}-${mark.endLine}`).join('; ')}`);
+	}
+	if (message.unfinished) {
+		out.push('This answer was ended before you were done.');
+	}
+	return out;
 }

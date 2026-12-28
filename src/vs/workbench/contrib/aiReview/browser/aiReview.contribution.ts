@@ -27,7 +27,7 @@ import { EditorsOrder, isDiffEditorInput } from '../../../common/editor.js';
 import { IDecorationData, IDecorationsProvider, IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewService } from '../common/aiReview.js';
+import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
 
@@ -43,6 +43,8 @@ CommandsRegistry.registerCommand('_aiReview.summary', async accessor => {
 	await service.whenReady();
 	return service.summary();
 });
+CommandsRegistry.registerCommand('_aiReview.snapshot', (accessor, uri: UriComponents) => accessor.get(IAiReviewService).snapshot(URI.revive(uri)));
+CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriComponents, snapshot: IAiReviewSnapshot) => accessor.get(IAiReviewService).restore(URI.revive(uri), snapshot));
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const file = accessor.get(IAiReviewService).getFile(URI.revive(uri));
 	return file && openFile(accessor, file, preserveFocus);

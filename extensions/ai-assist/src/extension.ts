@@ -5,7 +5,9 @@
 
 import * as vscode from 'vscode';
 import { ChatView } from './chatView';
-import { inlineEdit, selectEditModel } from './inlineEdit';
+import { Completion } from './completion';
+import { FixWithAi } from './fixWithAi';
+import { inlineEdit, selectModel } from './inlineEdit';
 import { listModels } from './model';
 import { PendingEdits } from './pendingEdits';
 import { Provider, providerNames, providers, Settings } from './settings';
@@ -48,11 +50,40 @@ export function activate(context: vscode.ExtensionContext): void {
 	const tools = new WorkspaceTools(pending, marks);
 	const chat = new ChatView(context, settings, tools, pending, marks);
 
+	const completion = new Completion(settings);
+
 	context.subscriptions.push(
-		pending, marks, chat,
+		pending, marks, chat, completion,
+		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
 		vscode.commands.registerCommand('aiAssist.newChat', () => chat.newChat()),
+		vscode.commands.registerCommand('aiAssist.chatHistory', () => chat.pickChat()),
+		vscode.commands.registerCommand('aiAssist.addTerminalSelectionToChat', () => chat.addTerminalSelection()),
+		vscode.commands.registerCommand('aiAssist.addFileToChat', (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
+			const active = vscode.window.activeTextEditor?.document.uri;
+			return chat.addFiles(uris?.length ? uris : uri ? [uri] : active ? [active] : []);
+		}),
+		vscode.commands.registerCommand('aiAssist.stop', () => chat.stop()),
+		vscode.commands.registerCommand('aiAssist.runWaitingCommand', () => chat.answerCommand('run')),
+		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
+		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
+		vscode.commands.registerCommand('_aiAssist.restore', (index: number) => chat.restore(index, true)),
+		vscode.commands.registerCommand('aiAssist.fixProblems', async (uri: vscode.Uri, problems: { line: number; message: string }[]) => {
+			await chat.show();
+			await chat.ask(`${vscode.l10n.t("Fix this problem:")}\n${problems.map(({ line, message }) => `${tools.display(uri)}:${line}: ${message}`).join('\n')}`, 'edit');
+		}),
+		vscode.commands.registerCommand('aiAssist.toggleCompletion', async () => {
+			const enable = !settings.completionEnabled;
+			await settings.setCompletionEnabled(enable);
+			if (enable) {
+				const pick = await settings.resolve('completion').catch(() => undefined);
+				vscode.window.showInformationMessage(pick
+					? vscode.l10n.t("AI completion while typing is on, with {0}. Every pause in typing sends a request to it.", pick.model)
+					: vscode.l10n.t("AI completion while typing is on, but no model is configured."));
+			}
+		}),
+		vscode.commands.registerCommand('aiAssist.selectCompletionModel', () => selectModel(settings, 'completion')),
 		vscode.commands.registerCommand('aiAssist.ask', async (text?: string, mode?: Mode, model?: string) => {
 			if (model) {
 				await settings.remember('chat', model);
@@ -65,7 +96,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand('aiAssist.addSelectionToChat', () => chat.addSelection()),
 		vscode.commands.registerCommand('aiAssist.inlineEdit', (instruction?: string) => inlineEdit(settings, pending, instruction)),
-		vscode.commands.registerCommand('aiAssist.selectEditModel', () => selectEditModel(settings)),
+		vscode.commands.registerCommand('aiAssist.selectEditModel', () => selectModel(settings, 'edit')),
 		vscode.commands.registerCommand('aiAssist.clearMarks', () => marks.clear()),
 		vscode.commands.registerCommand('aiAssist.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', 'aiAssist')),
 		vscode.commands.registerCommand('aiAssist.setApiKey', async () => {
@@ -76,6 +107,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('aiAssist')) {
 				chat.refresh();
+				completion.update();
 			}
 		}),
 	);

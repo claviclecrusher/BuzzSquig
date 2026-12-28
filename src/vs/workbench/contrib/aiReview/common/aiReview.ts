@@ -64,6 +64,16 @@ export type AiReviewEditResult =
 	| { readonly ok: true; readonly startLine: number; readonly endLine: number }
 	| { readonly ok: false; readonly message: string };
 
+/** A file at one time, together with what waited for review in it. Plain data, so that the extension can store it. */
+export interface IAiReviewSnapshot {
+	/** Undefined when the file did not exist. */
+	readonly text: string | undefined;
+	/** The file without the changes that waited for review, when there were any. */
+	readonly original: string | undefined;
+	readonly isNew: boolean;
+	readonly by: string;
+}
+
 /** A file with changes that wait for review, for display outside the editor. */
 export interface IAiReviewFileSummary {
 	readonly uri: UriComponents;
@@ -87,6 +97,11 @@ export interface IAiReviewService {
 
 	applyEdit(uri: URI, edit: IAiReviewEdit): Promise<AiReviewEditResult>;
 	createFile(uri: URI, content: string, by: string): Promise<AiReviewEditResult>;
+
+	/** What `uri` is now, for going back to it with `restore`. */
+	snapshot(uri: URI): Promise<IAiReviewSnapshot>;
+	/** Makes `uri` what it was: its text, whether it exists, and what waits for review in it. */
+	restore(uri: URI, snapshot: IAiReviewSnapshot): Promise<void>;
 
 	/** Accepts one change. Returns false when the file changed since `hunk` was computed. */
 	acceptHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean>;

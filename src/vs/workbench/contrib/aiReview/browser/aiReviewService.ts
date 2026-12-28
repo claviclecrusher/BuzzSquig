@@ -24,7 +24,7 @@ import { SaveReason } from '../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
-import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewService } from '../common/aiReview.js';
+import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
 import { AiReviewFile } from './aiReviewFile.js';
 
 const storageKey = 'aiReview.pending';
@@ -202,6 +202,57 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
+	// --- going back to an earlier state
+
+	async snapshot(uri: URI): Promise<IAiReviewSnapshot> {
+		await this._restored;
+		return this._work(uri, async () => {
+			const file = this.getFile(uri);
+			if (file?.pending.get()) {
+				return { text: file.modified.getValue(), original: file.original.getValue(), isNew: file.isNew.get(), by: file.by };
+			}
+			if (!await this._fileService.exists(uri)) {
+				return { text: undefined, original: undefined, isNew: false, by: '' };
+			}
+			const reference = await this._textModelService.createModelReference(uri);
+			try {
+				return { text: reference.object.textEditorModel.getValue(), original: undefined, isNew: false, by: '' };
+			} finally {
+				reference.dispose();
+			}
+		});
+	}
+
+	async restore(uri: URI, { text, original, isNew, by }: IAiReviewSnapshot): Promise<void> {
+		await this._restored;
+		await this._work(uri, async () => {
+			const exists = await this._fileService.exists(uri);
+			if (text === undefined) {
+				if (exists) {
+					await this._delete(uri);
+				}
+				this._untrack(uri);
+				return;
+			}
+			if (!exists) {
+				this._untrack(uri);
+				await this._workingCopyFileService.create([{ resource: uri, contents: VSBuffer.fromString(text) }], CancellationToken.None);
+			}
+			const { file } = await this._track(uri, by);
+			await this._keepingSaved(uri, () => file.restore(text, original ?? text, isNew));
+			file.by = by;
+			await file.settled();
+		});
+	}
+
+	private async _delete(uri: URI): Promise<void> {
+		await this._workingCopyFileService.delete([{
+			resource: uri,
+			// The user may have worked on the file as well.
+			useTrash: this._fileService.hasCapability(uri, FileSystemProviderCapabilities.Trash),
+		}], CancellationToken.None);
+	}
+
 	// --- decisions
 
 	async acceptHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean> {
@@ -223,11 +274,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	async rejectFile(uri: URI): Promise<void> {
 		await this._decide(uri, async file => {
 			if (file.isNew.get()) {
-				await this._workingCopyFileService.delete([{
-					resource: uri,
-					// The user may have worked on the file as well.
-					useTrash: this._fileService.hasCapability(uri, FileSystemProviderCapabilities.Trash),
-				}], CancellationToken.None);
+				await this._delete(uri);
 				this._untrack(uri);
 				return;
 			}

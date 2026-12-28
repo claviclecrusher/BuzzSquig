@@ -5,12 +5,13 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
 import { PendingEdits } from './pendingEdits';
 import { findUnique, numberedLines } from './textEdits';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
-// editor reports, edits that wait for review (edit mode) and highlights (search mode).
+// editor reports, edits that wait for review and commands (edit mode) and highlights (search mode).
 
 export type Mode = 'edit' | 'read' | 'search';
 
@@ -23,24 +24,42 @@ export interface Mark {
 	readonly note: string;
 }
 
-/** What one chat request did, for the chat panel to show. */
+/** What one answer did, for the chat panel to show. */
 export interface ToolLog {
-	/** Files with edits that wait for review. */
+	/** Files it changed. */
 	readonly edited: Map<string, vscode.Uri>;
 	readonly marks: Mark[];
 }
 
+/** What a tool call has to do with the chat it is made for. */
+export interface ToolCall {
+	/** Who edits, for the review. */
+	readonly by: string;
+	readonly log: ToolLog;
+	readonly token: vscode.CancellationToken;
+	/** Called before a file is changed or created. */
+	willChange(uri: vscode.Uri): Promise<void>;
+	/** Asks the user whether a command may run in `folder`. */
+	approve(command: string, folder: string): Promise<boolean>;
+	/** What a running command printed so far. */
+	onOutput(output: string): void;
+}
+
 const maxReadLines = 2000;
+/** Longest text of one read. Data files can have lines that alone would fill the conversation. */
+const maxReadLength = 120_000;
+const maxLineLength = 2000;
 const maxListed = 500;
 const maxHits = 200;
-const maxSearchedFiles = 5000;
-const maxSearchedBytes = 1_000_000;
-const ignored = '**/{node_modules,.git,.hg,.svn,dist,out,build,target,.venv,venv,__pycache__,.next,.cache}/**';
+const maxHitsInFile = 20;
+/** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
+const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**'];
+const useIgnoreFiles = { local: true, parent: true, global: true };
 
 const readTools: ToolDefinition[] = [
 	{
 		name: 'list_files',
-		description: 'List files of the workspace, as paths relative to it. Dependency and build folders are left out.',
+		description: 'List files of the workspace, as paths relative to it. Files the project ignores (.gitignore) are left out.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -52,7 +71,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'read_file',
-		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call; pass a line range for the rest of a longer file.`,
+		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file.`,
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -66,11 +85,11 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'search',
-		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter.',
+		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched.',
 		input_schema: {
 			type: 'object',
 			properties: {
-				query: { type: 'string', description: 'Text to find, or a JavaScript regular expression when is_regex is true.' },
+				query: { type: 'string', description: 'Text to find, or a regular expression (ripgrep syntax) when is_regex is true.' },
 				is_regex: { type: 'boolean', description: 'Treat query as a regular expression. Default false.' },
 				include: { type: 'string', description: 'Glob of the files to search, such as "**/*.py". Default: every file.' },
 			},
@@ -122,6 +141,21 @@ const editTools: ToolDefinition[] = [
 	},
 ];
 
+const commandTool: ToolDefinition = {
+	name: 'run_command',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit), and do not start servers or anything else that does not end.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			command: { type: 'string', description: 'The command line.' },
+			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}.` },
+			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
+		},
+		required: ['command'],
+		additionalProperties: false,
+	},
+};
+
 const markTool: ToolDefinition = {
 	name: 'mark',
 	description: 'Highlight a range of lines for the user and list it in the chat, with a short note saying why it is relevant. Call it once for each place you found.',
@@ -138,8 +172,8 @@ const markTool: ToolDefinition = {
 	},
 };
 
-export function toolsFor(mode: Mode): ToolDefinition[] {
-	return mode === 'edit' ? [...readTools, ...editTools] : mode === 'search' ? [...readTools, markTool] : readTools;
+export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
+	return mode === 'edit' ? [...readTools, ...editTools, ...(withCommands ? [commandTool] : [])] : mode === 'search' ? [...readTools, markTool] : readTools;
 }
 
 /** Yellow highlights of the places the model marked in search mode. */
@@ -209,7 +243,8 @@ export class WorkspaceTools {
 			throw new Error('The path is empty.');
 		}
 		if (path.posix.isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)) {
-			const uri = vscode.Uri.file(raw);
+			// On the side of a remote connection where the files are not, they have an address of another kind.
+			const uri = folders[0].uri.with({ path: vscode.Uri.file(raw).path });
 			if (!vscode.workspace.getWorkspaceFolder(uri)) {
 				throw new Error('The path is outside the workspace.');
 			}
@@ -262,36 +297,45 @@ export class WorkspaceTools {
 		return lines.join('\n');
 	}
 
-	/** A line for the user about a tool call that is starting. */
-	describeCall(name: string, input: ToolInput): string {
+	/** What a tool call does, for the user, and the file it is about. */
+	describeCall(name: string, input: ToolInput): { readonly label: string; readonly path?: string; readonly line?: number } {
+		const path = typeof input.path === 'string' ? input.path : undefined;
+		const line = typeof input.start_line === 'number' ? input.start_line : undefined;
 		switch (name) {
-			case 'list_files': return vscode.l10n.t("Listing files…");
-			case 'read_file': return vscode.l10n.t("Reading {0}…", String(input.path));
-			case 'search': return vscode.l10n.t("Searching for “{0}”…", String(input.query).slice(0, 60));
-			case 'get_problems': return vscode.l10n.t("Checking problems…");
-			case 'propose_edit': return vscode.l10n.t("Editing {0}…", String(input.path));
-			case 'create_file': return vscode.l10n.t("Creating {0}…", String(input.path));
-			case 'mark': return vscode.l10n.t("Marking {0}…", String(input.path));
-			default: return vscode.l10n.t("Working…");
+			case 'list_files': return { label: input.pattern ? vscode.l10n.t("List {0}", String(input.pattern)) : vscode.l10n.t("List files") };
+			case 'read_file': return { label: vscode.l10n.t("Read"), path, line };
+			case 'search': return { label: vscode.l10n.t("Search \"{0}\"", String(input.query).slice(0, 60)) };
+			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
+			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
+			case 'create_file': return { label: vscode.l10n.t("Create"), path };
+			case 'run_command': return { label: vscode.l10n.t("Run") };
+			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
+			default: return { label: name };
 		}
 	}
 
-	async run(name: string, input: ToolInput, by: string, log: ToolLog): Promise<ToolOutcome> {
+	async run(name: string, input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		switch (name) {
-			case 'list_files': return this.listFiles(input);
+			case 'list_files': return this.listFiles(input, call.token);
 			case 'read_file': return this.readFile(input);
-			case 'search': return this.search(input);
-			case 'get_problems': return this.getProblems(input);
-			case 'propose_edit': return this.proposeEdit(input, by, log);
-			case 'create_file': return this.createFile(input, by, log);
-			case 'mark': return this.mark(input, log);
+			case 'search': return this.search(input, call.token);
+			case 'get_problems': return this.getProblems(input, call.token);
+			case 'propose_edit': return this.proposeEdit(input, call);
+			case 'create_file': return this.createFile(input, call);
+			case 'run_command': return this.runCommand(input, call);
+			case 'mark': return this.mark(input, call.log);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
 	}
 
-	private async listFiles(input: ToolInput): Promise<ToolOutcome> {
+	/** The files that match one of `patterns`. */
+	async files(patterns: string[], max: number, token?: vscode.CancellationToken): Promise<vscode.Uri[]> {
+		return vscode.workspace.findFiles2(patterns, { exclude: ignored, useIgnoreFiles, maxResults: max }, token);
+	}
+
+	private async listFiles(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
 		const pattern = typeof input.pattern === 'string' && input.pattern.trim() ? input.pattern.trim() : '**/*';
-		const found = await vscode.workspace.findFiles(pattern, ignored, maxListed + 1);
+		const found = await this.files([pattern], maxListed + 1, token);
 		if (!found.length) {
 			return { ok: true, text: 'No files match.' };
 		}
@@ -311,90 +355,84 @@ export class WorkspaceTools {
 			return { ok: false, text: `The file has only ${total} lines.` };
 		}
 		const last = Math.min(asked, first + maxReadLines - 1);
-		const header = `${this.display(uri)} — lines ${first}-${last} of ${total}`;
-		const note = last < asked ? `\n(Stopped at line ${last}. Call read_file again with start_line ${last + 1} for the rest.)` : '';
-		return { ok: true, text: `${header}\n${numberedLines(document.getText(), first, last)}${note}` };
+		const { text, lastLine, cutLines } = numberedLines(document.getText(), first, last, maxReadLength, maxLineLength);
+		const header = `${this.display(uri)} — lines ${first}-${lastLine} of ${total}`;
+		const notes = [
+			...(lastLine < asked ? [`Stopped at line ${lastLine}. Call read_file again with start_line ${lastLine + 1} for the rest.`] : []),
+			...(cutLines ? [`${cutLines} lines are longer than ${maxLineLength} characters and end with …; they cannot be used in find.`] : []),
+		];
+		return { ok: true, text: `${header}\n${text}${notes.length ? `\n(${notes.join(' ')})` : ''}` };
 	}
 
-	private async search(input: ToolInput): Promise<ToolOutcome> {
+	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
 		const query = String(input.query);
 		if (!query) {
 			return { ok: false, text: 'The query is empty.' };
 		}
-		const flags = /[A-Z]/.test(query) ? '' : 'i';
-		let matcher: RegExp;
-		try {
-			matcher = input.is_regex ? new RegExp(query, flags) : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
-		} catch (err) {
-			return { ok: false, text: `Not a valid regular expression: ${err instanceof Error ? err.message : String(err)}` };
+		const include = typeof input.include === 'string' && input.include.trim() ? [input.include.trim()] : undefined;
+		const response = vscode.workspace.findTextInFiles2(
+			{ pattern: query, isRegExp: !!input.is_regex, isCaseSensitive: /[A-Z]/.test(input.is_regex ? query.replace(/\\./g, '') : query) },
+			// More than is shown: one file can have most of the matches.
+			{ include, exclude: ignored, useIgnoreFiles, maxResults: maxHits * 10, previewOptions: { charsPerLine: 300 } },
+			token,
+		);
+		const files = new Map<string, Map<number, string>>();
+		for await (const result of response.results) {
+			if (result instanceof vscode.TextSearchMatch2) {
+				const name = this.display(result.uri);
+				const lines = files.get(name) ?? new Map<number, string>();
+				files.set(name, lines);
+				lines.set(result.ranges[0].sourceRange.start.line + 1, result.previewText.split(/\r?\n/)[0].trim().slice(0, 300));
+			}
 		}
-		const include = typeof input.include === 'string' && input.include.trim() ? input.include.trim() : '**/*';
-		const files = await vscode.workspace.findFiles(include, ignored, maxSearchedFiles + 1);
-		const capped = files.length > maxSearchedFiles;
-		const searched = files.slice(0, maxSearchedFiles).sort((a, b) => a.path.localeCompare(b.path));
-		const open = new Map(vscode.workspace.textDocuments.map(document => [document.uri.toString(), document]));
-		const decoder = new TextDecoder();
+		const complete = await response.complete;
+
 		const hits: string[] = [];
-		let skipped = 0;
-		const searchOne = async (uri: vscode.Uri): Promise<string[]> => {
-			let text: string;
-			const document = open.get(uri.toString());
-			if (document) {
-				text = document.getText();
-			} else {
-				try {
-					const stat = await vscode.workspace.fs.stat(uri);
-					if (stat.size > maxSearchedBytes) {
-						skipped++;
-						return [];
-					}
-					const bytes = await vscode.workspace.fs.readFile(uri);
-					if (bytes.subarray(0, 8000).includes(0)) {
-						return []; // binary
-					}
-					text = decoder.decode(bytes);
-				} catch {
-					return [];
-				}
+		let shortened = false;
+		for (const [name, lines] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+			const sorted = [...lines].sort(([a], [b]) => a - b);
+			hits.push(...sorted.slice(0, maxHitsInFile).map(([line, text]) => `${name}:${line}: ${text}`));
+			if (sorted.length > maxHitsInFile) {
+				hits.push(`${name}: … and ${sorted.length - maxHitsInFile} more lines`);
 			}
-			if (!matcher.test(text)) {
-				return [];
-			}
-			const out: string[] = [];
-			const name = this.display(uri);
-			const lines = text.split(/\r\n|\n/);
-			for (let i = 0; i < lines.length && out.length < 20; i++) {
-				if (matcher.test(lines[i])) {
-					out.push(`${name}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
-				}
-			}
-			return out;
-		};
-		for (let at = 0; at < searched.length && hits.length < maxHits; at += 32) {
-			const batch = await Promise.all(searched.slice(at, at + 32).map(searchOne));
-			for (const found of batch) {
-				hits.push(...found);
+			if (hits.length > maxHits) {
+				hits.length = maxHits;
+				shortened = true;
+				break;
 			}
 		}
-		const notes: string[] = [];
-		if (hits.length > maxHits) {
-			hits.length = maxHits;
-		}
-		if (hits.length >= maxHits) {
-			notes.push(`Stopped at ${maxHits} matching lines; there may be more. Narrow the query or the include glob.`);
-		}
-		if (capped) {
-			notes.push(`Only the first ${maxSearchedFiles} files were searched. Narrow the include glob.`);
-		}
-		if (skipped) {
-			notes.push(`${skipped} files over ${maxSearchedBytes / 1_000_000} MB were not searched.`);
-		}
-		const body = hits.length ? hits.join('\n') : 'No matches.';
-		return { ok: true, text: notes.length ? `${body}\n(${notes.join(' ')})` : body };
+		const note = shortened || complete?.limitHit ? '\n(There are more matches. Narrow the query or the include glob.)' : '';
+		return { ok: true, text: hits.length ? hits.join('\n') + note : 'No matches.' };
 	}
 
-	private getProblems(input: ToolInput): ToolOutcome {
-		const only = typeof input.path === 'string' && input.path.trim() ? this.resolve(input.path).toString() : undefined;
+	/** When a tool last changed a file. */
+	private lastChange = 0;
+
+	/** Waits until the checkers had time to look at the last change and stopped reporting. */
+	private async problemsSettled(token: vscode.CancellationToken): Promise<void> {
+		let lastReport = 0;
+		const listener = vscode.languages.onDidChangeDiagnostics(() => lastReport = Date.now());
+		try {
+			while (!token.isCancellationRequested) {
+				const sinceChange = Date.now() - this.lastChange;
+				if (sinceChange > 8000 || (sinceChange > 2000 && Date.now() - lastReport > 800)) {
+					return;
+				}
+				await new Promise(resolve => setTimeout(resolve, 200));
+			}
+		} finally {
+			listener.dispose();
+		}
+	}
+
+	private async getProblems(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
+		await this.problemsSettled(token);
+		return { ok: true, text: this.problems(typeof input.path === 'string' && input.path.trim() ? this.resolve(input.path) : undefined) };
+	}
+
+	/** The errors and warnings of one file or of the workspace, as text. */
+	problems(uri: vscode.Uri | undefined): string {
+		const only = uri?.toString();
 		const lines: string[] = [];
 		let more = 0;
 		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
@@ -415,12 +453,12 @@ export class WorkspaceTools {
 			}
 		}
 		if (!lines.length) {
-			return { ok: true, text: 'The editor reports no errors or warnings. (Checkers run a moment after a change, and only for languages that have one installed.)' };
+			return 'The editor reports no errors or warnings. (Only languages with a checker installed are checked.)';
 		}
-		return { ok: true, text: lines.join('\n') + (more ? `\n(… and ${more} more)` : '') };
+		return lines.join('\n') + (more ? `\n(… and ${more} more)` : '');
 	}
 
-	private async proposeEdit(input: ToolInput, by: string, log: ToolLog): Promise<ToolOutcome> {
+	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
 		const document = await vscode.workspace.openTextDocument(uri);
 		const find = String(input.find);
@@ -433,15 +471,16 @@ export class WorkspaceTools {
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		const result = await this.pending.propose(document, found.offset, length, String(input.replace), by);
+		await call.willChange(uri);
+		const result = await this.pending.propose(document, found.offset, length, String(input.replace), call.by);
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
-		await this.logEdit(uri, log);
+		await this.logEdit(uri, call.log);
 		return { ok: true, text: `Applied to ${this.display(uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
 	}
 
-	private async createFile(input: ToolInput, by: string, log: ToolLog): Promise<ToolOutcome> {
+	private async createFile(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
 		try {
 			await vscode.workspace.fs.stat(uri);
@@ -449,21 +488,40 @@ export class WorkspaceTools {
 		} catch {
 			// Not there: it can be created.
 		}
-		const result = await this.pending.proposeFile(uri, String(input.content), by);
+		await call.willChange(uri);
+		const result = await this.pending.proposeFile(uri, String(input.content), call.by);
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
-		await this.logEdit(uri, log);
+		await this.logEdit(uri, call.log);
 		return { ok: true, text: `Created ${this.display(uri)}. It waits for the user to accept or reject it.` };
 	}
 
 	/** Shows the first file a request changes. The others are listed in the chat; opening each would take the user from file to file. */
 	private async logEdit(uri: vscode.Uri, log: ToolLog): Promise<void> {
+		this.lastChange = Date.now();
 		const isFirst = !log.edited.size;
 		log.edited.set(uri.toString(), uri);
 		if (isFirst) {
 			await this.pending.reveal(uri, true);
 		}
+	}
+
+	private async runCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const command = String(input.command).trim();
+		if (!command) {
+			return { ok: false, text: 'The command is empty.' };
+		}
+		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
+		if (!await call.approve(command, folder.path === this.folders[0].uri.path ? '' : this.display(folder))) {
+			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
+		}
+		const seconds = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : undefined;
+		const result = await runCommand(command, folder, seconds, call.token, output => call.onOutput(output));
+		// It can have changed files that the checkers look at.
+		this.lastChange = Date.now();
+		const end = result.timedOut ? 'Ended: it took too long. The output so far:' : result.exitCode === undefined ? 'Ended before it finished.' : `Exit code ${result.exitCode}.`;
+		return { ok: result.exitCode === 0 && !result.timedOut, text: `${end}\n${result.output || '(no output)'}` };
 	}
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {

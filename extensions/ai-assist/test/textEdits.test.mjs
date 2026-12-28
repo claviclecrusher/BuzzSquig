@@ -8,7 +8,8 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findUnique, cleanOutput, numberedLines } = require('../out/textEdits.js');
+const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, fitCompletion } = require('../out/textEdits.js');
+const { bestMatches } = require('../out/fuzzy.js');
 
 test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
 	assert.deepStrictEqual({
@@ -32,10 +33,51 @@ test('text helpers', () => {
 		plain: cleanOutput('\n\n  x = 1\n'),
 		innerFence: cleanOutput('a\n```\nb\n```\nc'),
 		numbered: numberedLines('a\nb\nc\nd', 2, 9),
+		numberedWithLimits: numberedLines('aaaaaa\nbb\ncc\ndd', 1, 4, 9, 4),
 	}, {
 		fenced: 'const a = 1;',
 		plain: '  x = 1',
 		innerFence: 'a\n```\nb\n```\nc',
-		numbered: '2\tb\n3\tc\n4\td',
+		numbered: { text: '2\tb\n3\tc\n4\td', lastLine: 4, cutLines: 0 },
+		numberedWithLimits: { text: '1\taaaa…\n2\tbb\n3\tcc', lastLine: 3, cutLines: 1 },
 	});
+});
+
+test('command output: colours, progress bars and long text', () => {
+	assert.deepStrictEqual({
+		plain: plainOutput('\x1b[31mred\x1b[0m\r\n10%\r50%\r100%\ndone\x1b]0;title\x07'),
+		short: keepEnds('abc', 10),
+		long: keepEnds('a'.repeat(10) + 'b'.repeat(30), 20),
+	}, {
+		plain: 'red\n100%\ndone',
+		short: 'abc',
+		long: `aaaaa\n[… 20 characters left out …]\n${'b'.repeat(15)}`,
+	});
+});
+
+test('fitCompletion inserts only what is missing at the cursor', () => {
+	assert.deepStrictEqual({
+		plain: fitCompletion('a + b;', '\treturn ', '', '}', false),
+		fenced: fitCompletion('```js\na + b;\n```', '\treturn ', '', '}', false),
+		repeatedPrefix: fitCompletion('return a + b;', '\treturn ', '', '}', false),
+		indented: fitCompletion('\tif (x) {\n\t\treturn;\n\t}', '', '', '', false),
+		repeatedNext: fitCompletion('a + b;\nreturn done;\nmore', 'x = ', '', '  return done;', false),
+		repeatedSuffix: fitCompletion('a, b)', 'add(', ')', '', false),
+		cutOff: fitCompletion('one\ntwo\nthr', '', '', '', true),
+		nothing: fitCompletion(' \n', 'x', '', '', false),
+	}, {
+		plain: 'a + b;',
+		fenced: 'a + b;',
+		repeatedPrefix: 'a + b;',
+		indented: '\tif (x) {\n\t\treturn;\n\t}',
+		repeatedNext: 'a + b;',
+		repeatedSuffix: 'a, b',
+		cutOff: 'one\ntwo',
+		nothing: '',
+	});
+});
+
+test('bestMatches prefers the file name', () => {
+	assert.deepStrictEqual(bestMatches(['src/model/', 'src/model/train.py', 'src/model.py', 'docs/models.md', 'README.md'], 'model', 3), ['src/model/', 'src/model.py', 'docs/models.md']);
+	assert.deepStrictEqual(bestMatches(['src/model/train.py', 'README.md'], 'smtr', 3), ['src/model/train.py']);
 });
