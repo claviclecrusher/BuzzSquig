@@ -231,6 +231,26 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		this._register(this.extensionService.onDidRegisterExtensions(() => {
 			this.layoutCompositeBar();
 		}));
+
+		this.replaceEmptyComposite();
+	}
+
+	/**
+	 * The view container that is restored in a new profile can have no views (the one for chat has none without a chat extension).
+	 * Shows one with views instead, once those of extensions are known.
+	 */
+	private async replaceEmptyComposite(): Promise<void> {
+		await Promise.all([this.layoutService.whenRestored, this.extensionService.whenInstalledExtensionsRegistered()]);
+		const active = this.getActiveComposite()?.getId();
+		if (this._store.isDisposed || !active || !this.layoutService.isVisible(this.partId)) {
+			return;
+		}
+
+		const withViews = this.viewDescriptorService.getViewContainersByLocation(this.location)
+			.filter(container => this.viewDescriptorService.getViewContainerModel(container).activeViewDescriptors.length > 0);
+		if (withViews.length > 0 && !withViews.some(container => container.id === active)) {
+			await this.doOpenPaneComposite(withViews[0].id);
+		}
 	}
 
 	private onDidOpen(composite: IComposite): void {
