@@ -7,7 +7,7 @@
 // chat completions, both streamed), then the editor from this repository on a scratch workspace
 // with index.js as its extension test. No real model is called and no key is needed.
 //
-//   node extensions/ai-assist/test/e2e/run.mjs [--show] [--app <built editor>]     (after `pnpm run compile`)
+//   node extensions/ai-assist/test/e2e/run.mjs [--show] [--app <built editor>] [--only <step>,<step>]     (after `pnpm run compile`)
 //
 // Without --show the editor runs without a window. With --app it is a packaged one instead of this repository.
 
@@ -71,6 +71,25 @@ const claudeScripts = {
 		[{ tool: 'stop_command', input: { id: 1 } }],
 		[{ text: 'Stopped.' }],
 	],
+	'Change the notebook': [
+		[{ tool: 'read_file', input: { path: 'analysis.ipynb' } }],
+		[
+			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: 'x = 1\n', replace: 'x = 10\n' } },
+			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: '= ', replace: '' } },
+			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: 'Some text.', replace: 'Better text.' } },
+			{ tool: 'insert_cell', input: { path: 'analysis.ipynb', after_cell: 3, kind: 'code', content: 'z = x + y\nprint(z)' } },
+			{ tool: 'delete_cell', input: { path: 'analysis.ipynb', cell: 4, first_line: 'unused = 3' } },
+			{ tool: 'delete_cell', input: { path: 'analysis.ipynb', cell: 5, first_line: 'unused = 3' } },
+		],
+		[{ text: 'Changed.' }],
+	],
+	'Create a notebook': [
+		[
+			{ tool: 'create_file', input: { path: 'new.ipynb', content: '# %%\nx = 1' } },
+			{ tool: 'create_file', input: { path: 'new.ipynb', content: JSON.stringify({ cells: [{ cell_type: 'markdown', source: '# New' }, { cell_type: 'code', source: ['a = 1\n', 'a'] }] }) } },
+		],
+		[{ text: 'Created.' }],
+	],
 	'Never ends': [[{ text: 'Working' }, { wait: 60_000 }]],
 	'First change': [
 		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'First' } }],
@@ -121,6 +140,19 @@ fs.writeFileSync(path.join(workspace, '.gitignore'), 'generated/\n');
 fs.mkdirSync(path.join(workspace, 'generated'));
 fs.writeFileSync(path.join(workspace, 'generated', 'bundle.js'), 'greet(greet);\n');
 
+const cell = (type, source, outputs = []) => ({ cell_type: type, metadata: {}, source, ...(type === 'code' ? { execution_count: outputs.length ? 1 : null, outputs } : {}) });
+fs.writeFileSync(path.join(workspace, 'analysis.ipynb'), JSON.stringify({
+	cells: [
+		cell('markdown', ['# Title\n', 'Some text.']),
+		cell('code', ['x = 1\n', 'print(x)'], [{ name: 'stdout', output_type: 'stream', text: ['1\n'] }]),
+		cell('code', ['y = 2']),
+		cell('code', ['unused = 3']),
+	],
+	metadata: { language_info: { name: 'python' } },
+	nbformat: 4,
+	nbformat_minor: 2,
+}, undefined, 1));
+
 const show = process.argv.includes('--show');
 const app = process.argv.includes('--app') ? path.resolve(process.argv[process.argv.indexOf('--app') + 1]) : path.join(root, 'scripts', 'code.sh');
 const child = spawn(app, [
@@ -139,7 +171,7 @@ const child = spawn(app, [
 	...(show || isWindows ? [] : ['--ozone-platform=headless', '--disable-gpu']),
 ], {
 	stdio: 'inherit',
-	env: { ...process.env, ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_BASE_URL: mock, AI_ASSIST_E2E_MOCK: mock },
+	env: { ...process.env, ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_BASE_URL: mock, AI_ASSIST_E2E_MOCK: mock, ...(process.argv.includes('--only') ? { AI_ASSIST_E2E_ONLY: process.argv[process.argv.indexOf('--only') + 1] } : {}) },
 });
 
 const code = await new Promise(resolve => child.on('exit', resolve));

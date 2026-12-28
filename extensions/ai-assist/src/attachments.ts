@@ -105,8 +105,7 @@ export class Attachments {
 	}
 
 	private async file(path: string): Promise<string> {
-		const text = (await vscode.workspace.openTextDocument(this.tools.resolve(path))).getText();
-		return text.length > maxFileLength ? `${text.slice(0, maxFileLength)}\n[… cut off after ${maxFileLength} of ${text.length} characters; use read_file for the rest]` : text;
+		return this.tools.fileText(this.tools.resolve(path), maxFileLength);
 	}
 
 	private async folder(path: string): Promise<string> {

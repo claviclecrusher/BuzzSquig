@@ -10,6 +10,7 @@ import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
 import { agentLoop, ChatImage, ChatTurn, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
+import { fileOf, isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { chatPrompt } from './prompts';
 import { projectRules } from './rules';
@@ -177,6 +178,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() })),
 			background.onDidChange(() => this.post({ type: 'background', commands: this.backgroundCommands() })),
 			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
+			vscode.window.onDidChangeActiveNotebookEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
 		);
 	}
 
@@ -502,7 +504,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	private async open(path: string, line?: number, endLine?: number): Promise<void> {
 		try {
-			const document = await vscode.workspace.openTextDocument(this.tools.resolve(path));
+			// A cell is named "path cell 3".
+			const [, file, cell] = /^(.*?)(?: cell (\d+))?$/.exec(path)!;
+			const uri = this.tools.resolve(file);
+			if (isNotebook(uri)) {
+				const notebook = await vscode.workspace.openNotebookDocument(uri);
+				const index = Math.min(notebook.cellCount, Number(cell ?? 1)) - 1;
+				await vscode.window.showNotebookDocument(notebook, { preview: false, ...(cell && index >= 0 ? { selections: [new vscode.NotebookRange(index, index + 1)] } : {}) });
+				return;
+			}
+			const document = await vscode.workspace.openTextDocument(uri);
 			const editor = await vscode.window.showTextDocument(document, { preview: false });
 			if (line) {
 				const first = Math.min(document.lineCount, line) - 1;
@@ -528,14 +539,18 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	/** The file in the active editor, when it belongs to the workspace. */
 	private activeFile(): string | undefined {
-		const uri = vscode.window.activeTextEditor?.document.uri;
+		const uri = vscode.window.activeNotebookEditor?.notebook.uri ?? vscode.window.activeTextEditor?.document.uri;
 		return uri && vscode.workspace.getWorkspaceFolder(uri) ? this.tools.display(uri) : undefined;
 	}
 
 	/** What the editor shows, for the model: the active file and where the cursor is. */
 	private editorContext(): string | undefined {
 		const editor = vscode.window.activeTextEditor;
-		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
+		const notebook = vscode.window.activeNotebookEditor;
+		if (this.useActiveFile && notebook && !(editor && fileOf(editor.document.uri).toString() === notebook.notebook.uri.toString()) && vscode.workspace.getWorkspaceFolder(notebook.notebook.uri)) {
+			return `<editor file="${this.tools.display(notebook.notebook.uri)}">cell ${notebook.selection.start + 1} selected</editor>`;
+		}
+		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(fileOf(editor.document.uri))) {
 			return undefined;
 		}
 		const selection = editor.selection;

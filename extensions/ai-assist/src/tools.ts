@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { BackgroundCommands, describeBackground } from './background';
 import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
+import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { findUnique, keepEnds, numberedLines } from './textEdits';
 
@@ -93,7 +94,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'read_file',
-		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file.`,
+		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file. A notebook (.ipynb) comes as numbered cells with their lines and the text they printed, not as JSON; start_line and end_line then count cells.`,
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -107,7 +108,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'search',
-		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched.',
+		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched. In notebooks (.ipynb) it finds lines of the JSON; use read_file to see the cells.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -136,7 +137,7 @@ const readTools: ToolDefinition[] = [
 const editTools: ToolDefinition[] = [
 	{
 		name: 'propose_edit',
-		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace.',
+		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace. In a notebook (.ipynb) it changes text within one cell; the outputs stay until the cell is run again.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -150,7 +151,7 @@ const editTools: ToolDefinition[] = [
 	},
 	{
 		name: 'create_file',
-		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file.',
+		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. The content of a notebook (.ipynb) is its JSON.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -158,6 +159,38 @@ const editTools: ToolDefinition[] = [
 				content: { type: 'string', description: 'The whole content of the file.' },
 			},
 			required: ['path', 'content'],
+			additionalProperties: false,
+		},
+	},
+];
+
+const notebookTools: ToolDefinition[] = [
+	{
+		name: 'insert_cell',
+		description: 'Add a cell to a notebook (.ipynb). The user can reject it, which removes it. The cells after it get the next number.',
+		input_schema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
+				after_cell: { type: 'integer', description: 'The number of the cell it comes after, from read_file. 0 puts it at the top.' },
+				kind: { type: 'string', description: '"code" or "markdown".' },
+				content: { type: 'string', description: 'The text of the cell.' },
+			},
+			required: ['path', 'after_cell', 'kind', 'content'],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: 'delete_cell',
+		description: 'Remove a cell from a notebook (.ipynb). Until the user accepts that, the cell stays in its place without text, so the numbers of the others do not change.',
+		input_schema: {
+			type: 'object',
+			properties: {
+				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
+				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
+				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
+			},
+			required: ['path', 'cell', 'first_line'],
 			additionalProperties: false,
 		},
 	},
@@ -225,7 +258,7 @@ const markTool: ToolDefinition = {
 
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	switch (mode) {
-		case 'edit': return [...readTools, ...editTools, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
+		case 'edit': return [...readTools, ...editTools, ...notebookTools, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
 		case 'read': return [...readTools, ...(withCommands ? [checkCommandTool] : [])];
 		case 'search': return [...readTools, markTool];
 	}
@@ -283,8 +316,12 @@ export class WorkspaceTools {
 		return vscode.workspace.workspaceFolders ?? [];
 	}
 
-	/** The path the model uses for a file. */
+	/** The path the model uses for a file. A cell is named by its notebook and number. */
 	display(uri: vscode.Uri): string {
+		const cell = cellOf(uri);
+		if (cell) {
+			return `${this.display(cell.notebook.uri)} cell ${cell.index + 1}`;
+		}
 		return vscode.workspace.asRelativePath(uri, this.folders.length > 1).replace(/\\/g, '/');
 	}
 
@@ -364,6 +401,8 @@ export class WorkspaceTools {
 			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
 			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
 			case 'create_file': return { label: vscode.l10n.t("Create"), path };
+			case 'insert_cell': return { label: vscode.l10n.t("Add a cell to"), path };
+			case 'delete_cell': return { label: vscode.l10n.t("Remove cell {0} of", String(input.cell)), path };
 			case 'run_command': return { label: input.background ? vscode.l10n.t("Run in the background") : vscode.l10n.t("Run") };
 			case 'check_command': return { label: vscode.l10n.t("Check background command {0}", String(input.id)) };
 			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
@@ -380,6 +419,8 @@ export class WorkspaceTools {
 			case 'get_problems': return this.getProblems(input, call.token);
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
+			case 'insert_cell': return this.insertCell(input, call);
+			case 'delete_cell': return this.deleteCell(input, call);
 			case 'run_command': return this.runCommand(input, call);
 			case 'check_command': return this.checkCommand(input, call);
 			case 'stop_command': return this.stopCommand(input, call);
@@ -407,6 +448,9 @@ export class WorkspaceTools {
 
 	private async readFile(input: ToolInput): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
+		if (isNotebook(uri)) {
+			return this.readNotebook(uri, Number(input.start_line ?? 1), Number(input.end_line ?? Infinity));
+		}
 		const document = await vscode.workspace.openTextDocument(uri);
 		const total = document.lineCount;
 		const first = Math.max(1, Number(input.start_line ?? 1));
@@ -422,6 +466,27 @@ export class WorkspaceTools {
 			...(cutLines ? [`${cutLines} lines are longer than ${maxLineLength} characters and end with …; they cannot be used in find.`] : []),
 		];
 		return { ok: true, text: `${header}\n${text}${notes.length ? `\n(${notes.join(' ')})` : ''}` };
+	}
+
+	private async readNotebook(uri: vscode.Uri, start: number, end: number): Promise<ToolOutcome> {
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const first = Math.max(1, start);
+		if (first > notebook.cellCount) {
+			return notebook.cellCount ? { ok: false, text: `The notebook has only ${notebook.cellCount} cells.` } : { ok: true, text: `${this.display(uri)} is a notebook without cells.` };
+		}
+		const { text, lastCell } = notebookText(notebook, first, end, maxReadLength, maxLineLength);
+		const isCut = lastCell < Math.min(end, notebook.cellCount);
+		return { ok: true, text: `${this.display(uri)} — cells ${first}-${lastCell} of ${notebook.cellCount}\n${text}${isCut ? `\n(Stopped at cell ${lastCell}. Call read_file again with start_line ${lastCell + 1} for the rest.)` : ''}` };
+	}
+
+	/** The content of a file, at most `maxLength` characters of it. */
+	async fileText(uri: vscode.Uri, maxLength: number): Promise<string> {
+		if (isNotebook(uri)) {
+			const { text, lastCell } = notebookText(await vscode.workspace.openNotebookDocument(uri), 1, Infinity, maxLength, maxLineLength);
+			return `${text}\n(Cells up to ${lastCell}; read_file has the rest, if any.)`;
+		}
+		const text = (await vscode.workspace.openTextDocument(uri)).getText();
+		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
 	}
 
 	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
@@ -496,7 +561,8 @@ export class WorkspaceTools {
 		const lines: string[] = [];
 		let more = 0;
 		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
-			if (only ? uri.toString() !== only : !vscode.workspace.getWorkspaceFolder(uri)) {
+			const file = fileOf(uri);
+			if (only ? file.toString() !== only : !vscode.workspace.getWorkspaceFolder(file)) {
 				continue;
 			}
 			for (const diagnostic of diagnostics) {
@@ -520,14 +586,15 @@ export class WorkspaceTools {
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
-		const document = await vscode.workspace.openTextDocument(uri);
 		const find = String(input.find);
-		const found = findUnique(document.getText(), find);
+		const inCells = isNotebook(uri) ? findInCells(await vscode.workspace.openNotebookDocument(uri), find) : undefined;
+		const document = inCells ? inCells.cell?.document : await vscode.workspace.openTextDocument(uri);
+		const found = inCells?.found ?? findUnique(document!.getText(), find);
 		if (found.kind === 'missing') {
 			return { ok: false, text: 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.' };
 		}
-		if (found.kind === 'ambiguous') {
-			return { ok: false, text: `find occurs ${found.count} times in the file. Include more surrounding lines so that it occurs once.` };
+		if (found.kind === 'ambiguous' || !document) {
+			return { ok: false, text: `find occurs ${found.kind === 'ambiguous' ? found.count : 0} times in the file. Include more surrounding lines so that it occurs once.` };
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
@@ -537,7 +604,7 @@ export class WorkspaceTools {
 			return { ok: false, text: result.message };
 		}
 		await this.logEdit(uri, call.log);
-		return { ok: true, text: `Applied to ${this.display(uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
+		return { ok: true, text: `Applied to ${this.display(document.uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
 	}
 
 	private async createFile(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -548,13 +615,70 @@ export class WorkspaceTools {
 		} catch {
 			// Not there: it can be created.
 		}
+		let content = String(input.content);
+		if (isNotebook(uri)) {
+			const notebook = newNotebook(content);
+			if (notebook.problem !== undefined) {
+				return { ok: false, text: notebook.problem };
+			}
+			content = notebook.text;
+		}
 		await call.willChange(uri);
-		const result = await this.pending.proposeFile(uri, String(input.content), call.by);
+		const result = await this.pending.proposeFile(uri, content, call.by);
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
 		await this.logEdit(uri, call.log);
 		return { ok: true, text: `Created ${this.display(uri)}. It waits for the user to accept or reject it.` };
+	}
+
+	private async insertCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const uri = this.resolve(String(input.path));
+		if (!isNotebook(uri) || (input.kind !== 'code' && input.kind !== 'markdown')) {
+			return { ok: false, text: 'path has to be a notebook (.ipynb) and kind "code" or "markdown".' };
+		}
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const after = Number(input.after_cell);
+		if (after < 0 || after > notebook.cellCount) {
+			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
+		}
+		await call.willChange(uri);
+		const result = await this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by);
+		if (!result.ok) {
+			return { ok: false, text: result.message };
+		}
+		await this.logEdit(uri, call.log);
+		return { ok: true, text: `Added as cell ${after + 1} of ${this.display(uri)}; the cells after it moved by one. It waits for the user to accept or reject it.` };
+	}
+
+	private async deleteCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const uri = this.resolve(String(input.path));
+		if (!isNotebook(uri)) {
+			return { ok: false, text: 'path has to be a notebook (.ipynb).' };
+		}
+		const notebook = await vscode.workspace.openNotebookDocument(uri);
+		const number = Number(input.cell);
+		const cell = number >= 1 && number <= notebook.cellCount ? notebook.cellAt(number - 1) : undefined;
+		if (!cell) {
+			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
+		}
+		const firstLine = cell.document.lineAt(0).text;
+		if (firstLine.trim() !== String(input.first_line).split('\n')[0].trim()) {
+			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
+		}
+		await call.willChange(uri);
+		const before = notebook.cellCount;
+		const result = await this.pending.removeCell(cell.document.uri, call.by);
+		if (!result.ok) {
+			return { ok: false, text: result.message };
+		}
+		await this.logEdit(uri, call.log);
+		return {
+			ok: true,
+			text: notebook.cellCount < before
+				? `Removed cell ${number} of ${this.display(uri)}; the cells after it moved up by one.`
+				: `Cell ${number} of ${this.display(uri)} is empty now and goes away when the user accepts that. The numbers of the other cells stay.`,
+		};
 	}
 
 	/** Shows the first file a request changes. The others are listed in the chat; opening each would take the user from file to file. */

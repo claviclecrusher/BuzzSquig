@@ -69,6 +69,16 @@ export class PendingEdits implements vscode.Disposable {
 		return vscode.commands.executeCommand<EditResult>('_aiReview.createFile', uri, content, by);
 	}
 
+	/** Adds a cell to a notebook, at `index` from 0. Rejecting it removes it again. */
+	async insertCell(notebook: vscode.Uri, index: number, isMarkdown: boolean, text: string, by: string): Promise<EditResult> {
+		return vscode.commands.executeCommand<EditResult>('_aiReview.insertCell', notebook, { index, isMarkdown, text, by });
+	}
+
+	/** Empties a cell; accepting that removes it. */
+	async removeCell(cell: vscode.Uri, by: string): Promise<EditResult> {
+		return vscode.commands.executeCommand<EditResult>('_aiReview.removeCell', cell, by);
+	}
+
 	/** The file and what waits for review in it, for going back to it with `restore`. */
 	async snapshot(uri: vscode.Uri): Promise<object> {
 		return await vscode.commands.executeCommand<object>('_aiReview.snapshot', uri);

@@ -24,6 +24,13 @@
 	z-index: 10;
 }
 
+.ai-review-bar.in-notebook {
+	bottom: 12px;
+	left: 50%;
+	position: absolute;
+	transform: translateX(-50%);
+}
+
 .ai-review-bar .label {
 	padding: 0 var(--vscode-spacing-size60);
 }

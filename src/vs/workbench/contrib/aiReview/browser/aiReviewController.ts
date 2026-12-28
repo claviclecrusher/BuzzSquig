@@ -4,13 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/aiReview.css';
-import { $, addDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
-import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { Codicon } from '../../../../base/common/codicons.js';
+import { $ } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
-import { themeColorFromId, ThemeIcon } from '../../../../base/common/themables.js';
+import { isEqual } from '../../../../base/common/resources.js';
+import { themeColorFromId } from '../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
 import { ObservableCodeEditor, observableCodeEditor } from '../../../../editor/browser/observableCodeEditor.js';
 import { LineSource, renderLines, RenderOptions } from '../../../../editor/browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js';
@@ -25,12 +24,11 @@ import { IModelDeltaDecoration, ITextModel, MinimapPosition, OverviewRulerLane, 
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../editor/common/viewModel/inlineDecorations.js';
 import { localize } from '../../../../nls.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { IHoverService } from '../../../../platform/hover/browser/hover.js';
-import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { minimapGutterAddedBackground, minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerAddedForeground, overviewRulerDeletedForeground, overviewRulerModifiedForeground } from '../../scm/common/quickDiff.js';
 import { AiReviewCommandId, ctxAiReviewFilePending, IAiReviewFile, IAiReviewService } from '../common/aiReview.js';
+import { AiReviewBar, ReviewButtons } from './aiReviewBar.js';
 
 const lineAddDecoration = ModelDecorationOptions.createDynamic({ ...diffLineAddDecorationBackground, stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 const addDecoration = ModelDecorationOptions.createDynamic({ ...diffAddDecoration, stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
@@ -83,9 +81,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		private readonly _editor: ICodeEditor,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IContextKeyService contextKeyService: IContextKeyService,
-		@IKeybindingService private readonly _keybindingService: IKeybindingService,
-		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
 		this._editorObs = observableCodeEditor(_editor);
@@ -111,7 +107,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		if (!isInMultiDiffEditor) {
 			this._register(autorun(reader => {
 				const file = this.file.read(reader);
-				if (file && this._reviewService.pendingFiles.read(reader).length) {
+				// A notebook has one bar for all of its cells.
+				if (file && isEqual(file.uri, file.resource) && this._reviewService.pendingFiles.read(reader).length) {
 					this._renderBar(file, reader.store);
 				}
 			}));
@@ -273,8 +270,13 @@ export class AiReviewController extends Disposable implements IEditorContributio
 
 	private _renderHunkButtons(hunk: DetailedLineRangeMapping, removedLines: number, store: DisposableStore): void {
 		const domNode = $('.ai-review-hunk-buttons');
-		this._button(domNode, store, AiReviewCommandId.AcceptHunk, localize('accept', "Accept"), () => this.decide('accept', hunk), true);
-		this._button(domNode, store, AiReviewCommandId.RejectHunk, localize('reject', "Reject"), () => this.decide('reject', hunk));
+		const buttons = this._instantiationService.createInstance(ReviewButtons, () => this._editor.focus());
+		const file = this.file.get();
+		const isCell = !!file && !isEqual(file.uri, file.resource);
+		const accept = file?.isRemoved.get() ? localize('acceptRemoval', "Remove Cell") : isCell && file.isNew.get() ? localize('acceptCell', "Accept Cell") : localize('accept', "Accept");
+		const reject = file?.isRemoved.get() ? localize('rejectRemoval', "Keep Cell") : isCell && file.isNew.get() ? localize('rejectCell', "Reject Cell") : localize('reject', "Reject");
+		buttons.text(domNode, store, AiReviewCommandId.AcceptHunk, accept, () => this.decide('accept', hunk), true);
+		buttons.text(domNode, store, AiReviewCommandId.RejectHunk, reject, () => this.decide('reject', hunk));
 		const widget = new HunkButtons(this._editor, hunk, removedLines, domNode);
 		this._editor.addOverlayWidget(widget);
 		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
@@ -285,91 +287,36 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	// --- the bar at the bottom
 
 	private _renderBar(file: IAiReviewFile, store: DisposableStore): void {
-		const domNode = $('.ai-review-bar', { role: 'toolbar', 'aria-label': localize('bar', "AI Changes") });
-		const widget: IOverlayWidget = {
+		let widget: IOverlayWidget | undefined = undefined;
+		const layout = () => widget && this._editor.layoutOverlayWidget(widget);
+		const bar = store.add(this._instantiationService.createInstance(AiReviewBar, file.uri, {
+			hunks: reader => file.hunks.read(reader).length,
+			current: reader => {
+				const current = this.currentHunk(reader);
+				return current ? file.hunks.read(reader).indexOf(current) : -1;
+			},
+			focus: () => this._editor.focus(),
+			onDidChangeSize: () => layout(),
+		}));
+		const added: IOverlayWidget = {
 			getId: () => 'aiReview.bar',
-			getDomNode: () => domNode,
+			getDomNode: () => bar.domNode,
 			getPosition: () => {
 				const { contentLeft, contentWidth, height, horizontalScrollbarHeight } = this._editor.getLayoutInfo();
 				return {
 					stackOrdinal: 2,
 					preference: {
-						top: height - domNode.offsetHeight - horizontalScrollbarHeight - 12,
-						left: contentLeft + Math.max(0, (contentWidth - domNode.offsetWidth) / 2),
+						top: height - bar.domNode.offsetHeight - horizontalScrollbarHeight - 12,
+						left: contentLeft + Math.max(0, (contentWidth - bar.domNode.offsetWidth) / 2),
 					},
 				};
 			},
 		};
-		this._editor.addOverlayWidget(widget);
-		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
-		store.add(this._editor.onDidLayoutChange(() => this._editor.layoutOverlayWidget(widget)));
-
-		store.add(autorun(reader => {
-			domNode.replaceChildren();
-			const files = this._reviewService.pendingFiles.read(reader);
-			const hunks = file.hunks.read(reader);
-			const fileIndex = files.indexOf(file);
-
-			if (fileIndex < 0) {
-				append(domNode, $('span.label')).textContent = localize('fileDone', "Nothing left in this file");
-				this._button(domNode, reader.store, AiReviewCommandId.NextFile, files.length === 1 ? localize('nextFileOne', "Next File (1 Left)") : localize('nextFile', "Next File ({0} Left)", files.length), undefined, true);
-				this._editor.layoutOverlayWidget(widget);
-				return;
-			}
-
-			if (hunks.length) {
-				this._iconButton(domNode, reader.store, AiReviewCommandId.PreviousHunk, Codicon.arrowUp, localize('previousChange', "Previous Change"));
-				const label = append(domNode, $('span.label.count'));
-				reader.store.add(autorun(reader => {
-					const current = this.currentHunk(reader);
-					label.textContent = current
-						? localize('changeOf', "{0} of {1}", hunks.indexOf(current) + 1, hunks.length)
-						: hunks.length === 1 ? localize('oneChange', "1 change") : localize('changes', "{0} changes", hunks.length);
-					this._editor.layoutOverlayWidget(widget);
-				}));
-				this._iconButton(domNode, reader.store, AiReviewCommandId.NextHunk, Codicon.arrowDown, localize('nextChange', "Next Change"));
-				append(domNode, $('span.separator'));
-			}
-			this._button(domNode, reader.store, AiReviewCommandId.AcceptFile, localize('acceptFile', "Accept File"), undefined, true);
-			this._button(domNode, reader.store, AiReviewCommandId.RejectFile, localize('rejectFile', "Reject File"));
-			if (files.length > 1) {
-				append(domNode, $('span.separator'));
-				this._iconButton(domNode, reader.store, AiReviewCommandId.PreviousFile, Codicon.chevronLeft, localize('previousFile', "Previous File"));
-				append(domNode, $('span.label.count')).textContent = localize('fileOf', "File {0} of {1}", fileIndex + 1, files.length);
-				this._iconButton(domNode, reader.store, AiReviewCommandId.NextFile, Codicon.chevronRight, localize('nextFileTip', "Next File"));
-			}
-			this._editor.layoutOverlayWidget(widget);
-		}));
-	}
-
-	private _button(container: HTMLElement, store: DisposableStore, commandId: string, label: string, run?: () => void, primary = false): void {
-		const button = append(container, $<HTMLButtonElement>('button.text'));
-		button.classList.toggle('primary', primary);
-		button.textContent = label;
-		this._setUpButton(button, store, commandId, label, run);
-	}
-
-	private _iconButton(container: HTMLElement, store: DisposableStore, commandId: string, icon: ThemeIcon, label: string): void {
-		const button = append(container, $<HTMLButtonElement>('button.icon'));
-		button.setAttribute('aria-label', label);
-		button.append(renderIcon(icon));
-		this._setUpButton(button, store, commandId, label);
-	}
-
-	private _setUpButton(button: HTMLButtonElement, store: DisposableStore, commandId: string, label: string, run?: () => void): void {
-		button.type = 'button';
-		store.add(this._hoverService.setupDelayedHover(button, () => ({ content: this._keybindingService.appendKeybinding(label, commandId) })));
-		// The editor keeps the focus, so that the keys go on working.
-		store.add(addDisposableListener(button, EventType.MOUSE_DOWN, event => event.preventDefault()));
-		store.add(addDisposableListener(button, EventType.CLICK, event => {
-			event.stopPropagation();
-			if (run) {
-				run();
-			} else {
-				this._editor.focus();
-				this._commandService.executeCommand(commandId);
-			}
-		}));
+		this._editor.addOverlayWidget(added);
+		widget = added;
+		store.add(toDisposable(() => this._editor.removeOverlayWidget(added)));
+		store.add(this._editor.onDidLayoutChange(layout));
+		layout();
 	}
 }
 

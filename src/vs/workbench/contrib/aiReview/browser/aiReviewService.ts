@@ -7,8 +7,9 @@ import { RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/comm
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
+import { distinct } from '../../../../base/common/arrays.js';
 import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -24,8 +25,11 @@ import { SaveReason } from '../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
-import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
+import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { NotebookTextModel } from '../../notebook/common/model/notebookTextModel.js';
+import { NotebookCellsChangeType } from '../../notebook/common/notebookCommon.js';
 import { AiReviewFile } from './aiReviewFile.js';
+import { AiReviewNotebooks } from './aiReviewNotebooks.js';
 
 const storageKey = 'aiReview.pending';
 
@@ -35,6 +39,15 @@ interface IStoredFile {
 	readonly original: string;
 	readonly isNew: boolean;
 	readonly by: string;
+	/** With a cell the entry is about that cell of the notebook `uri`, and `isNew` is about the notebook. */
+	readonly cell?: IAiReviewCellState;
+}
+
+/** What waits for review in a file or cell that gets followed. */
+interface IPendingState {
+	readonly original: string;
+	readonly isNew: boolean;
+	readonly isRemoved?: boolean;
 }
 
 /** A file under review with what keeps it alive. */
@@ -81,8 +94,27 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private readonly _stores = new Map<TrackedFile, IDisposable>();
 	private readonly _tracked = observableValue<readonly TrackedFile[]>(this, []);
 
-	readonly pendingFiles: IObservable<readonly IAiReviewFile[]> = derived(this, reader =>
-		this._tracked.read(reader).map(tracked => tracked.file).filter(file => file.pending.read(reader)));
+	readonly pendingFiles: IObservable<readonly IAiReviewFile[]> = derived(this, reader => {
+		const byResource = new ResourceMap<AiReviewFile[]>();
+		for (const { file } of this._tracked.read(reader)) {
+			if (file.pending.read(reader)) {
+				byResource.set(file.resource, [...byResource.get(file.resource) ?? [], file]);
+			}
+		}
+		return [...byResource.values()].flatMap(files => files.length === 1 ? files : files
+			.map(file => ({ file, index: this._notebooks.indexOf(file.uri) }))
+			.sort((a, b) => a.index - b.index)
+			.map(({ file }) => file));
+	});
+
+	readonly pendingResources: IObservable<readonly URI[]> = derived(this, reader =>
+		distinct(this.pendingFiles.read(reader).map(file => file.resource), uri => uri.toString()));
+
+	private readonly _notebooks: AiReviewNotebooks;
+	/** Notebooks the AI created. Rejecting them deletes them. */
+	private readonly _newNotebooks = new ResourceSet();
+	/** Listeners to the notebooks with cells that are followed. */
+	private readonly _notebookListeners = new Map<NotebookTextModel, IDisposable>();
 
 	/** Work on one file at a time. */
 	private readonly _sequencer = new SequencerByKey<string>();
@@ -93,6 +125,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private _notRestored: IStoredFile[] = [];
 	private readonly _saveScheduler: RunOnceScheduler;
 	private _lastOriginalId = 0;
+	/** A change of the AI, or one that carries out a decision, is being made. */
+	private _isOwnChange = false;
 
 	constructor(
 		@ITextModelService private readonly _textModelService: ITextModelService,
@@ -107,6 +141,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
+		this._notebooks = this._instantiationService.createInstance(AiReviewNotebooks);
 		this._register(this._textModelService.registerTextModelContentProvider(aiReviewOriginalScheme, this));
 		this._register(this._workingCopyFileService.onDidRunWorkingCopyFileOperation(event => event.waitUntil(this._onDidRunFileOperation(event))));
 		this._register(this._fileService.onDidFilesChange(event => this._onDidFilesChange(event)));
@@ -132,6 +167,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		for (const { file } of this._tracked.get()) {
 			this._untrack(file.uri);
 		}
+		for (const listener of this._notebookListeners.values()) {
+			listener.dispose();
+		}
 	}
 
 	whenReady(): Promise<void> {
@@ -151,17 +189,26 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	summary(reader?: IReader): IAiReviewFileSummary[] {
-		return this.pendingFiles.read(reader).map(file => {
+		const files = this.pendingFiles.read(reader).map(file => {
 			const hunks = file.hunks.read(reader);
 			return {
-				uri: file.uri.toJSON(),
-				isNew: file.isNew.read(reader),
-				by: file.by,
+				file,
 				hunks: hunks.length,
 				// A new file ends with a line break, not with one more line, and its original has one empty
-				// line that nobody removed.
-				linesAdded: hunks.reduce((sum, hunk) => sum + hunk.modified.length, 0) - (hunks.length && file.isNew.read(reader) && !file.modified.getLineContent(file.modified.getLineCount()) ? 1 : 0),
+				// line that nobody removed. A removed cell has one empty line that nobody added.
+				linesAdded: file.isRemoved.read(reader) ? 0 : hunks.reduce((sum, hunk) => sum + hunk.modified.length, 0) - (hunks.length && file.isNew.read(reader) && !file.modified.getLineContent(file.modified.getLineCount()) ? 1 : 0),
 				linesRemoved: file.isNew.read(reader) ? 0 : hunks.reduce((sum, hunk) => sum + hunk.original.length, 0),
+			};
+		});
+		return this.pendingResources.read(reader).map(resource => {
+			const parts = files.filter(({ file }) => isEqual(file.resource, resource));
+			return {
+				uri: resource.toJSON(),
+				isNew: isEqual(parts[0].file.uri, resource) ? parts[0].file.isNew.read(reader) : this._newNotebooks.has(resource),
+				by: parts[parts.length - 1].file.by,
+				hunks: parts.reduce((sum, part) => sum + part.hunks, 0),
+				linesAdded: parts.reduce((sum, part) => sum + part.linesAdded, 0),
+				linesRemoved: parts.reduce((sum, part) => sum + part.linesRemoved, 0),
 			};
 		});
 	}
@@ -171,8 +218,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	async applyEdit(uri: URI, edit: IAiReviewEdit): Promise<AiReviewEditResult> {
 		await this._restored;
 		return this._work(uri, async () => {
-			const readonly = this._filesConfigurationService.isReadonly(uri);
-			if (readonly) {
+			if (this._filesConfigurationService.isReadonly(resourceOf(uri))) {
 				return { ok: false, message: 'The file is read-only.' };
 			}
 			const { file } = await this._track(uri, edit.by);
@@ -196,10 +242,70 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			}
 			this._untrack(uri);
 			await this._workingCopyFileService.create([{ resource: uri, contents: VSBuffer.fromString(content) }], CancellationToken.None);
+			if (this._notebooks.isNotebook(uri)) {
+				const reference = await this._notebooks.resolve(uri);
+				try {
+					const { cells } = reference.object.notebook;
+					this._newNotebooks.add(uri);
+					for (const cell of cells) {
+						const { file } = await this._track(cell.uri, by, { original: '', isNew: true });
+						await file.settled();
+					}
+					return { ok: true, startLine: 1, endLine: cells.length };
+				} finally {
+					reference.dispose();
+				}
+			}
 			const { file } = await this._track(uri, by, { original: '', isNew: true });
 			await file.settled();
 			return { ok: true, startLine: 1, endLine: file.modified.getLineCount() };
 		});
+	}
+
+	async insertCell(notebook: URI, cell: IAiReviewNewCell): Promise<AiReviewEditResult> {
+		await this._restored;
+		return this._work(notebook, async () => {
+			if (this._filesConfigurationService.isReadonly(notebook)) {
+				return { ok: false, message: 'The file is read-only.' };
+			}
+			const reference = await this._notebooks.resolve(notebook);
+			try {
+				const added = await this._keepingSaved(notebook, () => this._notebooks.insert(reference.object.notebook, cell));
+				const { file } = await this._track(added.uri, cell.by, { original: '', isNew: true });
+				await file.settled();
+				return { ok: true, startLine: 1, endLine: file.modified.getLineCount() };
+			} finally {
+				reference.dispose();
+			}
+		});
+	}
+
+	async removeCell(cell: URI, by: string): Promise<AiReviewEditResult> {
+		await this._restored;
+		const notebook = resourceOf(cell);
+		return this._work(cell, async () => {
+			if (this._filesConfigurationService.isReadonly(notebook)) {
+				return { ok: false, message: 'The file is read-only.' };
+			}
+			const { file } = await this._track(cell, by);
+			await this._keepingSaved(notebook, () => {
+				// There is nothing to show of a cell that was not there before, or that is empty.
+				if (file.isNew.get() || (!file.pending.get() && !file.modified.getValueLength())) {
+					this._removeCell(file);
+				} else {
+					file.removeAll(by);
+				}
+			});
+			await file.settled();
+			return { ok: true, startLine: 1, endLine: 1 };
+		});
+	}
+
+	/** Takes a cell out of its notebook for good. */
+	private _removeCell(file: AiReviewFile): void {
+		const { uri } = file;
+		this._untrack(uri);
+		this._notebooks.remove(uri);
 	}
 
 	// --- going back to an earlier state
@@ -207,6 +313,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	async snapshot(uri: URI): Promise<IAiReviewSnapshot> {
 		await this._restored;
 		return this._work(uri, async () => {
+			if (this._notebooks.isNotebook(uri)) {
+				if (!await this._fileService.exists(uri)) {
+					return { text: undefined, original: undefined, isNew: false, by: '' };
+				}
+				const cells = this.pendingFiles.get().filter(file => isEqual(file.resource, uri)).map(file => this._cellState(file));
+				return { text: await this._notebooks.getText(uri), original: undefined, isNew: this._newNotebooks.has(uri), by: '', cells };
+			}
 			const file = this.getFile(uri);
 			if (file?.pending.get()) {
 				return { text: file.modified.getValue(), original: file.original.getValue(), isNew: file.isNew.get(), by: file.by };
@@ -223,7 +336,18 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
-	async restore(uri: URI, { text, original, isNew, by }: IAiReviewSnapshot): Promise<void> {
+	private _cellState(file: IAiReviewFile): IAiReviewCellState {
+		return {
+			index: this._notebooks.indexOf(file.uri),
+			text: file.modified.getValue(),
+			original: file.original.getValue(),
+			isNew: file.isNew.get(),
+			isRemoved: file.isRemoved.get(),
+			by: file.by,
+		};
+	}
+
+	async restore(uri: URI, { text, original, isNew, by, cells }: IAiReviewSnapshot): Promise<void> {
 		await this._restored;
 		await this._work(uri, async () => {
 			const exists = await this._fileService.exists(uri);
@@ -237,6 +361,25 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (!exists) {
 				this._untrack(uri);
 				await this._workingCopyFileService.create([{ resource: uri, contents: VSBuffer.fromString(text) }], CancellationToken.None);
+			}
+			if (cells) {
+				this._untrack(uri);
+				const reference = await this._notebooks.resolve(uri);
+				try {
+					const { notebook } = reference.object;
+					const wasDirty = this._notebooks.isDirty(uri);
+					await this._notebooks.setText(notebook, text);
+					await this._saveUnless(wasDirty, uri);
+					if (isNew) {
+						this._newNotebooks.add(uri);
+					}
+					for (const cell of cells) {
+						await this._trackCell(notebook, cell);
+					}
+				} finally {
+					reference.dispose();
+				}
+				return;
 			}
 			const { file } = await this._track(uri, by);
 			await this._keepingSaved(uri, () => file.restore(text, original ?? text, isNew));
@@ -256,7 +399,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	// --- decisions
 
 	async acceptHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean> {
-		return await this._decide(file.uri, async tracked => tracked.acceptHunk(hunk)) ?? false;
+		return await this._decide(file.uri, async tracked => {
+			if (tracked.isRemoved.get()) {
+				await this._keepingSaved(tracked.uri, () => this._removeCell(tracked));
+				return true;
+			}
+			return tracked.acceptHunk(hunk);
+		}) ?? false;
 	}
 
 	async rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean> {
@@ -268,27 +417,61 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	async acceptFile(uri: URI): Promise<void> {
-		await this._decide(uri, async file => file.acceptAll());
+		await this._decideAll(uri, () => { }, async files => {
+			const removed = files.filter(file => file.isRemoved.get());
+			for (const file of files) {
+				if (!removed.includes(file)) {
+					file.acceptAll();
+				}
+			}
+			if (removed.length) {
+				await this._keepingSaved(uri, () => removed.forEach(file => this._removeCell(file)));
+			}
+			if (isEqual(resourceOf(uri), uri)) {
+				this._newNotebooks.delete(uri);
+			}
+		});
 	}
 
 	async rejectFile(uri: URI): Promise<void> {
-		await this._decide(uri, async file => {
-			if (file.isNew.get()) {
+		await this._decideAll(uri, file => file.settled(), async files => {
+			if (this._newNotebooks.has(uri) || files.some(file => isEqual(file.resource, uri) && isEqual(file.uri, uri) && file.isNew.get())) {
 				await this._delete(uri);
 				this._untrack(uri);
 				return;
 			}
-			await file.settled();
-			await this._keepingSaved(uri, () => file.rejectAll());
+			await this._keepingSaved(uri, () => {
+				for (const file of files) {
+					if (file.isNew.get()) {
+						this._removeCell(file);
+					} else {
+						file.rejectAll();
+					}
+				}
+			});
+		});
+	}
+
+	/** Decides about everything that waits in a file on the disk, or in one cell. */
+	private async _decideAll(uri: URI, prepare: (file: AiReviewFile) => Promise<void> | void, decide: (files: readonly AiReviewFile[]) => Promise<void>): Promise<void> {
+		await this._work(uri, async () => {
+			const files = this._tracked.get().map(({ file }) => file).filter(file => file.pending.get() && (isEqual(file.uri, uri) || isEqual(file.resource, uri)));
+			for (const file of files) {
+				await prepare(file);
+			}
+			if (files.length) {
+				await decide(files);
+				await Promise.all(files.filter(file => this.getFile(file.uri) === file).map(file => file.settled()));
+			}
 		});
 	}
 
 	async acceptAll(): Promise<void> {
-		await Promise.all(this.pendingFiles.get().map(file => this.acceptFile(file.uri)));
+		await Promise.all(this.pendingResources.get().map(uri => this.acceptFile(uri)));
 	}
 
 	async rejectAll(): Promise<void> {
-		await Promise.all(this.pendingFiles.get().map(file => this.rejectFile(file.uri)));
+		await Promise.all(this.pendingResources.get().map(uri => this.rejectFile(uri)));
 	}
 
 	private async _decide<T>(uri: URI, decide: (file: AiReviewFile) => Promise<T>): Promise<T | undefined> {
@@ -310,34 +493,87 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	 * unsaved changes stays unsaved: when to save those is up to the user.
 	 */
 	private async _keepingSaved<T>(uri: URI, change: () => T): Promise<T> {
-		const wasDirty = this._textFileService.isDirty(uri);
-		const result = change();
-		if (!wasDirty && this._textFileService.isDirty(uri)) {
+		const resource = resourceOf(uri);
+		const wasDirty = this._isDirty(resource);
+		let result: T;
+		this._isOwnChange = true;
+		try {
+			result = change();
+		} finally {
+			this._isOwnChange = false;
+		}
+		await this._saveUnless(wasDirty, resource);
+		return result;
+	}
+
+	private _isDirty(resource: URI): boolean {
+		return this._notebooks.isNotebook(resource) ? this._notebooks.isDirty(resource) : this._textFileService.isDirty(resource);
+	}
+
+	private async _saveUnless(wasDirty: boolean, uri: URI): Promise<void> {
+		if (!wasDirty && this._isDirty(uri)) {
 			try {
-				await this._textFileService.save(uri, { reason: SaveReason.AUTO, skipSaveParticipants: true });
+				await (this._notebooks.isNotebook(uri)
+					? this._notebooks.save(uri)
+					: this._textFileService.save(uri, { reason: SaveReason.AUTO, skipSaveParticipants: true }));
 			} catch (error) {
 				// It stays unsaved, and the editor shows that.
 				this._logService.warn('[aiReview] could not save', uri.toString(), error);
 			}
 		}
-		return result;
 	}
 
 	// --- which files are followed
 
 	private _work<T>(uri: URI, task: () => Promise<T>): Promise<T> {
-		return this._sequencer.queue(uri.toString(), async () => {
-			this._busy.set(uri, (this._busy.get(uri) ?? 0) + 1);
+		const resource = resourceOf(uri);
+		return this._sequencer.queue(resource.toString(), async () => {
+			this._busy.set(resource, (this._busy.get(resource) ?? 0) + 1);
 			try {
 				return await task();
 			} finally {
-				this._busy.delete(uri);
-				this._releaseDecided(uri);
+				this._busy.delete(resource);
+				for (const { file } of this._tracked.get()) {
+					if (isEqual(file.resource, resource)) {
+						this._releaseDecided(file.uri);
+					}
+				}
+				await this._afterNewNotebook(resource);
 			}
 		});
 	}
 
-	private async _track(uri: URI, by: string, from?: { original: string; isNew: boolean }): Promise<TrackedFile> {
+	/** A notebook the AI created is like any other once nothing in it waits, and of no use when every cell was rejected. */
+	private async _afterNewNotebook(uri: URI): Promise<void> {
+		if (!this._newNotebooks.has(uri) || this.pendingResources.get().some(other => isEqual(other, uri))) {
+			return;
+		}
+		this._newNotebooks.delete(uri);
+		try {
+			const reference = await this._notebooks.resolve(uri);
+			const isEmpty = !reference.object.notebook.cells.length;
+			reference.dispose();
+			if (isEmpty) {
+				await this._delete(uri);
+			}
+		} catch {
+			// It is gone.
+		}
+	}
+
+	/** Follows a cell with what waited for review in it, unless it is not in the notebook any more. */
+	private async _trackCell(notebook: NotebookTextModel, state: IAiReviewCellState, except?: ReadonlySet<string>): Promise<TrackedFile | undefined> {
+		const isMatch = (index: number) => notebook.cells[index]?.getValue().replace(/\r\n/g, '\n') === normalizeEol(state.text) && !this._find(notebook.cells[index].uri) && !except?.has(notebook.cells[index].uri.toString());
+		const index = isMatch(state.index) ? state.index : notebook.cells.findIndex((_, index) => isMatch(index));
+		if (index < 0) {
+			return undefined;
+		}
+		const tracked = await this._track(notebook.cells[index].uri, state.by, state);
+		await tracked.file.settled();
+		return tracked;
+	}
+
+	private async _track(uri: URI, by: string, from?: IPendingState): Promise<TrackedFile> {
 		const reference = await this._textModelService.createModelReference(uri);
 		const existing = this._find(uri);
 		if (existing) {
@@ -351,8 +587,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		const original = this._modelService.createModel(from?.original ?? modified.getValue(), this._languageService.createById(modified.getLanguageId()), originalUri);
 		store.add(toDisposable(() => disposeWhenClosed(original)));
 		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, from?.isNew ?? false, by);
+		if (from?.isRemoved) {
+			file.markRemoved();
+		}
 		const tracked = new TrackedFile(file, reference);
 		store.add(tracked);
+		this._listenToNotebook(uri);
 		store.add(modified.onDidChangeLanguage(() => original.setLanguage(modified.getLanguageId())));
 		// Editors ask for the original by its address; without a reference of ours the first of them to close takes it away.
 		this._keepReference(originalUri, store);
@@ -369,6 +609,57 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		this._stores.set(tracked, store);
 		this._tracked.set([...this._tracked.get(), tracked], undefined);
 		return tracked;
+	}
+
+	/**
+	 * Follows the cells when others take their place: a notebook that changed on the disk, for example because
+	 * it was run there, comes back with new cells.
+	 */
+	private _listenToNotebook(cell: URI): void {
+		const notebook = this._notebooks.getModel(cell);
+		if (!notebook || this._notebookListeners.has(notebook)) {
+			return;
+		}
+		const store = new DisposableStore();
+		this._notebookListeners.set(notebook, store);
+		// The Jupyter extension fills in the metadata of a new cell shortly after it was added, while it is saved
+		// or later. The notebook must not stay unsaved because of that.
+		let hasUserChanges = this._notebooks.isDirty(notebook.uri) && !this._isOwnChange;
+		store.add(this._notebooks.onDidSave(uri => {
+			if (isEqual(uri, notebook.uri) && !this._notebooks.isDirty(uri)) {
+				hasUserChanges = false;
+			}
+		}));
+		store.add(notebook.onDidChangeContent(({ rawEvents }) => {
+			if (this._isOwnChange) {
+				return;
+			}
+			if (!hasUserChanges && rawEvents.every(event => event.kind === NotebookCellsChangeType.ChangeCellMetadata || event.kind === NotebookCellsChangeType.ChangeDocumentMetadata)) {
+				this._work(notebook.uri, () => this._saveUnless(false, notebook.uri));
+			} else if (this._notebooks.isDirty(notebook.uri)) {
+				// It is not when the notebook gets loaded again because it changed on the disk.
+				hasUserChanges = true;
+			}
+		}));
+
+		let cells = notebook.cells.map(cell => cell.uri.toString());
+		store.add(notebook.onDidChangeContent(() => {
+			const before = cells;
+			cells = notebook.cells.map(cell => cell.uri.toString());
+			const gone = this._tracked.get().map(({ file }) => file).filter(file => !isEqual(file.uri, file.resource) && isEqual(file.resource, notebook.uri) && this._notebooks.indexOf(file.uri) < 0);
+			for (const file of gone) {
+				const state = file.pending.get() ? this._cellState(file) : undefined;
+				this._untrack(file.uri);
+				if (state) {
+					// Not one of the cells that were there all the time: then this one was deleted.
+					this._work(notebook.uri, async () => { await this._trackCell(notebook, { ...state, index: before.indexOf(file.uri.toString()) }, new Set(before)); });
+				}
+			}
+		}));
+		store.add(notebook.onWillDispose(() => {
+			store.dispose();
+			this._notebookListeners.delete(notebook);
+		}));
 	}
 
 	private async _keepReference(uri: URI, store: DisposableStore): Promise<void> {
@@ -391,26 +682,32 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	private _releaseDecided(uri: URI): void {
 		const tracked = this._find(uri);
-		if (tracked && !this._busy.has(uri) && !tracked.file.pending.get()) {
+		if (tracked && !this._busy.has(tracked.file.resource) && !tracked.file.pending.get()) {
 			tracked.release();
 		}
 	}
 
+	/** Forgets a file with, for a notebook, its cells. */
 	private _untrack(uri: URI): void {
-		const tracked = this._find(uri);
-		if (tracked) {
-			this._tracked.set(this._tracked.get().filter(other => other !== tracked), undefined);
-			const store = this._stores.get(tracked);
-			this._stores.delete(tracked);
-			store?.dispose();
+		const removed = this._tracked.get().filter(({ file }) => isEqual(file.uri, uri) || isEqual(file.resource, uri));
+		if (removed.length) {
+			this._tracked.set(this._tracked.get().filter(tracked => !removed.includes(tracked)), undefined);
+			for (const tracked of removed) {
+				const store = this._stores.get(tracked);
+				this._stores.delete(tracked);
+				store?.dispose();
+			}
 		}
 	}
 
 	private async _onDidRunFileOperation(event: WorkingCopyFileEvent): Promise<void> {
 		if (event.operation === FileOperation.DELETE) {
 			for (const { target } of event.files) {
-				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, target))) {
+				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.resource, target))) {
 					this._untrack(file.uri);
+				}
+				for (const uri of [...this._newNotebooks].filter(uri => isEqualOrParent(uri, target))) {
+					this._newNotebooks.delete(uri);
 				}
 			}
 		} else if (event.operation === FileOperation.MOVE) {
@@ -418,13 +715,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				if (!source) {
 					continue;
 				}
-				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, source))) {
-					const from = file.pending.get() ? { original: file.original.getValue(), isNew: file.isNew.get() } : undefined;
-					const moved = isEqual(file.uri, source) ? target : joinPath(target, relativePath(source, file.uri)!);
-					this._untrack(file.uri);
-					if (from) {
-						await this._track(moved, file.by, from);
-					}
+				const files = this._tracked.get().map(({ file }) => file).filter(file => isEqualOrParent(file.resource, source));
+				const stored = files.filter(file => file.pending.get()).map(file => this._stored(file));
+				files.forEach(file => this._untrack(file.uri));
+				for (const entry of stored) {
+					const uri = URI.revive(entry.uri);
+					this._newNotebooks.delete(uri);
+					await this._load({ ...entry, uri: isEqual(uri, source) ? target : joinPath(target, relativePath(source, uri)!) });
 				}
 			}
 		}
@@ -432,7 +729,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	private _onDidFilesChange(event: FileChangesEvent): void {
 		for (const { file } of this._tracked.get()) {
-			if (event.contains(file.uri, FileChangeType.DELETED)) {
+			if (event.contains(file.resource, FileChangeType.DELETED)) {
 				this._forgetWhenGone(file);
 			}
 		}
@@ -441,21 +738,42 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	/** Some tools replace a file by deleting and creating it, so a deleted file gets a moment to come back. */
 	private async _forgetWhenGone(file: AiReviewFile): Promise<void> {
 		await timeout(1000);
-		if (this.getFile(file.uri) === file && !(await this._fileService.exists(file.uri)) && this.getFile(file.uri) === file) {
+		if (this.getFile(file.uri) === file && !(await this._fileService.exists(file.resource)) && this.getFile(file.uri) === file) {
 			this._untrack(file.uri);
 		}
 	}
 
 	// --- between sessions
 
+	private _stored(file: IAiReviewFile): IStoredFile {
+		return isEqual(file.uri, file.resource)
+			? { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), by: file.by }
+			: { uri: file.resource.toJSON(), original: '', isNew: this._newNotebooks.has(file.resource), by: file.by, cell: this._cellState(file) };
+	}
+
+	/** Follows what `_stored` returned. */
+	private async _load(entry: IStoredFile): Promise<TrackedFile | undefined> {
+		const uri = URI.revive(entry.uri);
+		if (!entry.cell) {
+			return this._track(uri, entry.by, entry);
+		}
+		// The way to open a notebook hides why it failed.
+		await this._fileService.stat(uri);
+		const reference = await this._notebooks.resolve(uri);
+		try {
+			const tracked = await this._trackCell(reference.object.notebook, entry.cell);
+			if (tracked && entry.isNew) {
+				this._newNotebooks.add(uri);
+			}
+			return tracked;
+		} finally {
+			reference.dispose();
+		}
+	}
+
 	private _save(): void {
 		this._saveScheduler.cancel();
-		const files: IStoredFile[] = this.pendingFiles.get().map(file => ({
-			uri: file.uri.toJSON(),
-			original: file.original.getValue(),
-			isNew: file.isNew.get(),
-			by: file.by,
-		}));
+		const files = this.pendingFiles.get().map(file => this._stored(file));
 		files.push(...this._notRestored);
 		if (files.length) {
 			this._storageService.store(storageKey, JSON.stringify(files), StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -473,9 +791,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		await Promise.all(stored.map(async entry => {
 			const uri = URI.revive(entry.uri);
 			try {
-				const { file } = await this._track(uri, entry.by, entry);
-				await file.settled();
-				this._releaseDecided(uri);
+				const tracked = await this._load(entry);
+				if (tracked) {
+					await tracked.file.settled();
+					this._releaseDecided(tracked.file.uri);
+				}
 			} catch (error) {
 				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
 					this._logService.warn('[aiReview] could not restore', uri.toString(), error);
@@ -487,7 +807,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}));
 		// They are ready in any order; the user goes through them in the order of the edits.
 		const order = (tracked: TrackedFile) => {
-			const index = stored.findIndex(entry => isEqual(URI.revive(entry.uri), tracked.file.uri));
+			const index = stored.findIndex(entry => isEqual(URI.revive(entry.uri), tracked.file.resource));
 			return index < 0 ? stored.length : index;
 		};
 		this._tracked.set(this._tracked.get().slice().sort((a, b) => order(a) - order(b)), undefined);
