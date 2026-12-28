@@ -24,6 +24,7 @@ import { IFilterResult, IGroupFilter, IKeybindingsEditorModel, ISearchResultGrou
 import { FOLDER_SCOPES, WORKSPACE_SCOPES } from '../../configuration/common/configuration.js';
 import { createValidator } from './preferencesValidation.js';
 import { isString } from '../../../../base/common/types.js';
+import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 
 export const nullRange: IRange = { startLineNumber: -1, startColumn: -1, endLineNumber: -1, endColumn: -1 };
 function isNullRange(range: IRange): boolean { return range.startLineNumber === -1 && range.startColumn === -1 && range.endLineNumber === -1 && range.endColumn === -1; }
@@ -437,6 +438,29 @@ export class WorkspaceConfigurationEditorModel extends SettingsEditorModel {
 
 }
 
+/** The settings that only the built-in chat and the Agents window read. */
+const builtInChatSettings = new RegExp(`^(?:${[
+	'chat',
+	'inlineChat',
+	'mcp',
+	'agents',
+	'agentHost',
+	'sessions',
+	'github\\.copilot',
+	'dictation\\.experimental\\.llmCleanup\\w*',
+	'extensions\\.supportAgentsWindow',
+	'imageCarousel\\.chat',
+	'testing\\.chat',
+	'terminal\\.integrated\\.agentHostProfile',
+	'workbench\\.agentFirst',
+	'workbench\\.browser\\.(?:enableChatTools|sendElementsToChat)',
+	'workbench\\.commandPalette\\.(?:showAskInChat|experimental\\.askChatLocation)',
+	'workbench\\.editor\\.markdownDefaultEditorInAgentsWindow',
+	'accessibility\\.(?:chat|openChatEditedFiles|verboseChatProgressUpdates)',
+	'accessibility\\.signals\\.(?:chat|voice)\\w*',
+	'accessibility\\.verbosity\\.\\w*(?:[Cc]hat|[Aa]gents)\\w*',
+].join('|')})(?:\\.|$)`);
+
 export class DefaultSettings extends Disposable {
 
 	private _allSettingsGroups: ISettingsGroup[] | undefined;
@@ -454,7 +478,7 @@ export class DefaultSettings extends Disposable {
 	) {
 		super();
 		this._register(configurationService.onDidChangeConfiguration(e => {
-			if (e.source === ConfigurationTarget.DEFAULT) {
+			if (e.source === ConfigurationTarget.DEFAULT || e.affectsConfiguration(ChatAIDisabledSettingId)) {
 				this.reset();
 				this._onDidChange.fire();
 			}
@@ -513,6 +537,15 @@ export class DefaultSettings extends Disposable {
 			const policyConfiguration = excludedConfigurations[policyKey];
 			if (policyConfiguration) {
 				allConfigurations[policyKey] = policyConfiguration;
+			}
+		}
+
+		// Settings of the built-in chat do nothing while it is turned off
+		if (this.configurationService.getValue(ChatAIDisabledSettingId) === true) {
+			for (const key of Object.keys(allConfigurations)) {
+				if (builtInChatSettings.test(key)) {
+					delete allConfigurations[key];
+				}
 			}
 		}
 

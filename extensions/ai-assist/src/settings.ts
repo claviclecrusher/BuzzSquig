@@ -38,6 +38,16 @@ export interface ModelPick extends ModelChoice {
 const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
 const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
 
+/** The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, else the provider and the id. */
+function modelLabel(provider: Provider, model: string): string {
+	const claude = provider === 'claude' ? /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(model) : null;
+	if (claude) {
+		const [, family, major, minor] = claude;
+		return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+	}
+	return `${providerNames[provider]} · ${model}`;
+}
+
 /** Settings, stored API keys and the list of models on offer. */
 export class Settings {
 
@@ -110,7 +120,7 @@ export class Settings {
 		const out: ModelChoice[] = [];
 		const add = (provider: Provider, models: string[]) => {
 			for (const model of models) {
-				out.push({ id: `${provider}:${model}`, provider, model, label: `${providerNames[provider]} · ${model}` });
+				out.push({ id: `${provider}:${model}`, provider, model, label: modelLabel(provider, model) });
 			}
 		};
 		add('claude', this.configured('claude'));
