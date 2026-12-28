@@ -26,7 +26,7 @@ jobs:
         with:
           name: buzzsquig-windows-x64
           path: packages
-          run-id: 52345880076
+          run-id: 52351553372
           github-token: ${{ github.token }}
 
       - name: Download the server
@@ -34,7 +34,7 @@ jobs:
         with:
           name: buzzsquig-server-linux-x64
           path: packages
-          run-id: 52345880076
+          run-id: 52351553372
           github-token: ${{ github.token }}
 
       - name: Start an SSH server in Ubuntu 20.04
