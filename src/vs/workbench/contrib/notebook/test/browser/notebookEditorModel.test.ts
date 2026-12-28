@@ -5,7 +5,9 @@
 
 import assert from 'assert';
 import { bufferToStream, VSBuffer, VSBufferReadableStream } from '../../../../../base/common/buffer.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Mimes } from '../../../../../base/common/mime.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -18,9 +20,10 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { CellKind, IOutputDto, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
+import { CellEditType, CellKind, IOutputDto, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
 import { NotebookFileWorkingCopyModel } from '../../common/notebookEditorModel.js';
 import { INotebookSerializer, INotebookService, SimpleNotebookProviderInfo } from '../../common/notebookService.js';
+import { INotebookLoggingService } from '../../common/notebookLoggingService.js';
 import { setupInstantiationService } from './testNotebookEditor.js';
 import { SnapshotContext } from '../../../../services/workingCopy/common/fileWorkingCopy.js';
 
@@ -219,6 +222,39 @@ suite('NotebookFileWorkingCopyModel', function () {
 			await model.snapshot(SnapshotContext.Save, CancellationToken.None);
 			assert.strictEqual(callCount, 1);
 		}
+	});
+
+	test('a change made while the notebook is being read from its file is kept', async function () {
+		const notebook = instantiationService.createInstance(NotebookTextModel,
+			'notebook',
+			URI.file('test'),
+			['a', 'b'].map(source => ({ cellKind: CellKind.Code, language: 'foo', mime: 'foo', source, outputs: [] })),
+			{},
+			{ transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false }
+		);
+		disposables.add(notebook);
+		const read = new DeferredPromise<NotebookData>();
+		const model = disposables.add(new NotebookFileWorkingCopyModel(
+			notebook,
+			mockNotebookService(notebook,
+				new class extends mock<INotebookSerializer>() {
+					override options = notebook.transientOptions;
+					override dataToNotebook() {
+						return read.p;
+					}
+				}
+			),
+			configurationService,
+			telemetryService,
+			instantiationService.get(INotebookLoggingService)
+		));
+
+		const update = model.update(bufferToStream(VSBuffer.fromString('')), CancellationToken.None);
+		notebook.applyEdits([{ editType: CellEditType.Replace, index: 1, count: 1, cells: [] }], true, undefined, () => undefined, undefined, true);
+		read.complete({ metadata: {}, cells: ['a', 'b'].map(source => ({ cellKind: CellKind.Code, language: 'foo', mime: 'foo', source, outputs: [] })) });
+
+		await assert.rejects(update, isCancellationError);
+		assert.deepStrictEqual(notebook.cells.map(cell => cell.getValue()), ['a']);
 	});
 
 	test('Notebooks with outputs beyond the size threshold will throw for backup snapshots', async function () {

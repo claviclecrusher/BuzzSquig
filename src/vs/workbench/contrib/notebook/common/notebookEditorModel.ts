@@ -18,7 +18,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { IRevertOptions, ISaveOptions, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorModel } from '../../../common/editor/editorModel.js';
 import { NotebookTextModel } from './model/notebookTextModel.js';
-import { INotebookEditorModel, INotebookLoadOptions, IResolvedNotebookEditorModel, NotebookCellsChangeType, NotebookSetting } from './notebookCommon.js';
+import { INotebookEditorModel, INotebookLoadOptions, IResolvedNotebookEditorModel, NotebookCellsChangeType, NotebookData, NotebookSetting } from './notebookCommon.js';
 import { INotebookLoggingService } from './notebookLoggingService.js';
 import { INotebookSerializer, INotebookService, SimpleNotebookProviderInfo } from './notebookService.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
@@ -154,7 +154,7 @@ export class SimpleNotebookEditorModel extends EditorModel implements INotebookE
 			}));
 		} else {
 			await this._workingCopyManager.resolve(this.resource, {
-				reload: {
+				reload: options?.joinReload ? undefined : {
 					async: !options?.forceReadFromFile,
 					force: options?.forceReadFromFile
 				},
@@ -303,12 +303,24 @@ export class NotebookFileWorkingCopyModel extends Disposable implements IStoredF
 	}
 
 	async update(stream: VSBufferReadableStream, token: CancellationToken): Promise<void> {
-		const serializer = await this.getNotebookSerializer();
+		// Reading the notebook takes a while. A cell that is changed, added or removed meanwhile must not be lost.
+		let changedMeanwhile = false;
+		const listener = this._notebookModel.onDidChangeContent(({ rawEvents }) => {
+			changedMeanwhile ||= rawEvents.some(event => !event.transient && (event.kind === NotebookCellsChangeType.ChangeCellContent || event.kind === NotebookCellsChangeType.ModelChange || event.kind === NotebookCellsChangeType.Move));
+		});
 
-		const bytes = await streamToBuffer(stream);
-		const data = await serializer.dataToNotebook(bytes);
+		let serializer: INotebookSerializer;
+		let data: NotebookData;
+		try {
+			serializer = await this.getNotebookSerializer();
 
-		if (token.isCancellationRequested) {
+			const bytes = await streamToBuffer(stream);
+			data = await serializer.dataToNotebook(bytes);
+		} finally {
+			listener.dispose();
+		}
+
+		if (token.isCancellationRequested || changedMeanwhile) {
 			throw new CancellationError();
 		}
 

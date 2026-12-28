@@ -815,6 +815,10 @@ export interface INotebookLoadOptions {
 	 */
 	forceReadFromFile?: boolean;
 	/**
+	 * Only wait until the model is not being loaded again any more, and do not load it once more.
+	 */
+	readonly joinReload?: boolean;
+	/**
 	 * If provided, the size of the file will be checked against the limits
 	 * and an error will be thrown if any limit is exceeded.
 	 */
