@@ -3,13 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
+import { raceTimeout, RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
 import { distinct, equals } from '../../../../base/common/arrays.js';
+import { isWeb } from '../../../../base/common/platform.js';
 import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
@@ -27,6 +28,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
+import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
 import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
@@ -137,6 +139,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	/** Work on one file at a time. */
 	private readonly _sequencer = new SequencerByKey<string>();
+	/** What is being changed and saved now, or waits for that. */
+	private readonly _works = new Set<Promise<unknown>>();
 	/** Files with work under way; they stay loaded. */
 	private readonly _busy = new ResourceMap<number>();
 	private readonly _restored: Promise<void>;
@@ -159,12 +163,22 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IDialogService private readonly _dialogService: IDialogService,
+		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
 		this._notebooks = this._instantiationService.createInstance(AiReviewNotebooks);
 		this._register(this._textModelService.registerTextModelContentProvider(aiReviewOriginalScheme, this));
 		this._register(this._workingCopyFileService.onDidRunWorkingCopyFileOperation(event => event.waitUntil(this._onDidRunFileOperation(event))));
 		this._register(this._fileService.onDidFilesChange(event => this._onDidFilesChange(event)));
+
+		// A file that is just being saved would count as unsaved and come back that way in the next window, where
+		// decisions then leave it unsaved. Without a connection the save does not end: the window closes anyway.
+		// A browser does not wait.
+		this._register(lifecycleService.onBeforeShutdown(event => {
+			if (!isWeb && this._works.size) {
+				event.veto(raceTimeout(Promise.allSettled(this._works), 3000).then(() => false), 'veto.aiReview');
+			}
+		}));
 
 		this._saveScheduler = this._register(new RunOnceScheduler(() => this._save(), 300));
 		this._restored = this._restore();
@@ -654,7 +668,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	private _work<T>(uri: URI, task: () => Promise<T>): Promise<T> {
 		const resource = resourceOf(uri);
-		return this._sequencer.queue(resource.toString(), async () => {
+		const work = this._sequencer.queue(resource.toString(), async () => {
 			this._busy.set(resource, (this._busy.get(resource) ?? 0) + 1);
 			try {
 				if (this._notebooks.isNotebook(resource)) {
@@ -671,6 +685,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				await this._afterNewNotebook(resource);
 			}
 		});
+		this._works.add(work);
+		const done = () => this._works.delete(work);
+		work.then(done, done);
+		return work;
 	}
 
 	/** A notebook the AI created is like any other once nothing in it waits, and of no use when every cell was rejected. */

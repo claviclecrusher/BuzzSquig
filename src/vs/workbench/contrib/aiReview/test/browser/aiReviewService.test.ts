@@ -24,8 +24,11 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { IUndoRedoService } from '../../../../../platform/undoRedo/common/undoRedo.js';
+import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { TextModelResolverService } from '../../../../services/textmodelResolver/common/textModelResolverService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { NotebookTextModel } from '../../../notebook/common/model/notebookTextModel.js';
 import { CellEditType, CellKind, CellUri, ICellDto2, IResolvedNotebookEditorModel } from '../../../notebook/common/notebookCommon.js';
 import { INotebookExecutionStateService } from '../../../notebook/common/notebookExecutionStateService.js';
@@ -202,6 +205,31 @@ suite('AiReviewService', () => {
 			files.onWrite = undefined;
 		});
 		assert.deepStrictEqual(stored, [1]);
+	});
+
+	test('closing the window waits for a file that is being saved', async () => {
+		const { write, files, inWindow, instantiationService } = setup();
+		await write(text);
+		const lifecycleService = instantiationService.get(ILifecycleService) as TestLifecycleService;
+		const textFileService = instantiationService.get(ITextFileService);
+		const vetos: (boolean | Promise<boolean>)[] = [];
+		const close = () => lifecycleService.fireBeforeShutdown({ reason: ShutdownReason.CLOSE, veto: (value, id) => id === 'veto.aiReview' && vetos.push(value), finalVeto: () => { } });
+		await inWindow(async service => {
+			const wasDirty: boolean[] = [];
+			const writing = new Promise<void>(resolve => files.onWrite = () => {
+				wasDirty.push(textFileService.isDirty(uri));
+				close();
+				resolve();
+			});
+			const edited = edit(service, 2, 'two', 'TWO');
+			await writing;
+			files.onWrite = undefined;
+			const veto = await vetos[0];
+			wasDirty.push(textFileService.isDirty(uri));
+			await edited;
+			close();
+			assert.deepStrictEqual({ wasDirty, veto, vetos: vetos.length }, { wasDirty: [true, false], veto: false, vetos: 1 });
+		});
 	});
 
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {
