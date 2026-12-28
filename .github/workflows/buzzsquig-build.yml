@@ -305,6 +305,9 @@ jobs:
           chmod 600 /home/tester/.ssh/authorized_keys
           ssh-keygen -A
           printf 'Port 2222\nListenAddress 127.0.0.1\nPasswordAuthentication yes\nUsePAM yes\n' > /etc/ssh/sshd_config
+          # /run is empty again when the distribution starts the next time
+          printf '#!/bin/sh\nmkdir -p /run/sshd\nexec /usr/sbin/sshd -D -e\n' > /usr/local/bin/start-sshd
+          chmod +x /usr/local/bin/start-sshd
           '@
           $script = $script.Replace('PASSWORD', $password).Replace('PUBLICKEY', (Get-Content "$env:RUNNER_TEMP\key.pub")).Replace("`r", '')
           [IO.File]::WriteAllText("$env:RUNNER_TEMP\setup.sh", $script + "`n")
@@ -326,12 +329,16 @@ jobs:
         shell: pwsh
         run: |
           # WSL ends a distribution without a foreground process, and the runner ends the processes of a step with it
-          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/sbin/sshd', '-D', '-e' -RedirectStandardError sshd.log
+          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/local/bin/start-sshd' -RedirectStandardError sshd.log
+          for ($i = 0; -not (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue); $i++) {
+            if ($i -eq 10) { Get-Content sshd.log; throw "the SSH server does not answer" }
+            Start-Sleep 1
+          }
           $server = '--server', 'packages/buzzsquig-server-linux-x64.tar.gz', '--port', '2222', '--user', 'tester', '--key', "$env:RUNNER_TEMP\key"
           node extensions/open-remote-ssh/test/e2e/run.mts --app $env:EDITOR_EXE @server --password $env:SSH_TEST_PASSWORD --out ssh-test
           $connection = $LASTEXITCODE
           node extensions/ai-assist/test/e2e/packaged.mts --app $env:EDITOR_EXE @server --out ai-ssh-test
-          if ($connection -ne 0 -or $LASTEXITCODE -ne 0) { throw "failed" }
+          if ($connection -ne 0 -or $LASTEXITCODE -ne 0) { Get-Content sshd.log -Tail 30; throw "failed" }
 
       # Scripts are not allowed, as Windows has it without any settings.
       - name: Test AI Assist on Windows
