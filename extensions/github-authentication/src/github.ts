@@ -9,7 +9,6 @@ import { Keychain } from './common/keychain';
 import { GitHubServer, IGitHubServer, IGitHubToken } from './githubServer';
 import { EntraTokenExchangeError, EntraTokenExchangeFailure, IEntraRenewedToken } from './entraTokenExchange';
 import { PromiseAdapter, arrayEquals, promiseFromEvent } from './common/utils';
-import { ExperimentationTelemetry } from './common/experimentationService';
 import { Log } from './common/logger';
 import { AccountLinks, gitHubAccountsNamedBy, IAccountLink } from './common/accountLinks';
 import { SecretStorageMemento } from './common/secretStorageMemento';
@@ -175,7 +174,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	private readonly _logger: Log;
 	private readonly _githubServer: IGitHubServer;
 	private readonly _microsoft: MicrosoftAuthentication;
-	private readonly _telemetryReporter: ExperimentationTelemetry;
+	private readonly _telemetryReporter: TelemetryReporter;
 	private readonly _keychain: Keychain;
 	private readonly _accountLinks: AccountLinks;
 	private readonly _accountLabelSuffix: string | undefined;
@@ -222,7 +221,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		storageKey?: string
 	) {
 		const { aiKey } = context.extension.packageJSON as { name: string; version: string; aiKey: string };
-		this._telemetryReporter = new ExperimentationTelemetry(context, new TelemetryReporter(aiKey));
+		this._telemetryReporter = new TelemetryReporter(aiKey);
 
 		const type = ghesUri ? AuthProviderType.githubEnterprise : AuthProviderType.github;
 		this._accountLabelSuffix = ghesUri ? ` - ${ghesUri.authority}${ghesUri.path.replace(/\/+$/, '')}` : undefined;

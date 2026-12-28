@@ -63,6 +63,10 @@ const isCI = !!process.env['CI'] || !!process.env['BUILD_ARTIFACTSTAGINGDIRECTOR
 const useCdnSourceMapsForPackagingTasks = isCI;
 const stripSourceMapsInPackagingTasks = isCI;
 
+// Chromium translations to package: English and the languages that have a display language pack.
+// Chromium uses `en-US` for every other language.
+const chromiumLocales = ['en-US', 'en-GB', 'cs', 'de', 'es', 'es-419', 'fr', 'hu', 'it', 'ja', 'ko', 'pl', 'pt-BR', 'pt-PT', 'ru', 'tr', 'zh-CN', 'zh-TW'];
+
 const coreCIOutBuildTask = task.series(
 	checkApiProposalNamesTask,
 	copyCodiconsTask,
@@ -378,6 +382,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 				'!version',
 				...(platform === 'darwin' ? ['!**/Contents/Applications', '!**/Contents/Applications/**'] : []),
 				...(platform === 'win32' ? ['!**/electron_proxy.exe'] : []),
+				...(platform === 'darwin' ? [] : ['!**/locales/*.pak', ...chromiumLocales.map(locale => `**/locales/${locale}.pak`)]),
 			], { dot: true }));
 
 		if (platform === 'linux') {

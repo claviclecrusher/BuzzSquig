@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { ExperimentationTelemetry } from './common/experimentationService';
+import TelemetryReporter from '@vscode/extension-telemetry';
 import { AuthProviderType, UriEventHandler } from './github';
 import { Log } from './common/logger';
 import { isSupportedClient, isSupportedTarget } from './common/env';
@@ -70,7 +70,7 @@ export class GitHubServer implements IGitHubServer {
 
 	constructor(
 		private readonly _logger: Log,
-		private readonly _telemetryReporter: ExperimentationTelemetry,
+		private readonly _telemetryReporter: TelemetryReporter,
 		private readonly _uriHandler: UriEventHandler,
 		private readonly _extensionKind: vscode.ExtensionKind,
 		microsoft: IMicrosoftAuthentication,

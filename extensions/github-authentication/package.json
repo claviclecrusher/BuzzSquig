@@ -98,8 +98,7 @@
     "vscode:prepublish": "pnpm run compile"
   },
   "dependencies": {
-    "@vscode/extension-telemetry": "^0.9.8",
-    "vscode-tas-client": "^0.1.84"
+    "@vscode/extension-telemetry": "^0.9.8"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
