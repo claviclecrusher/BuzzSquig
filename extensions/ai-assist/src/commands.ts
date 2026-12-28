@@ -26,14 +26,24 @@ export interface CommandResult {
 
 const isWindows = process.platform === 'win32';
 
+/** Without this, text outside ASCII comes in the code page of the console. */
+const powerShellStart = '[Console]::OutputEncoding = [Text.Encoding]::UTF8';
+/**
+ * PowerShell itself ends with 0 also when a command was not found or a cmdlet failed. A program that only
+ * wrote to a redirected error output (2>&1) counts as failed for `$?`, too, but is not.
+ */
+const powerShellEnd = `$aiFailed = -not $?
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($aiFailed -and -not ($LASTEXITCODE -eq 0 -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*')) { exit 1 }`;
+
 /** The shell that runs the commands. */
 function shell(): { readonly name: string; readonly path: string; args(command: string): string[] } {
 	if (isWindows) {
 		return {
 			name: 'Windows PowerShell',
 			path: 'powershell.exe',
-			// Without the encoding, text outside ASCII comes in the code page of the console.
-			args: command => ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${command}\nif ($LASTEXITCODE) { exit $LASTEXITCODE }`],
+			// Without the execution policy Windows refuses npm and other tools that are scripts. The user agreed to the command.
+			args: command => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${powerShellStart}\n${command}\n${powerShellEnd}`],
 		};
 	}
 	const path = /\/(bash|zsh)$/.test(vscode.env.shell) ? vscode.env.shell : '/bin/sh';

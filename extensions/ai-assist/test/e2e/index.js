@@ -200,7 +200,7 @@ async function commands() {
 	const results = lastResults(requests.slice(0, -1));
 	assert.deepStrictEqual({ results, skipped: await exists(file('skipped')), timedOut: lastResults(requests) }, {
 		results: [
-			`Exit code 3.\nout clean\nerr\n${file('').fsPath.replace(/\/$/, '')}`,
+			`Exit code 3.\nout clean\nerr\n${file('').fsPath.replace(/[\\/]$/, '')}`,
 			'The user did not let this command run. Go on without it, or say what you need it for.',
 		],
 		skipped: false,

@@ -7,9 +7,9 @@
 // chat completions, both streamed), then the editor from this repository on a scratch workspace
 // with index.js as its extension test. No real model is called and no key is needed.
 //
-//   node extensions/ai-assist/test/e2e/run.mjs [--show]     (after `pnpm run compile`)
+//   node extensions/ai-assist/test/e2e/run.mjs [--show] [--app <built editor>]     (after `pnpm run compile`)
 //
-// Without --show the editor runs without a window.
+// Without --show the editor runs without a window. With --app it is a packaged one instead of this repository.
 
 import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -19,6 +19,8 @@ import { startMockServer } from './mock.mjs';
 
 const here = import.meta.dirname;
 const root = path.resolve(here, '../../../..');
+
+const isWindows = process.platform === 'win32';
 
 // What the "model" does for each message, by how many tool results it has seen since.
 const claudeScripts = {
@@ -37,10 +39,14 @@ const claudeScripts = {
 	],
 	'Run the tests': [
 		[
-			{ tool: 'run_command', input: { command: 'echo "out ${VSCODE_PID:-clean}"; echo err >&2; pwd; exit 3' } },
-			{ tool: 'run_command', input: { command: 'touch skipped' } },
+			{ tool: 'run_command', input: {
+				command: isWindows
+					? '"out $(if ($env:VSCODE_PID) { $env:VSCODE_PID } else { "clean" })"; "err"; (Get-Location).Path; exit 3'
+					: 'echo "out ${VSCODE_PID:-clean}"; echo err >&2; pwd; exit 3',
+			} },
+			{ tool: 'run_command', input: { command: isWindows ? 'New-Item skipped' : 'touch skipped' } },
 		],
-		[{ tool: 'run_command', input: { command: 'sleep 60 & sleep 60', timeout_seconds: 1 } }],
+		[{ tool: 'run_command', input: { command: isWindows ? 'cmd /c "ping -n 60 127.0.0.1 > nul"' : 'sleep 60 & sleep 60', timeout_seconds: 1 } }],
 		[{ text: 'Done.' }],
 	],
 	'Take your time': [
@@ -97,7 +103,8 @@ fs.mkdirSync(path.join(workspace, 'generated'));
 fs.writeFileSync(path.join(workspace, 'generated', 'bundle.js'), 'greet(greet);\n');
 
 const show = process.argv.includes('--show');
-const child = spawn(path.join(root, 'scripts', 'code.sh'), [
+const app = process.argv.includes('--app') ? path.resolve(process.argv[process.argv.indexOf('--app') + 1]) : path.join(root, 'scripts', 'code.sh');
+const child = spawn(app, [
 	workspace,
 	`--extensionDevelopmentPath=${here}`,
 	`--extensionTestsPath=${path.join(here, 'index.js')}`,
@@ -110,7 +117,7 @@ const child = spawn(path.join(root, 'scripts', 'code.sh'), [
 	'--use-inmemory-secretstorage',
 	// A development build has no setuid sandbox helper.
 	'--no-sandbox',
-	...(show ? [] : ['--ozone-platform=headless', '--disable-gpu']),
+	...(show || isWindows ? [] : ['--ozone-platform=headless', '--disable-gpu']),
 ], {
 	stdio: 'inherit',
 	env: { ...process.env, ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_BASE_URL: mock, AI_ASSIST_E2E_MOCK: mock },

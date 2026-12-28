@@ -177,7 +177,6 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (old?.length) {
 			this.history = old;
 			await this.save();
-			await this.context.workspaceState.update(currentKey, this.chat);
 		} else {
 			this.history = await this.store.load<ChatMessage>(this.chat) ?? [];
 		}
@@ -252,9 +251,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}));
 	}
 
-	private save(chat = this.chat, history = this.history): Promise<void> {
+	private async save(chat = this.chat, history = this.history): Promise<void> {
+		if (!history.length) {
+			return;
+		}
+		if (chat === this.chat && this.context.workspaceState.get(currentKey) !== chat) {
+			// The first conversation of a workspace: the next start shows it again.
+			await this.context.workspaceState.update(currentKey, chat);
+		}
 		const first = history.find(message => message.role === 'user');
-		return history.length ? this.store.save(chat, (first?.content ?? '').replace(/\s+/g, ' ').slice(0, 80), history) : Promise.resolve();
+		await this.store.save(chat, (first?.content ?? '').replace(/\s+/g, ' ').slice(0, 80), history);
 	}
 
 	/** Shows the panel and puts the cursor in its input box. */

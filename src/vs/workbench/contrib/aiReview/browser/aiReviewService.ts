@@ -485,6 +485,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			this._notRestored = this._notRestored.filter(other => other !== entry);
 			this._saveScheduler.schedule();
 		}));
+		// They are ready in any order; the user goes through them in the order of the edits.
+		const order = (tracked: TrackedFile) => {
+			const index = stored.findIndex(entry => isEqual(URI.revive(entry.uri), tracked.file.uri));
+			return index < 0 ? stored.length : index;
+		};
+		this._tracked.set(this._tracked.get().slice().sort((a, b) => order(a) - order(b)), undefined);
 	}
 }
 
