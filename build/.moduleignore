@@ -173,6 +173,26 @@ prebuild-install/**/*
 
 # other node modules
 
+# Source maps of ES modules and CommonJS files (`*.js.map` is left out by the packaging tasks)
+**/*.mjs.map
+**/*.cjs.map
+**/*.ts.map
+
+# Telemetry client: only loaded when product.json configures a telemetry key, which BuzzSquig does not
+@microsoft/1ds-core-js/**
+@microsoft/1ds-post-js/**
+@microsoft/applicationinsights-core-js/**
+@microsoft/applicationinsights-shims/**
+@microsoft/dynamicproto-js/**
+
+# The icon font is copied to `out` at build time
+@vscode/codicons/dist/**
+@vscode/codicons/src/**
+@vscode/codicons/*.png
+
+# User interfaces of the Playwright command line tools (trace viewer, reports, recorder, dashboard)
+playwright-core/lib/vite/**
+
 **/docs/**
 **/example/**
 **/examples/**
