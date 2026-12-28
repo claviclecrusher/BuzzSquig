@@ -89,6 +89,19 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		return this._applyToModified('edit', [{ range, text: newText }])[0];
 	}
 
+	/** Goes back to an earlier state. Undo takes that back. */
+	restore(text: string, original: string, isNew: boolean): void {
+		if (this._originalIsStale) {
+			this._setOriginal(this.modified.getValue());
+		}
+		this._applyToModified('edit', [{ range: this.modified.getFullModelRange(), text }]);
+		this._setOriginal(original);
+		this._isNew.set(isNew, undefined);
+		this._storeOriginal('edit');
+		this._edit = this._coarseEdit();
+		this._updateDiff();
+	}
+
 	acceptHunk(hunk: DetailedLineRangeMapping): boolean {
 		if (!this._hunks.get().includes(hunk)) {
 			return false;

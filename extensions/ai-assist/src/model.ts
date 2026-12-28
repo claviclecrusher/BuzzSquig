@@ -33,9 +33,20 @@ export interface ToolOutcome {
 	readonly text: string;
 }
 
+/** A picture the user attached, base64 encoded. */
+export interface ChatImage {
+	readonly mediaType: ImageType;
+	readonly data: string;
+}
+
+export const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+export type ImageType = typeof imageTypes[number];
+
 export interface ChatTurn {
 	readonly role: 'user' | 'assistant';
 	readonly content: string;
+	/** User turns only. */
+	readonly images?: readonly ChatImage[];
 }
 
 export interface LoopRequest {
@@ -47,13 +58,17 @@ export interface LoopRequest {
 	readonly turns: readonly ChatTurn[];
 	readonly tools: readonly ToolDefinition[];
 	readonly maxRounds: number;
+	/** Runs a tool call whose input passed `checkInput`. */
 	runTool(name: string, input: ToolInput): Promise<ToolOutcome>;
-	/** A short line for the user about a tool call that is starting. */
-	describeTool(name: string, input: ToolInput): string;
+	/** What the user wrote while the model was working, if anything. Asked for between two rounds. */
+	takeMessage(): ChatTurn | undefined;
 	onText(delta: string): void;
+	/** A remark of the model between tool calls about what it is doing, piece by piece. */
+	onProgress(delta: string): void;
 	onStatus(text: string): void;
 	onNotice(text: string): void;
-	onUsage(tokens: number): void;
+	/** The size of the conversation as the model just saw it. */
+	onUsage(contextTokens: number): void;
 }
 
 export interface LoopResult {
@@ -63,6 +78,8 @@ export interface LoopResult {
 
 /** Models that take a server-side fallback when a safety classifier declines the request. */
 const fallbackModels = /^claude-(fable-5-[12]|opus-5(-[56])?|sonnet-5-[56])$/;
+/** Models that hand over their remarks between tool calls when asked to (`thinking.display: "updates"`). */
+const progressModels = /^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-5-[56]|sonnet-5-[56])$/;
 /** Models that take an effort level. */
 const effortModels = /^claude-(fable|mythos|opus-5|opus-4-[5-8]|sonnet-5|sonnet-4-6|haiku-5)/;
 
@@ -175,6 +192,43 @@ export function complete(pick: ModelPick, system: string, user: string, token: v
 	});
 }
 
+/** Longest completion while typing. Anything longer is slow and rarely what was wanted. */
+const maxCompletionTokens = 256;
+
+/**
+ * One request for a completion while the user types: a short answer, without retries, with as little
+ * thinking as the model allows. `cutOff` tells that the answer ended at the length limit.
+ */
+export function completeCode(pick: ModelPick, system: string, user: string, token: vscode.CancellationToken): Promise<{ readonly text: string; readonly cutOff: boolean }> {
+	return withSignal(token, async signal => {
+		const options = { signal, maxRetries: 0, timeout: 15_000 };
+		if (pick.provider === 'claude') {
+			const canSkipThinking = /^claude-haiku-5/.test(pick.model);
+			const answer = await anthropicClient(pick).messages.create({
+				model: pick.model,
+				// Models that always think spend some of the limit on that.
+				max_tokens: canSkipThinking || !effortModels.test(pick.model) ? maxCompletionTokens : maxCompletionTokens + 1024,
+				system,
+				messages: [{ role: 'user', content: user }],
+				...(canSkipThinking ? { thinking: { type: 'disabled' as const } } : {}),
+				...(effortModels.test(pick.model) ? { output_config: { effort: 'low' as const } } : {}),
+			}, options);
+			return {
+				text: answer.stop_reason === 'refusal' ? '' : answer.content.map(block => block.type === 'text' ? block.text : '').join(''),
+				cutOff: answer.stop_reason === 'max_tokens',
+			};
+		}
+		const answer = await openaiClient(pick).chat.completions.create({
+			model: pick.model,
+			messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+			// Newer OpenAI models take only the new name of the limit, some local servers only the old one.
+			...(pick.provider === 'openai' ? { max_completion_tokens: maxCompletionTokens + 1024 } : { max_tokens: maxCompletionTokens }),
+		}, options);
+		const choice = answer.choices[0];
+		return { text: choice?.message?.content ?? '', cutOff: choice?.finish_reason === 'length' };
+	});
+}
+
 /** Checks a tool input against its schema. Returns the problem, or undefined when it is valid. */
 export function checkInput(definition: ToolDefinition, input: unknown): string | undefined {
 	if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -202,6 +256,20 @@ export function checkInput(definition: ToolDefinition, input: unknown): string |
 	return undefined;
 }
 
+function claudeContent(turn: ChatTurn): string | Anthropic.Beta.BetaContentBlockParam[] {
+	return turn.images?.length ? [
+		...turn.images.map(image => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: image.mediaType, data: image.data } })),
+		{ type: 'text', text: turn.content },
+	] : turn.content;
+}
+
+function openaiUserContent(turn: ChatTurn): string | OpenAI.Chat.Completions.ChatCompletionContentPart[] {
+	return turn.images?.length ? [
+		...turn.images.map(image => ({ type: 'image_url' as const, image_url: { url: `data:${image.mediaType};base64,${image.data}` } })),
+		{ type: 'text', text: turn.content },
+	] : turn.content;
+}
+
 async function callTool(request: LoopRequest, name: string, input: unknown): Promise<ToolOutcome> {
 	const definition = request.tools.find(tool => tool.name === name);
 	if (!definition) {
@@ -212,7 +280,6 @@ async function callTool(request: LoopRequest, name: string, input: unknown): Pro
 		return { ok: false, text: `Invalid input: ${problem}` };
 	}
 	const checked = input as ToolInput;
-	request.onStatus(request.describeTool(name, checked));
 	try {
 		return await request.runTool(name, checked);
 	} catch (err) {
@@ -222,11 +289,12 @@ async function callTool(request: LoopRequest, name: string, input: unknown): Pro
 
 async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<LoopResult> {
 	const client = anthropicClient(request.pick);
-	const messages: Anthropic.Beta.BetaMessageParam[] = request.turns.map(turn => ({ role: turn.role, content: turn.content }));
+	const messages: Anthropic.Beta.BetaMessageParam[] = request.turns.map(turn => ({ role: turn.role, content: claudeContent(turn) }));
+	const options = claudeOptions(request.pick);
+	const progress = progressModels.test(request.pick.model);
 	// Tool inputs stream as they are written; each is validated before it runs.
 	const tools = request.tools.map(tool => ({ ...tool, input_schema: { ...tool.input_schema, required: [...tool.input_schema.required] }, eager_input_streaming: true }));
 	let text = '';
-	let used = 0;
 	let rounds = 0;
 	for (; ;) {
 		const stream = client.beta.messages.stream({
@@ -239,21 +307,31 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			],
 			tools,
 			messages,
-			...claudeOptions(request.pick),
+			...options,
+			// Without this the remarks between tool calls come back empty and long work looks stuck.
+			...(progress ? { thinking: { type: 'adaptive', display: 'updates' }, betas: [...options.betas ?? [], 'thinking-display-updates-2026-08-18'] } : {}),
 		}, { signal });
+		stream.on('thinking', delta => {
+			if (progress && delta) {
+				request.onProgress(delta);
+			}
+		});
 		stream.on('text', delta => {
 			text += delta;
 			request.onText(delta);
 		});
 		const final = await stream.finalMessage();
 		const usage = final.usage;
-		used += (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.output_tokens ?? 0);
-		request.onUsage(used);
+		request.onUsage((usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.output_tokens ?? 0));
 		if (final.stop_reason === 'refusal') {
 			throw new QuietError(vscode.l10n.t("The model declined this request."));
 		}
 		if (final.stop_reason === 'max_tokens') {
 			request.onNotice(vscode.l10n.t("The answer was cut off at the length limit."));
+			break;
+		}
+		if (final.stop_reason === 'model_context_window_exceeded') {
+			request.onNotice(vscode.l10n.t("The conversation is too long for the model. Start a new chat."));
 			break;
 		}
 		// Thinking and tool blocks go back unchanged.
@@ -266,7 +344,7 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			request.onNotice(vscode.l10n.t("Stopped after {0} rounds of lookups and edits.", request.maxRounds));
 			break;
 		}
-		const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+		const results: Anthropic.Beta.BetaContentBlockParam[] = [];
 		for (const block of final.content) {
 			if (block.type !== 'tool_use') {
 				continue;
@@ -276,6 +354,13 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			if (signal.aborted) {
 				throw new Anthropic.APIUserAbortError();
 			}
+		}
+		const message = request.takeMessage();
+		if (message) {
+			// After the results, in the same turn: a message of the user, not the output of a tool.
+			const content = claudeContent(message);
+			results.push(...(typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content));
+			text = '';
 		}
 		messages.push({ role: 'user', content: results });
 		if (text && !text.endsWith('\n')) {
@@ -295,10 +380,9 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 	}));
 	const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
 		{ role: 'system', content: `${request.system}\n\n${request.workspace}` },
-		...request.turns.map(turn => ({ role: turn.role, content: turn.content })),
+		...request.turns.map((turn): OpenAI.Chat.Completions.ChatCompletionMessageParam => turn.role === 'user' ? { role: 'user', content: openaiUserContent(turn) } : { role: 'assistant', content: turn.content }),
 	];
 	let text = '';
-	let used = 0;
 	let rounds = 0;
 	for (; ;) {
 		// Streamed: text appears as it comes; tool calls are assembled from their pieces.
@@ -314,8 +398,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		const calls: { id: string; name: string; arguments: string }[] = [];
 		for await (const chunk of stream) {
 			if (chunk.usage) {
-				used += (chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0);
-				request.onUsage(used);
+				request.onUsage((chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0));
 			}
 			const choice = chunk.choices?.[0];
 			if (!choice) {
@@ -365,6 +448,11 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			if (signal.aborted) {
 				throw new OpenAI.APIUserAbortError();
 			}
+		}
+		const message = request.takeMessage();
+		if (message) {
+			messages.push({ role: 'user', content: openaiUserContent(message) });
+			text = '';
 		}
 		request.onStatus(vscode.l10n.t("Thinking…"));
 	}

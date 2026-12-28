@@ -49,7 +49,7 @@ async function pending() {
 	return files.map(entry => `${vscode.workspace.asRelativePath(vscode.Uri.from(entry.uri))}: ${entry.isNew ? 'new' : `${entry.hunks} changes +${entry.linesAdded} -${entry.linesRemoved}`}`);
 }
 
-/** @param {() => Promise<boolean | undefined>} condition */
+/** @param {() => Thenable<boolean | undefined>} condition */
 async function until(condition) {
 	for (let tries = 0; tries < 100; tries++) {
 		if (await condition()) {
@@ -80,6 +80,9 @@ async function claudeEdit() {
 		effort: first.output_config,
 		fallbacks: first.fallbacks,
 		beta: first.beta,
+		thinking: first.thinking,
+		rules: [...first.system[1].text.matchAll(/<rules file="([^"]*)">/g)].map(match => match[1]),
+		progressReturned: requests[1].messages[1].content[0].thinking,
 		tools: first.tools.map((/** @type {any} */ tool) => `${tool.name}:${tool.eager_input_streaming}`),
 		workspaceListed: first.system[1].text.includes('src/') && first.system[1].text.includes('README.md'),
 		userTurn: first.messages[0].content.startsWith('[Mode: edit]'),
@@ -91,8 +94,11 @@ async function claudeEdit() {
 		model: 'claude-opus-5-6',
 		effort: { effort: 'medium' },
 		fallbacks: 'default',
-		beta: 'server-side-fallback-2026-07-01',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true'],
+		beta: 'server-side-fallback-2026-07-01,thinking-display-updates-2026-08-18',
+		thinking: { type: 'adaptive', display: 'updates' },
+		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
+		progressReturned: 'I look at the file first.',
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'run_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -153,6 +159,136 @@ async function rejectFileAndAll() {
 	await document.save();
 }
 
+/** The results of the tool calls of the last request, and the text that came with them. @param {any[]} requests */
+function lastResults(requests) {
+	const content = requests[requests.length - 1].messages.findLast((/** @type {any} */ message) => Array.isArray(message.content) && message.content.some((/** @type {any} */ block) => block.type === 'tool_result')).content;
+	return content.map((/** @type {any} */ block) => block.type === 'tool_result' ? block.content : `USER ${block.text}`);
+}
+
+async function lookingAround() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Look around', 'read');
+	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
+		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
+		'src/app.js:1: function greet(name) {',
+		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'src/app.js'].join('\n'),
+		'Tool failed: The path is outside the workspace.',
+	]);
+}
+
+/** Answers the next command that asks for approval. @param {'run' | 'skip'} answer */
+async function answerCommand(answer) {
+	await until(() => vscode.commands.executeCommand(`aiAssist.${answer}WaitingCommand`));
+}
+
+/** Sends a message and waits until the model has it. @param {string} text */
+async function sendAndArrive(text) {
+	const before = (await log('/log/claude')).length;
+	const done = vscode.commands.executeCommand('aiAssist.ask', text, 'edit');
+	await until(async () => (await log('/log/claude')).length > before);
+	return { done };
+}
+
+async function commands() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Run the tests');
+	await answerCommand('run');
+	await answerCommand('skip');
+	await answerCommand('run');
+	await done;
+	const requests = await log('/log/claude');
+	const results = lastResults(requests.slice(0, -1));
+	assert.deepStrictEqual({ results, skipped: await exists(file('skipped')), timedOut: lastResults(requests) }, {
+		results: [
+			`Exit code 3.\nout clean\nerr\n${file('').fsPath.replace(/\/$/, '')}`,
+			'The user did not let this command run. Go on without it, or say what you need it for.',
+		],
+		skipped: false,
+		timedOut: ['Ended: it took too long. The output so far:\n(no output)'],
+	});
+}
+
+async function messageWhileWorking() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Take your time');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Do it differently');
+	await answerCommand('run');
+	await done;
+	const requests = await log('/log/claude');
+	// It came with the result, and the next message holds the conversation in its order.
+	const results = lastResults(requests);
+	await vscode.commands.executeCommand('aiAssist.ask', 'And now?');
+	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '')}`);
+	assert.deepStrictEqual({ results, turns }, {
+		results: ['Exit code 0.\n(no output)', 'USER [Mode: edit]\n\nDo it differently'],
+		turns: [
+			'user: [Mode: edit]\n\nTake your time\n\n[Mode: edit]\n<your_work_so_far>\nRan `sleep 1`: exit code 0\n</your_work_so_far>\n\nDo it differently',
+			'assistant: Changed course.',
+			'user: [Mode: edit]\n\nAnd now?',
+		],
+	});
+}
+
+async function stop() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Never ends');
+	await vscode.commands.executeCommand('aiAssist.stop');
+	await done;
+}
+
+async function goBack() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'First change', 'edit');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Second change', 'edit');
+	await vscode.commands.executeCommand('aiReview.acceptAll');
+	const changed = { app: await onDisk('src/app.js'), extra: await exists(file('extra.txt')) };
+	// The second message is the third entry: a question and an answer are before it.
+	await vscode.commands.executeCommand('_aiAssist.restore', 2);
+	const second = { app: await onDisk('src/app.js'), extra: await exists(file('extra.txt')), pending: await pending() };
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	assert.deepStrictEqual({ changed, second, first: { app: await onDisk('src/app.js'), pending: await pending() } }, {
+		changed: { app: original.replace('Hello', 'Second'), extra: true },
+		// The first change waited for review at that time, and does so again.
+		second: { app: original.replace('Hello', 'First'), extra: false, pending: ['src/app.js: 1 changes +1 -1'] },
+		first: { app: original, pending: [] },
+	});
+}
+
+async function completion() {
+	const config = vscode.workspace.getConfiguration('aiAssist');
+	const requestsBefore = (await log('/log/claude')).length;
+	const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file('README.md')));
+	const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+	editor.selection = new vscode.Selection(end, end);
+	await vscode.commands.executeCommand('type', { text: 'const ' });
+	await new Promise(resolve => setTimeout(resolve, 1000));
+	const requestsWhileOff = (await log('/log/claude')).length - requestsBefore;
+
+	await config.update('completion.enabled', true, vscode.ConfigurationTarget.Global);
+	await vscode.commands.executeCommand('type', { text: 'sum' });
+	await until(async () => (await log('/log/claude')).length > requestsBefore);
+	const request = (await log('/log/claude')).at(-1);
+	await until(async () => {
+		await vscode.commands.executeCommand('editor.action.inlineSuggest.commit');
+		return editor.document.getText().includes('= a + b;');
+	});
+	await config.update('completion.enabled', undefined, vscode.ConfigurationTarget.Global);
+	assert.deepStrictEqual({
+		requestsWhileOff,
+		text: editor.document.getText(),
+		model: request.model,
+		thinking: request.thinking,
+		asked: request.messages[0].content,
+	}, {
+		requestsWhileOff: 0,
+		text: '# Scratch project\nconst sum = a + b;',
+		model: 'claude-haiku-5-5',
+		thinking: { type: 'disabled' },
+		asked: 'File: README.md (markdown)\n<before># Scratch project\nconst sum</before>\n<after></after>\nText to insert between them:',
+	});
+	await vscode.commands.executeCommand('workbench.action.files.revert');
+}
+
 async function localSearch() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Where is greet defined?', 'search', 'local:mock-local');
@@ -210,11 +346,11 @@ exports.run = async () => {
 	await extension.activate();
 	const config = vscode.workspace.getConfiguration('aiAssist');
 	await config.update('local.baseUrl', `${mock}/v1`, vscode.ConfigurationTarget.Global);
-	await config.update('claude.models', ['claude-opus-5-6'], vscode.ConfigurationTarget.Global);
+	await config.update('claude.models', ['claude-opus-5-6', 'claude-haiku-5-5'], vscode.ConfigurationTarget.Global);
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, localSearch, inlineEdit };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, messageWhileWorking, stop, goBack, completion, localSearch, inlineEdit };
 	for (const [name, step] of Object.entries(steps)) {
 		await step();
 		console.log(`[e2e] ok: ${name}`);

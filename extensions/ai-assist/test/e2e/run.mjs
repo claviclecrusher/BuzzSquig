@@ -11,7 +11,7 @@
 //
 // Without --show the editor runs without a window.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,27 +20,64 @@ import { startMockServer } from './mock.mjs';
 const here = import.meta.dirname;
 const root = path.resolve(here, '../../../..');
 
-// What the "model" does, by how many tool results it has seen so far.
-const claudeScript = [
-	[{ tool: 'read_file', input: { path: 'src/app.js' } }],
-	[
-		{ text: 'Renaming.' },
-		{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'function greet(nam) {', replace: 'x' } },
-		{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'function greet(name) {', replace: 'function hello(name) {' } },
+// What the "model" does for each message, by how many tool results it has seen since.
+const claudeScripts = {
+	'Rename greet to hello': [
+		[{ progress: 'I look at the file first.' }, { tool: 'read_file', input: { path: 'src/app.js' } }],
+		[
+			{ text: 'Renaming.' },
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'function greet(nam) {', replace: 'x' } },
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'function greet(name) {', replace: 'function hello(name) {' } },
+		],
+		[
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'module.exports = { greet };', replace: 'module.exports = { hello };' } },
+			{ tool: 'create_file', input: { path: 'NOTES.md', content: '# Notes\n' } },
+		],
+		[{ text: 'Renamed `greet` to `hello` in `src/app.js:1` and added NOTES.md.' }],
 	],
-	[
-		{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'module.exports = { greet };', replace: 'module.exports = { hello };' } },
-		{ tool: 'create_file', input: { path: 'NOTES.md', content: '# Notes\n' } },
+	'Run the tests': [
+		[
+			{ tool: 'run_command', input: { command: 'echo "out ${VSCODE_PID:-clean}"; echo err >&2; pwd; exit 3' } },
+			{ tool: 'run_command', input: { command: 'touch skipped' } },
+		],
+		[{ tool: 'run_command', input: { command: 'sleep 60 & sleep 60', timeout_seconds: 1 } }],
+		[{ text: 'Done.' }],
 	],
-	[{ text: 'Renamed `greet` to `hello` in `src/app.js:1` and added NOTES.md.' }],
-];
+	'Take your time': [
+		[{ tool: 'run_command', input: { command: 'sleep 1' } }],
+		[{ text: 'Changed course.' }],
+	],
+	'Never ends': [[{ text: 'Working' }, { wait: 60_000 }]],
+	'First change': [
+		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'First' } }],
+		[{ text: 'First.' }],
+	],
+	'Second change': [
+		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'First', replace: 'Second' } }, { tool: 'create_file', input: { path: 'extra.txt', content: 'extra\n' } }],
+		[{ text: 'Second.' }],
+	],
+	'Look around': [
+		[
+			{ tool: 'search', input: { query: 'greet' } },
+			{ tool: 'search', input: { query: 'gre+t\\(', is_regex: true, include: '**/*.js' } },
+			{ tool: 'list_files', input: {} },
+			{ tool: 'read_file', input: { path: '../outside.txt' } },
+		],
+		[{ text: 'Seen.' }],
+	],
+};
 const openaiScript = [
 	[{ tool: 'search', input: { query: 'greet' } }],
 	[{ tool: 'mark', input: { path: 'src/app.js', start_line: 1, end_line: 3, note: 'greet is defined here' } }],
 	[{ text: 'It is defined in src/app.js.' }],
 ];
 
-const server = await startMockServer({ claude: claudeScript, openai: openaiScript, inlineEdit: '```js\n\treturn \'Hi \' + name;\n```' });
+const server = await startMockServer({
+	claude: claudeScripts,
+	openai: openaiScript,
+	inlineEdit: '```js\n\treturn \'Hi \' + name;\n```',
+	completion: 'const sum = a + b;',
+});
 const mock = server.url;
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-e2e-'));
@@ -48,6 +85,16 @@ const workspace = path.join(scratch, 'workspace');
 fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
 fs.writeFileSync(path.join(workspace, 'src', 'app.js'), `function greet(name) {\n\treturn 'Hello ' + name;\n}\n\nmodule.exports = { greet };\n`);
 fs.writeFileSync(path.join(workspace, 'README.md'), '# Scratch project\n');
+fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'Use tabs.\n');
+fs.writeFileSync(path.join(workspace, 'CLAUDE.md'), 'Use tabs.\n');
+fs.mkdirSync(path.join(workspace, '.cursor', 'rules'), { recursive: true });
+fs.writeFileSync(path.join(workspace, '.cursor', 'rules', 'always.mdc'), '---\nalwaysApply: true\n---\nNo semicolon wars.\n');
+fs.writeFileSync(path.join(workspace, '.cursor', 'rules', 'some.mdc'), '---\nglobs: *.py\nalwaysApply: false\n---\nPython only.\n');
+// A project ignores what it generates.
+execFileSync('git', ['init', '-q'], { cwd: workspace });
+fs.writeFileSync(path.join(workspace, '.gitignore'), 'generated/\n');
+fs.mkdirSync(path.join(workspace, 'generated'));
+fs.writeFileSync(path.join(workspace, 'generated', 'bundle.js'), 'greet(greet);\n');
 
 const show = process.argv.includes('--show');
 const child = spawn(path.join(root, 'scripts', 'code.sh'), [

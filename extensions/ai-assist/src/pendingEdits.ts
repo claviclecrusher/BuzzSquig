@@ -69,6 +69,15 @@ export class PendingEdits implements vscode.Disposable {
 		return vscode.commands.executeCommand<EditResult>('_aiReview.createFile', uri, content, by);
 	}
 
+	/** The file and what waits for review in it, for going back to it with `restore`. */
+	async snapshot(uri: vscode.Uri): Promise<object> {
+		return await vscode.commands.executeCommand<object>('_aiReview.snapshot', uri);
+	}
+
+	async restore(uri: vscode.Uri, snapshot: object): Promise<void> {
+		await vscode.commands.executeCommand('_aiReview.restore', uri, snapshot);
+	}
+
 	/** Shows the first change of `uri`. */
 	async reveal(uri: vscode.Uri, preserveFocus: boolean): Promise<void> {
 		await vscode.commands.executeCommand('_aiReview.reveal', uri, preserveFocus);
