@@ -20,7 +20,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - The assistant can look at the output, wait for the command and stop it. It asks before it stops one that it did not start in the same answer.
   - They go on when the window closes, the editor restarts or the connection to the server is lost, and are listed again afterwards. Restarting the computer they run on ends them. Outputs of commands that ended are deleted after 7 days; of an output of more than 100 MB only the last 10 MB are kept (not on Windows, where it has no limit).
 - **AI edits wait for review.** An edit is applied and saved at once, so the project builds and runs with it (a file with unsaved changes of yours stays unsaved). The editor shows each change with the removed lines in red above the new ones in green.
-  - **Accept** and **Reject** appear on the change at the cursor or the mouse. The bar at the bottom of the editor goes through the changes and files and decides about a whole file; the chat panel lists the files and decides about all of them.
+  - **Accept** and **Reject** appear on the change at the cursor or the mouse, and otherwise on the first change of the file. The bar at the bottom of the editor goes through the changes and files and decides about a whole file; the chat panel lists the files and decides about all of them.
   - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
   - Changes wait until you decide, also after closing the tab or restarting the editor.
   - While changes wait, the AI can revise them.
@@ -41,7 +41,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 ## Setup
 
-1. Run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local). Keys are kept in the secret storage of this computer. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
+1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
 2. Adjust the model lists in Settings under **AI Assist**:
 
 | Setting | Meaning |
@@ -56,15 +56,20 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 The extension turns off the built-in Copilot features by default (`chat.disableAIFeatures`). Set that to `false` to have both.
 
+### Folders you do not trust
+
+The assistant is off in a folder until you say that you trust it, because it reads the instructions in the folder and can run commands there. The editor asks when you open a folder for the first time; **Trust This Folder…** in the panel asks again.
+
 ### Remote folders (SSH)
 
-With a remote folder the extension runs on the server: requests to the model leave from there, and commands run there. If the server has no internet access, run the extension on your own computer with this user setting; the assistant then cannot run commands:
+With a remote folder the extension runs on the server: requests to the model leave from there, and commands run there. If the server has no internet access, **AI Assist: Choose Where AI Assist Runs…** moves the extension to your own computer; the assistant then cannot run commands. The choice applies to all servers and is this user setting:
 
     "remote.extensionKind": { "vscode.ai-assist": ["ui"] }
 
 ## How it works
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
+- `src/apiKey.ts` asks for a key and tries it out. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
@@ -88,7 +93,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step.
 
 The end-to-end test needs no key and calls no real model.
 

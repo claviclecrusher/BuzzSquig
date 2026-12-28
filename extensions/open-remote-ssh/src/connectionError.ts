@@ -47,7 +47,7 @@ export function describeConnectionError(error: unknown, target: ConnectionTarget
             return { message: `${host} refused the connection. Check the port, and that the SSH server is running.`, retry: true };
         case 'ENOTFOUND':
         case 'EAI_AGAIN':
-            return { message: `The name of ${host} could not be resolved. Check the host name, and that the network or VPN is connected.`, retry: true };
+            return { message: `No server named "${target?.hostname ?? 'this'}" was found. Check the name, and that the network or VPN is connected.`, retry: true };
         case 'EHOSTUNREACH':
         case 'ENETUNREACH':
             return { message: `There is no network route to ${host}. Check that the network or VPN is connected.`, retry: true };

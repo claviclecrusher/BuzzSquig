@@ -36,6 +36,48 @@ export class RemoteLocationHistory {
     }
 }
 
+/**
+ * The addresses that were typed to connect and worked, the last one first. Hosts of the SSH configuration are not
+ * among them. Also remembers for which of them the next window offers to pick a folder.
+ */
+export class RecentHosts {
+    private static readonly HOSTS_KEY = 'recentHosts';
+    private static readonly PICK_FOLDER_KEY = 'pickFolder';
+    private static readonly MAX_HOSTS = 10;
+    /** Longer ago, the window that opens now is not the one the user asked for. */
+    private static readonly PICK_FOLDER_TIME = 10 * 60 * 1000;
+
+    constructor(private readonly context: vscode.ExtensionContext) {
+    }
+
+    list(): string[] {
+        return this.context.globalState.get<string[]>(RecentHosts.HOSTS_KEY, []);
+    }
+
+    async add(host: string): Promise<void> {
+        await this.context.globalState.update(RecentHosts.HOSTS_KEY, [host, ...this.list().filter(other => other !== host)].slice(0, RecentHosts.MAX_HOSTS));
+    }
+
+    async remove(host: string): Promise<void> {
+        await this.context.globalState.update(RecentHosts.HOSTS_KEY, this.list().filter(other => other !== host));
+    }
+
+    /** The user connects to `host` without a folder. */
+    async willPickFolder(host: string): Promise<void> {
+        await this.context.globalState.update(RecentHosts.PICK_FOLDER_KEY, { host, at: Date.now() });
+    }
+
+    /** Whether this window, connected to `host`, is the one that was asked for. True only once. */
+    async takePickFolder(host: string): Promise<boolean> {
+        const asked = this.context.globalState.get<{ host: string; at: number }>(RecentHosts.PICK_FOLDER_KEY);
+        if (asked?.host !== host) {
+            return false;
+        }
+        await this.context.globalState.update(RecentHosts.PICK_FOLDER_KEY, undefined);
+        return Date.now() - asked.at < RecentHosts.PICK_FOLDER_TIME;
+    }
+}
+
 export function getRemoteWorkspaceLocationData(): [string, string] | undefined {
     let location = vscode.workspace.workspaceFile;
     if (location && location.scheme === 'vscode-remote' && location.authority.startsWith(REMOTE_SSH_AUTHORITY) && location.path.endsWith('.code-workspace')) {

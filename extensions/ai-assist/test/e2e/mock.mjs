@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 // A mock model server: the Anthropic Messages API and OpenAI chat completions, both streamed. It
-// answers from scripts, by the message of the user and how many tool results came after it.
+// answers from scripts, by the message of the user and how many tool results came after it. The Claude key
+// `wrong-key` is rejected.
 
 import * as http from 'node:http';
 
@@ -92,15 +93,24 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 
 	const server = http.createServer(async (request, response) => {
 		const url = new URL(request.url, 'http://localhost');
+		const apiKey = request.headers['x-api-key'] ?? request.headers.authorization?.replace(/^Bearer /, '');
 		if (request.method === 'GET' && url.pathname.startsWith('/log/')) {
 			response.writeHead(200, { 'content-type': 'application/json' });
 			response.end(JSON.stringify(logs[url.pathname.slice(5)] ?? []));
+		} else if (request.method === 'GET' && url.pathname === '/v1/models' && apiKey === 'wrong-key') {
+			response.writeHead(401, { 'content-type': 'application/json' });
+			response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
 		} else if (request.method === 'GET' && url.pathname === '/v1/models') {
 			response.writeHead(200, { 'content-type': 'application/json' });
 			response.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-local', object: 'model', created: 0, owned_by: 'mock' }] }));
 		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
 			const body = JSON.parse(await readBody(request));
-			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey: request.headers['x-api-key'] ?? request.headers.authorization?.replace(/^Bearer /, '') });
+			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey });
+			if (logs.claude.at(-1).apiKey === 'wrong-key') {
+				response.writeHead(401, { 'content-type': 'application/json' });
+				response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
+				return;
+			}
 			if (!body.stream) {
 				response.writeHead(200, { 'content-type': 'application/json' });
 				response.end(JSON.stringify({ id: 'msg', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: completion }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 50, output_tokens: 5 } }));

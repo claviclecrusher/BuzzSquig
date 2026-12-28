@@ -26,6 +26,24 @@ export default class SSHDestination {
         return new SSHDestination(hostname, user, port);
     }
 
+    /** What is wrong with an address the user typed, or undefined when it can be used. */
+    static problem(dest: string): string | undefined {
+        const { hostname, user, port } = SSHDestination.parse(dest);
+        if (!hostname) {
+            return 'Enter the name or address of the server.';
+        }
+        if (/\s/.test(dest)) {
+            return 'An address has no spaces. For options of ssh, add the server to the SSH configuration file.';
+        }
+        if (user === '') {
+            return 'The user name before @ is missing.';
+        }
+        if (port !== undefined && !(port > 0 && port < 65536)) {
+            return 'The port after : has to be a number, such as 22.';
+        }
+        return undefined;
+    }
+
     toString(): string {
         let result = this.hostname;
         if (this.user) {

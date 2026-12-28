@@ -359,7 +359,7 @@ async function runInstallScript(
             if (/\b404\b/.test(transferError.message)) {
                 throw new ServerInstallError(describeMissingServer(installOptions));
             }
-            throw new ServerInstallError(`The remote server could not be downloaded on the SSH host, nor on this computer to copy it there: ${transferError.message}`);
+            throw new ServerInstallError(`The part of the editor that runs on the server could not be downloaded there, nor on this computer to copy it: ${transferError.message}`);
         }
         return output;
     }
@@ -380,9 +380,9 @@ async function transferServer(
     const localPath = path.join(os.tmpdir(), `buzzsquig-server-${installOptions.id}.tar.gz`);
     try {
         logger.info(`The host cannot download the server. Downloading ${url} on this computer`);
-        onProgress('Downloading the server on this computer...');
+        onProgress('Downloading its editor part on this computer...');
         await downloadWithRetries(url, localPath);
-        onProgress('Copying the server to the host...');
+        onProgress('Copying the editor part to it...');
         await conn.upload(localPath, `${request.serverDir}/vscode-server.tar.gz`);
     } finally {
         await fs.promises.rm(localPath, { force: true });

@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import Anthropic from '@anthropic-ai/sdk';
+import { loadConfig } from '@anthropic-ai/sdk/lib/credentials';
 import OpenAI from 'openai';
 import * as vscode from 'vscode';
-import { ModelPick } from './settings';
+import { runsOnServer } from './place';
+import { ModelPick, Provider, providerNames } from './settings';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI and the local server through the OpenAI SDK.
@@ -85,6 +87,8 @@ const effortModels = /^claude-(fable|mythos|opus-5|opus-4-[5-8]|sonnet-5|sonnet-
 
 class QuietError extends Error { }
 
+class NoKeyError extends Error { }
+
 function anthropicClient(pick: ModelPick): Anthropic {
 	// Without a stored key the SDK finds its own credentials (environment, `ant auth login`).
 	return pick.key ? new Anthropic({ apiKey: pick.key }) : new Anthropic();
@@ -92,7 +96,7 @@ function anthropicClient(pick: ModelPick): Anthropic {
 
 function openaiClient(pick: ModelPick): OpenAI {
 	if (pick.provider === 'openai' && !pick.key) {
-		throw new QuietError(vscode.l10n.t("No OpenAI API key. Set one with \"AI Assist: Set API Key…\"."));
+		throw new NoKeyError();
 	}
 	return new OpenAI({ apiKey: pick.key || 'local', ...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}) });
 }
@@ -123,31 +127,53 @@ function tooLong(): string {
 	return vscode.l10n.t("The conversation is too long for the model. Start a new chat.");
 }
 
-/** An error message for the user. */
-export function friendly(err: unknown): string {
-	if (err instanceof Anthropic.APIUserAbortError || err instanceof OpenAI.APIUserAbortError || (err instanceof Error && err.name === 'AbortError')) {
-		return vscode.l10n.t("Cancelled.");
+/** What can be done about a problem. */
+export type ProblemKind = 'noKey' | 'badKey' | 'unreachable' | 'noModel' | 'other';
+
+export interface Problem {
+	readonly kind: ProblemKind;
+	readonly message: string;
+}
+
+/** An error as the user gets to see it. `provider` is the one that was asked, where that is known. */
+export function describeProblem(err: unknown, provider: Provider | undefined = err instanceof Anthropic.APIError ? 'claude' : undefined): Problem {
+	const name = provider ? providerNames[provider] : vscode.l10n.t("The AI service");
+	if (isCancellation(err)) {
+		return { kind: 'other', message: vscode.l10n.t("Cancelled.") };
+	}
+	if (err instanceof NoKeyError || (err instanceof Error && /Could not resolve authentication|apiKey|authToken/i.test(err.message) && !(err instanceof Anthropic.APIError))) {
+		return { kind: 'noKey', message: vscode.l10n.t("There is no {0} API key yet. Add one with \"AI Assist: Set API Key…\".", provider === 'openai' || err instanceof NoKeyError ? providerNames.openai : providerNames.claude) };
 	}
 	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
-		return vscode.l10n.t("The API key was rejected. Set it again with \"AI Assist: Set API Key…\".");
+		return { kind: 'badKey', message: vscode.l10n.t("{0} did not accept the API key. Change it with \"AI Assist: Set API Key…\".", name) };
 	}
 	if (err instanceof Anthropic.RateLimitError || err instanceof OpenAI.RateLimitError) {
-		return vscode.l10n.t("Rate limited by the provider. Try again in a moment.");
+		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment. Try again in a minute.", name) };
 	}
 	if (err instanceof Anthropic.NotFoundError || err instanceof OpenAI.NotFoundError) {
-		return vscode.l10n.t("Model not found. Check the model lists in the AI Assist settings.");
+		return { kind: 'noModel', message: vscode.l10n.t("{0} does not know this model. Pick another one below, or correct the list of models in the settings.", name) };
 	}
 	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) {
-		return vscode.l10n.t("Could not reach the AI service. Check the network, or that the local server is running.");
-	}
-	if (err instanceof Error && /Could not resolve authentication|apiKey|authToken/i.test(err.message) && !(err instanceof Anthropic.APIError)) {
-		return vscode.l10n.t("No Claude credentials. Set a key with \"AI Assist: Set API Key…\", or sign in with `ant auth login`.");
+		if (provider === 'local') {
+			return { kind: 'unreachable', message: runsOnServer() ? vscode.l10n.t("No local model server answers. AI Assist runs on the SSH server, so \"localhost\" in the address means that server.") : vscode.l10n.t("No local model server answers. Check that it is running, and its address in the settings.") };
+		}
+		return {
+			kind: 'unreachable',
+			message: runsOnServer()
+				? vscode.l10n.t("The SSH server cannot reach {0}. AI Assist runs there, so that server needs internet access. Without it, AI Assist can run on your computer.", provider ? name : vscode.l10n.t("the AI service"))
+				: vscode.l10n.t("Could not reach {0}. Check your internet connection.", provider ? name : vscode.l10n.t("the AI service")),
+		};
 	}
 	const message = err instanceof Error ? err.message : String(err);
 	if ((err instanceof Anthropic.APIError || err instanceof OpenAI.APIError) && (err.status === 413 || /prompt is too long|context[_ ](?:length|window)|maximum context/i.test(message))) {
-		return tooLong();
+		return { kind: 'other', message: tooLong() };
 	}
-	return message.slice(0, 500);
+	return { kind: 'other', message: message.slice(0, 500) };
+}
+
+/** An error message for the user. */
+export function friendly(err: unknown): string {
+	return describeProblem(err).message;
 }
 
 export function isCancellation(err: unknown): boolean {
@@ -162,6 +188,24 @@ export async function listModels(baseUrl: string, key: string | undefined): Prom
 		out.push(model.id);
 	}
 	return out.sort();
+}
+
+/** The models `provider` offers with `key`. Costs nothing and fails when the key is not accepted. */
+export async function listProviderModels(provider: Provider, key: string, localBaseUrl: string): Promise<string[]> {
+	const options = { timeout: 10_000, maxRetries: 0 };
+	if (provider === 'claude') {
+		return (await new Anthropic({ apiKey: key, ...options }).models.list()).data.map(model => model.id);
+	}
+	if (provider === 'local') {
+		return listModels(localBaseUrl, key);
+	}
+	const models = (await new OpenAI({ apiKey: key, ...options }).models.list()).data;
+	return models.sort((a, b) => b.created - a.created).map(model => model.id);
+}
+
+/** Whether the Anthropic SDK finds credentials of its own where the extension runs. */
+export async function hasClaudeCredentials(): Promise<boolean> {
+	return !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) || !!await loadConfig().catch(() => null);
 }
 
 /** One request, one answer, no tools. */
