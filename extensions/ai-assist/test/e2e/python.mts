@@ -138,7 +138,8 @@ async function install(id: string): Promise<void> {
 	await search.click();
 	await page.keyboard.press('Control+KeyA');
 	await page.keyboard.type(`@id:${id}`);
-	const item = page.locator('.extensions-viewlet .extension-list-item').first();
+	// The list shows other extensions until the search is done
+	const item = page.locator(`.extensions-viewlet [data-extension-id="${id}" i] .extension-list-item`).first();
 	await item.waitFor({ timeout: 60_000 });
 	const button = item.locator('.action-label.install:not(.hide)', { hasText: /^Install/ }).first();
 	await button.waitFor({ timeout: 30_000 });
