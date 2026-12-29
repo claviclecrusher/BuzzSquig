@@ -10,7 +10,7 @@ import { mkdir, readFile, unlink } from 'fs/promises';
 import { release, tmpdir } from 'os';
 import { Delayer, ProcessTimeRunOnceScheduler, timeout } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { memoize } from '../../../base/common/decorators.js';
 import { isCancellationError } from '../../../base/common/errors.js';
 import { hash } from '../../../base/common/hash.js';
@@ -18,6 +18,7 @@ import * as path from '../../../base/common/path.js';
 import { basename } from '../../../base/common/path.js';
 import { transform } from '../../../base/common/stream.js';
 import { URI } from '../../../base/common/uri.js';
+import { IRequestContext } from '../../../base/parts/request/common/request.js';
 import { checksum } from '../../../base/node/crypto.js';
 import * as pfs from '../../../base/node/pfs.js';
 import { killTree } from '../../../base/node/processes.js';
@@ -33,8 +34,9 @@ import { IProductService } from '../../product/common/productService.js';
 import { asJson, IRequestService } from '../../request/common/request.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+import { getUpdateFromRelease, IGitHubRelease } from '../common/githubRelease.js';
 import { AvailableForDownload, DisablementReason, IUpdate, State, StateType, UpdateType } from '../common/update.js';
-import { AbstractUpdateService, createUpdateURL, getUpdateRequestHeaders, IUpdateURLOptions, UpdateErrorClassification, UpdateErrorEvent } from './abstractUpdateService.js';
+import { AbstractUpdateService, getUpdateRequestHeaders, UpdateErrorClassification, UpdateErrorEvent } from './abstractUpdateService.js';
 import { getRelaunchArguments } from './updateRelaunchArguments.js';
 import { getWin32UpdateType } from './win32UpdateType.js';
 
@@ -49,9 +51,14 @@ interface IAvailableUpdate {
 
 const RELAUNCH_ARGUMENTS_FILE_PREFIX = 'relaunch-args-';
 
+/** Stands for the product quality, which BuzzSquig does not have, in the update mode and in file names. */
+const RELEASE_QUALITY = 'release';
+
 export class Win32UpdateService extends AbstractUpdateService implements IRelaunchHandler {
 
 	private availableUpdate: IAvailableUpdate | undefined;
+	/** Set while an update is on its way that the user asked for, which includes the restart. */
+	private restartWhenReady = false;
 	private updateCancellationTokenSource: CancellationTokenSource | undefined;
 	/** Cancels an in-flight check/download chain (e.g. when updates are disabled at runtime). */
 	private checkCancellationTokenSource: CancellationTokenSource | undefined;
@@ -63,7 +70,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 	private readonly setupMutexName: string;
 
 	private get cachePathSync(): string {
-		return path.join(tmpdir(), `vscode-${this.productService.quality}-${this.productService.target}-${process.arch}`);
+		return path.join(tmpdir(), `${this.productService.applicationName}-${RELEASE_QUALITY}-${this.productService.target}-${process.arch}`);
 	}
 
 	@memoize
@@ -90,7 +97,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		@IApplicationStorageMainService applicationStorageMainService: IApplicationStorageMainService,
 		@IMeteredConnectionService meteredConnectionService: IMeteredConnectionService,
 	) {
-		super(lifecycleMainService, configurationService, environmentMainService, requestService, logService, productService, telemetryService, applicationStorageMainService, meteredConnectionService, true);
+		super(lifecycleMainService, configurationService, environmentMainService, requestService, logService, productService, telemetryService, applicationStorageMainService, meteredConnectionService, false);
 
 		this.readyMutexName = `${productService.win32MutexName}-ready`;
 		this.updatingMutexName = `${productService.win32MutexName}-updating`;
@@ -137,7 +144,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		this.telemetryService.publicLog2<WindowsUpdateInitEvent, WindowsUpdateInitClassification>('windowsUpdateInit', { osRelease, osNodeRelease });
 
 		// Without an update URL there are no updates to miss as administrator, so nothing to warn about.
-		if (this.productService.updateUrl && this.productService.target === 'user' && await this.nativeHostMainService.isAdmin(undefined)) {
+		if (this.updateSource && this.productService.target === 'user' && await this.nativeHostMainService.isAdmin(undefined)) {
 			this.setState(State.Disabled(DisablementReason.RunningAsAdmin));
 			this.logService.info('update#ctor - updates are disabled due to running as Admin in user setup');
 			return;
@@ -206,158 +213,133 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		});
 	}
 
-	protected buildUpdateFeedUrl(quality: string, commit: string, options?: IUpdateURLOptions): string | undefined {
-		let platform = `win32-${process.arch}`;
-
-		if (this.getUpdateType() === UpdateType.Archive) {
-			platform += '-archive';
-		} else if (this.productService.target === 'user') {
-			platform += '-user';
-		}
-
-		return createUpdateURL(this.productService.updateUrl!, platform, quality, commit, options);
+	protected override get updateSource(): string | undefined {
+		return this.productService.latestReleaseUrl;
 	}
 
-	protected doCheckForUpdates(explicit: boolean, pendingCommit?: string): void {
-		if (!this.quality) {
+	protected override get startupCheckDelay(): number {
+		return 3 * 1000;
+	}
+
+	/** There is one line of releases, so the update mode alone decides whether updates are on. */
+	protected override getProductQuality(updateMode: string): string | undefined {
+		return updateMode === 'none' ? undefined : RELEASE_QUALITY;
+	}
+
+	protected buildUpdateFeedUrl(): string | undefined {
+		return this.productService.latestReleaseUrl;
+	}
+
+	/** Asked at every start for the startup timings, which is not worth a request of its own. */
+	protected override async doIsLatestVersion(): Promise<boolean | undefined> {
+		return undefined;
+	}
+
+	/** Looks for a newer release and offers it. Nothing is downloaded before the user asks for it. */
+	protected doCheckForUpdates(explicit: boolean): void {
+		const url = this.buildUpdateFeedUrl();
+		if (!this.quality || !url) {
 			return;
 		}
 
-		const internalOrg = this.getInternalOrg();
-		const background = !explicit && !internalOrg;
-		const url = this.buildUpdateFeedUrl(this.quality, pendingCommit ?? this.productService.commit!, { background, internalOrg });
+		this.setState(State.CheckingForUpdates(explicit));
 
-		// Only set CheckingForUpdates if we're not already in Overwriting state
-		if (this.state.type !== StateType.Overwriting) {
-			this.setState(State.CheckingForUpdates(explicit));
-		}
-
-		// Track this check/download chain so it can be cancelled if updates are disabled at runtime.
-		this.checkCancellationTokenSource?.dispose(true);
-		const cts = this.checkCancellationTokenSource = new CancellationTokenSource();
-		const token = cts.token;
-
-		const headers = getUpdateRequestHeaders(this.productService.version);
-		const promise = this.requestService.request({ url, headers, callSite: 'updateService.win32.checkForUpdates' }, token)
-			.then<IUpdate | null>(asJson)
-			.then(update => {
-				const updateType = this.getUpdateType();
-
+		this.trackCancellable(async token => {
+			try {
+				const headers = { ...getUpdateRequestHeaders(this.productService.version), 'Accept': 'application/vnd.github+json' };
+				const context = await this.requestService.request({ url, headers, callSite: 'updateService.win32.checkForUpdates' }, token);
+				// 404: nothing has been released yet
+				const release = context.res.statusCode === 404 ? null : await asJson<IGitHubRelease>(context);
 				if (token.isCancellationRequested) {
-					return Promise.resolve(null);
-				}
-
-				if (!update || !update.url || !update.version || !update.productVersion) {
-					// If we were checking for an overwrite update and found nothing newer,
-					// restore the Ready state with the pending update
-					if (this.state.type === StateType.Overwriting) {
-						this._overwrite = false;
-						this.setState(State.Ready(this.state.update, this.state.explicit, false));
-					} else {
-						this.setState(State.Idle(updateType, undefined, explicit || undefined));
-					}
-					return Promise.resolve(null);
-				}
-
-				if (updateType === UpdateType.Archive) {
-					this.setState(State.AvailableForDownload(update));
-					return Promise.resolve(null);
-				}
-
-				if (this.deferAutomaticDownload(update, explicit)) {
-					return Promise.resolve(null);
-				}
-
-				const startTime = Date.now();
-				this.setState(State.Downloading(update, explicit, this._overwrite, 0, undefined, startTime));
-
-				return this.cleanup(update.version).then(() => {
-					return this.getUpdatePackagePath(update.version).then(updatePackagePath => {
-						return pfs.Promises.exists(updatePackagePath).then(exists => {
-							if (exists) {
-								return Promise.resolve(updatePackagePath);
-							}
-
-							if (this.deferAutomaticDownload(update, explicit)) {
-								return undefined;
-							}
-
-							const downloadPath = `${updatePackagePath}.tmp`;
-
-							return this.requestService.request({ url: update.url, callSite: 'updateService.win32.downloadUpdate' }, token)
-								.then(context => {
-									// Get total size from Content-Length header
-									const contentLengthHeader = context.res.headers['content-length'];
-									const contentLength = typeof contentLengthHeader === 'string' ? contentLengthHeader : undefined;
-									const totalBytes = contentLength ? parseInt(contentLength, 10) : undefined;
-
-									// Track downloaded bytes and update state periodically using Delayer
-									let downloadedBytes = 0;
-									const progressDelayer = new Delayer<void>(500);
-									const progressStream = transform<VSBuffer, VSBuffer>(
-										context.stream,
-										{
-											data: data => {
-												downloadedBytes += data.byteLength;
-												progressDelayer.trigger(() => {
-													this.setState(State.Downloading(update, explicit, this._overwrite, downloadedBytes, totalBytes, startTime));
-												});
-												return data;
-											}
-										},
-										chunks => VSBuffer.concat(chunks)
-									);
-
-									return this.fileService.writeFile(URI.file(downloadPath), progressStream)
-										.finally(() => progressDelayer.dispose());
-								})
-								.then(update.sha256hash ? () => checksum(downloadPath, update.sha256hash) : () => undefined)
-								.then(() => pfs.Promises.rename(downloadPath, updatePackagePath, false /* no retry */))
-								.then(() => updatePackagePath);
-						});
-					}).then(packagePath => {
-						if (!packagePath || token.isCancellationRequested) {
-							return;
-						}
-
-						this.availableUpdate = { packagePath };
-						this.saveUpdateMetadata(update);
-						this.setState(State.Downloaded(update, explicit, this._overwrite));
-
-						const fastUpdatesEnabled = this.configurationService.getValue('update.enableWindowsBackgroundUpdates');
-						if (fastUpdatesEnabled && this.productService.target === 'user') {
-							this.doApplyUpdate();
-						} else {
-							this.setState(State.Ready(update, explicit, this._overwrite));
-						}
-					});
-				});
-			})
-			.then(undefined, err => {
-				// The chain was cancelled because updates are being disabled; leave state to the disable flow.
-				if (token.isCancellationRequested || isCancellationError(err)) {
 					return;
 				}
 
-				this.telemetryService.publicLog2<UpdateErrorEvent, UpdateErrorClassification>('update:error', { messageHash: String(hash(String(err))) });
-				this.logService.error(err);
+				const update = release ? getUpdateFromRelease(release, this.productService, process.arch) : undefined;
+				this.setState(update ? State.AvailableForDownload(update) : State.Idle(this.getUpdateType(), undefined, explicit || undefined));
+			} catch (err) {
+				this.onUpdateError(err, explicit, token);
+			}
+		});
+	}
 
-				// only show message when explicitly checking for updates
-				const message: string | undefined = explicit ? (err.message || err) : undefined;
+	/** Downloads the update, installs it and restarts. The user agreed to all of it by asking for the update. */
+	protected override async doDownloadUpdate({ update }: AvailableForDownload): Promise<void> {
+		const url = update.url;
+		if (!url) {
+			return;
+		}
 
-				// If we were checking for an overwrite update and it failed,
-				// restore the Ready state with the pending update
-				if (this.state.type === StateType.Overwriting) {
-					this._overwrite = false;
-					this.setState(State.Ready(this.state.update, this.state.explicit, false));
-				} else {
-					this.setState(State.Idle(this.getUpdateType(), message));
+		this.restartWhenReady = true;
+		const startTime = Date.now();
+		this.setState(State.Downloading(update, true, false, 0, undefined, startTime));
+
+		this.trackCancellable(async token => {
+			try {
+				await this.cleanup(update.version);
+				const packagePath = await this.getUpdatePackagePath(update.version);
+				if (!await pfs.Promises.exists(packagePath)) {
+					const downloadPath = `${packagePath}.tmp`;
+					const context = await this.requestService.request({ url, callSite: 'updateService.win32.downloadUpdate' }, token);
+					if (context.res.statusCode !== 200) {
+						throw new Error('Server returned ' + context.res.statusCode);
+					}
+					await this.writeDownload(context, downloadPath, update, startTime);
+					await checksum(downloadPath, update.sha256hash);
+					await pfs.Promises.rename(downloadPath, packagePath, false /* no retry */);
 				}
-			});
+				if (token.isCancellationRequested) {
+					return;
+				}
 
-		this.checkPromise = promise;
+				this.availableUpdate = { packagePath };
+				this.saveUpdateMetadata(update);
+				this.setState(State.Downloaded(update, true, false));
 
-		promise.finally(() => {
+				if (this.configurationService.getValue('update.enableWindowsBackgroundUpdates') && this.productService.target === 'user') {
+					await this.doApplyUpdate();
+				} else {
+					this.onReady(update, true);
+				}
+			} catch (err) {
+				this.onUpdateError(err, true, token);
+			}
+		});
+	}
+
+	private async writeDownload(context: IRequestContext, downloadPath: string, update: IUpdate, startTime: number): Promise<void> {
+		const contentLength = context.res.headers['content-length'];
+		const totalBytes = typeof contentLength === 'string' ? parseInt(contentLength, 10) : undefined;
+
+		// Track downloaded bytes and update state periodically using Delayer
+		let downloadedBytes = 0;
+		const progressDelayer = new Delayer<void>(500);
+		const progressStream = transform<VSBuffer, VSBuffer>(
+			context.stream,
+			{
+				data: data => {
+					downloadedBytes += data.byteLength;
+					progressDelayer.trigger(() => {
+						this.setState(State.Downloading(update, true, false, downloadedBytes, totalBytes, startTime));
+					}).catch(() => { /* disposed when the download ends */ });
+					return data;
+				}
+			},
+			chunks => VSBuffer.concat(chunks)
+		);
+
+		try {
+			await this.fileService.writeFile(URI.file(downloadPath), progressStream);
+		} finally {
+			progressDelayer.dispose();
+		}
+	}
+
+	/** Runs a check or a download so that it can be cancelled if updates are disabled at runtime. */
+	private trackCancellable(run: (token: CancellationToken) => Promise<void>): void {
+		this.checkCancellationTokenSource?.dispose(true);
+		const cts = this.checkCancellationTokenSource = new CancellationTokenSource();
+
+		const promise = this.checkPromise = run(cts.token).finally(() => {
 			if (this.checkCancellationTokenSource === cts) {
 				this.checkCancellationTokenSource = undefined;
 			}
@@ -368,11 +350,26 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		});
 	}
 
-	protected override async doDownloadUpdate(state: AvailableForDownload): Promise<void> {
-		if (state.update.url) {
-			this.nativeHostMainService.openExternal(undefined, state.update.url);
+	private onUpdateError(err: Error, explicit: boolean, token: CancellationToken): void {
+		// Cancelled because updates are being disabled; leave state to the disable flow.
+		if (token.isCancellationRequested || isCancellationError(err)) {
+			return;
 		}
-		this.setState(State.Idle(this.getUpdateType()));
+
+		this.restartWhenReady = false;
+		this.telemetryService.publicLog2<UpdateErrorEvent, UpdateErrorClassification>('update:error', { messageHash: String(hash(String(err))) });
+		this.logService.error(err);
+		// only show message when the user asked for the check or the update
+		this.setState(State.Idle(this.getUpdateType(), explicit ? (err.message || String(err)) : undefined));
+	}
+
+	/** The update only waits for the application to quit. Restarts right away if the user asked for the update. */
+	private onReady(update: IUpdate, explicit: boolean): void {
+		this.setState(State.Ready(update, explicit, false));
+		if (this.restartWhenReady) {
+			this.restartWhenReady = false;
+			void this.quitAndInstall();
+		}
 	}
 
 	protected override resumeDeferredDownload(): void {
@@ -382,13 +379,13 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 
 	private async getUpdatePackagePath(version: string): Promise<string> {
 		const cachePath = await this.cachePath;
-		return path.join(cachePath, `CodeSetup-${this.productService.quality}-${version}.exe`);
+		return path.join(cachePath, `CodeSetup-${RELEASE_QUALITY}-${version}.exe`);
 	}
 
 	private async cleanup(exceptVersion: string | null = null): Promise<void> {
 		const relaunchArgumentsFileName = exceptVersion ? `${RELAUNCH_ARGUMENTS_FILE_PREFIX}${exceptVersion}` : undefined;
 		const filter = exceptVersion
-			? (one: string) => one !== relaunchArgumentsFileName && !(new RegExp(`${this.productService.quality}-${exceptVersion}\\.exe$`).test(one))
+			? (one: string) => one !== relaunchArgumentsFileName && !(new RegExp(`${RELEASE_QUALITY}-${exceptVersion}\\.exe$`).test(one))
 			: () => true;
 
 		const cachePath = await this.cachePath;
@@ -415,7 +412,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		const sessionEndFlagPath = path.join(cachePath, 'session-ending.flag');
 		const cancelFilePath = path.join(cachePath, `cancel.flag`);
 		const progressFilePath = path.join(cachePath, `update-progress`);
-		this.availableUpdate.updateFilePath = path.join(cachePath, `CodeSetup-${this.productService.quality}-${update.version}.flag`);
+		this.availableUpdate.updateFilePath = path.join(cachePath, `CodeSetup-${RELEASE_QUALITY}-${update.version}.flag`);
 		this.availableUpdate.cancelFilePath = cancelFilePath;
 
 		const mutex = await this.mutex;
@@ -458,9 +455,11 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			// Track the process so we can cancel it if needed
 			this.availableUpdate.updateProcess = child;
 
-			child.once('exit', () => {
+			// While the application runs, the installer only ends when it fails
+			child.once('exit', code => {
+				this.logService.error(`update#doApplyUpdate: the installer ended with code ${code}`);
 				this.availableUpdate = undefined;
-				this.setState(State.Idle(this.getUpdateType()));
+				this.setState(State.Idle(this.getUpdateType(), explicit ? 'The installer ended before the update was ready' : undefined));
 			});
 		}
 
@@ -474,7 +473,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			let seenRunning = skippedSpawn;
 			while (this.state.type === StateType.Updating && !token.isCancellationRequested) {
 				if (mutex.isActive(this.readyMutexName)) {
-					this.setState(State.Ready(update, explicit, this._overwrite));
+					this.onReady(update, explicit);
 					return;
 				}
 
@@ -526,6 +525,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 	}
 
 	protected override async cancelUpdate(): Promise<void> {
+		this.restartWhenReady = false;
 		// Abort an in-flight check/download so it never reaches the background installer.
 		const hadInFlightCheck = !!this.checkCancellationTokenSource;
 		const hadPendingUpdate = !!this.availableUpdate;
