@@ -157,6 +157,11 @@
       {
         "command": "aiAssist.setApiKey",
         "title": "Set API Key…",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.manageApiKeys",
+        "title": "Manage API Keys",
         "category": "AI Assist",
         "icon": "$(key)"
       },
@@ -195,7 +200,7 @@
           "group": "navigation@2"
         },
         {
-          "command": "aiAssist.setApiKey",
+          "command": "aiAssist.manageApiKeys",
           "when": "view == aiAssist.chat",
           "group": "navigation@3"
         },

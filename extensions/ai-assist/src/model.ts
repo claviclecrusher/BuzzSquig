@@ -190,16 +190,16 @@ export async function listModels(baseUrl: string, key: string | undefined): Prom
 	return out.sort();
 }
 
-/** The models `provider` offers with `key`. Costs nothing and fails when the key is not accepted. */
-export async function listProviderModels(provider: Provider, key: string, localBaseUrl: string): Promise<string[]> {
-	const options = { timeout: 10_000, maxRetries: 0 };
+/** The models `provider` offers with `key`, for Claude without one with the credentials the SDK finds. Costs nothing and fails when the key is not accepted. */
+export async function listProviderModels(provider: Provider, key: string | undefined, localBaseUrl: string): Promise<string[]> {
+	const options = { ...(key ? { apiKey: key } : {}), timeout: 10_000, maxRetries: 0 };
 	if (provider === 'claude') {
-		return (await new Anthropic({ apiKey: key, ...options }).models.list()).data.map(model => model.id);
+		return (await new Anthropic(options).models.list()).data.map(model => model.id);
 	}
 	if (provider === 'local') {
 		return listModels(localBaseUrl, key);
 	}
-	const models = (await new OpenAI({ apiKey: key, ...options }).models.list()).data;
+	const models = (await new OpenAI(options).models.list()).data;
 	return models.sort((a, b) => b.created - a.created).map(model => model.id);
 }
 

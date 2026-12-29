@@ -359,8 +359,15 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'debug a cell'() {
 		await page.locator('.notebookOverlay .monaco-list-row.code-cell-row .cell-editor-container').nth(1).click();
+		// Without a breakpoint the session soon ends by itself: watch from before it starts, so as not to miss it.
+		const toolbar = page.locator('.debug-toolbar').waitFor({ timeout: 60_000 }).then(() => true, () => false);
 		await command('Jupyter: Debug Cell');
-		await editor.until('debug toolbar', () => page.locator('.debug-toolbar').isVisible(), 40_000).finally(() => picture('debug-cell'));
+		const shown = await toolbar;
+		await picture('debug-cell');
+		if (!shown) {
+			throw new Error('No debug toolbar');
+		}
+		console.log('  debug toolbar');
 		await page.keyboard.press('Shift+F5');
 	},
 	...(hasConda ? {
@@ -390,6 +397,9 @@ for (const [name, step] of Object.entries(steps)) {
 		failed = true;
 		console.log(`  FAILED: ${error instanceof Error ? error.message.slice(0, 500) : error}`);
 		await picture(`failed-${name.replace(/\W+/g, '-')}`);
+		if (/kernel|cell|notebook/.test(name)) {
+			console.log(`  end of the Jupyter log:\n${ssh('find ~/.ssh-e2e/python -name "*Jupyter*.log" -exec tail -n 40 {} + 2>/dev/null || true')}`);
+		}
 		await page.keyboard.press('Escape');
 	}
 	const seen = await notifications();

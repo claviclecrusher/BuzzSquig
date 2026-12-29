@@ -42,7 +42,8 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 ## Setup
 
 1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
-2. Adjust the model lists in Settings under **AI Assist**:
+2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
+3. Adjust the model lists in Settings under **AI Assist**:
 
 | Setting | Meaning |
 |---|---|
@@ -69,7 +70,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 ## How it works
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
-- `src/apiKey.ts` asks for a key and tries it out. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
+- `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
