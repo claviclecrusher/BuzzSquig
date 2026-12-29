@@ -9,14 +9,15 @@ import { BackgroundCommands, describeBackground } from './background';
 import { maxCommandSeconds, runCommand } from './commands';
 import { ToolDefinition, ToolInput, ToolOutcome } from './model';
 import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
+import { Mode, planName, tempPath } from './modes';
 import { EditResult, PendingEdits } from './pendingEdits';
 import { protectedReason } from './protectedFiles';
+import { exists, tempFolder, writeTempFile } from './tempFiles';
 import { findUnique, keepEnds, numberedLines } from './textEdits';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
-// editor reports, edits that wait for review and commands (edit mode) and highlights (search mode).
-
-export type Mode = 'edit' | 'read' | 'search';
+// editor reports, highlights, edits that wait for review, commands, and the questions and files of a plan.
+// The mode decides which of them the model has.
 
 /** A place the model highlighted for the user. */
 export interface Mark {
@@ -49,6 +50,14 @@ export interface Approval {
 	readonly text?: string;
 }
 
+/** Something the user has to decide, with the choices for it. */
+export interface Question {
+	readonly text: string;
+	/** What it is about and why it matters. */
+	readonly detail?: string;
+	readonly options: readonly { readonly label: string; readonly detail?: string }[];
+}
+
 /** What a tool call has to do with the chat it is made for. */
 export interface ToolCall {
 	/** Who edits, for the review. */
@@ -59,6 +68,10 @@ export interface ToolCall {
 	willChange(uri: vscode.Uri): Promise<() => Promise<void>>;
 	/** Asks the user. */
 	approve(approval: Approval): Promise<boolean>;
+	/** Lets the user choose or write an answer. Undefined when they wrote a message instead. */
+	ask(question: Question): Promise<string | undefined>;
+	/** The plan that was saved last in this conversation. */
+	readonly plan: string | undefined;
 	/** What a running command printed so far. */
 	onOutput(output: string): void;
 	/** Whether the user wrote something that the model gets after this call. */
@@ -228,7 +241,7 @@ const notebookTools: ToolDefinition[] = [
 
 const commandTool: ToolDefinition = {
 	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user is asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed; use propose_edit). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
 	input_schema: {
 		type: 'object',
 		properties: {
@@ -286,6 +299,61 @@ const markTool: ToolDefinition = {
 	},
 };
 
+const askTool: ToolDefinition = {
+	name: 'ask_user',
+	description: 'Let the user decide one open point of the plan. They see the question with a button for each option, and can also write an answer of their own. The call returns their answer. One call for each point; ask points that do not depend on each other in the same turn.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			question: { type: 'string', description: 'The point to decide, as one short question.' },
+			explanation: { type: 'string', description: 'What is unclear in the request and why it matters here, in one to three sentences, with the places in the code as path:line.' },
+			options: {
+				type: 'array',
+				description: 'Two to four options that exclude each other. The one you recommend comes first.',
+				items: {
+					type: 'object',
+					properties: {
+						label: { type: 'string', description: 'The option in a few words.' },
+						detail: { type: 'string', description: 'What it leads to, in one sentence, with its drawback if it has one. Say here when you recommend it, and why.' },
+					},
+					required: ['label', 'detail'],
+					additionalProperties: false,
+				},
+			},
+		},
+		required: ['question', 'explanation', 'options'],
+		additionalProperties: false,
+	},
+};
+
+const savePlanTool: ToolDefinition = {
+	name: 'save_plan',
+	description: `Save the plan as a Markdown file in ${tempFolder}. It replaces the plan saved before in this conversation, so pass the whole plan each time. The file name comes from the editor.`,
+	input_schema: {
+		type: 'object',
+		properties: {
+			content: { type: 'string', description: 'The whole plan in Markdown.' },
+			new_plan: { type: 'boolean', description: 'True when this is about another request than the plan saved before in this conversation, which then stays as it is. Default false.' },
+		},
+		required: ['content'],
+		additionalProperties: false,
+	},
+};
+
+const tempFileTool: ToolDefinition = {
+	name: 'write_temp_file',
+	description: `Write a temporary file, such as a script to run, into ${tempFolder} in the workspace. It replaces a file of that name. Nothing outside that folder can be written. git ignores the folder.`,
+	input_schema: {
+		type: 'object',
+		properties: {
+			name: { type: 'string', description: `Name of the file, or its path within ${tempFolder}.` },
+			content: { type: 'string', description: 'The whole content of the file.' },
+		},
+		required: ['name', 'content'],
+		additionalProperties: false,
+	},
+};
+
 const importantTool: ToolDefinition = {
 	name: 'mark_important',
 	description: 'Mark a range of lines as important code of the project. The core view of the editor, a block diagram of the classes, always shows the code marked there. Only when the user asks for it: to mark, pick or choose important or core code. The user confirms each mark. Call it once for each place, with the lines that matter (at most a function, usually fewer) rather than whole classes.',
@@ -308,15 +376,20 @@ function reasonOf(input: ToolInput): string | undefined {
 	return reason || undefined;
 }
 
+/** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
+	const look = withCommands ? [checkCommandTool] : [];
+	const run = withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [];
 	switch (mode) {
-		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
-		case 'read': return [...readTools, importantTool, ...(withCommands ? [checkCommandTool] : [])];
-		case 'search': return [...readTools, markTool];
+		case 'ask': return [...readTools, markTool, importantTool, ...look];
+		case 'plan': return [...readTools, askTool, savePlanTool, ...look];
+		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look];
+		case 'run': return [...readTools, tempFileTool, ...run];
+		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, ...run];
 	}
 }
 
-/** Yellow highlights of the places the model marked in search mode. */
+/** Yellow highlights of the places the model marked. */
 export class Marks implements vscode.Disposable {
 
 	private marks: Mark[] = [];
@@ -463,6 +536,9 @@ export class WorkspaceTools {
 			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
 			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
 			case 'mark_important': return { label: vscode.l10n.t("Mark as important"), path, line };
+			case 'ask_user': return { label: vscode.l10n.t("Question") };
+			case 'save_plan': return { label: vscode.l10n.t("Save the plan") };
+			case 'write_temp_file': return { label: vscode.l10n.t("Write temporary file") };
 			default: return { label: name };
 		}
 	}
@@ -483,6 +559,9 @@ export class WorkspaceTools {
 			case 'stop_command': return this.stopCommand(input, call);
 			case 'mark': return this.mark(input, call.log);
 			case 'mark_important': return this.markImportant(input, call);
+			case 'ask_user': return this.askUser(input, call);
+			case 'save_plan': return this.savePlan(input, call);
+			case 'write_temp_file': return this.writeTemp(input, call);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
 	}
@@ -858,12 +937,67 @@ export class WorkspaceTools {
 		return done ? { ok: true, text: `Marked ${this.display(uri)}:${first}-${last} as important.` } : { ok: false, text: 'It could not be marked.' };
 	}
 
+	private async askUser(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const options = Array.isArray(input.options) ? input.options.map(({ label, detail }) => ({ label, detail })) : [];
+		if (options.length < 2) {
+			return { ok: false, text: 'Give at least two options.' };
+		}
+		const answer = call.hasMessage() ? undefined : await call.ask({ text: String(input.question), detail: String(input.explanation), options });
+		return answer === undefined
+			? { ok: false, text: 'Not answered: the user wrote a message instead, which comes next. Do not ask again before you have read it.' }
+			: { ok: true, text: `The user's answer: ${answer}` };
+	}
+
+	private async savePlan(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const folder = this.folder();
+		const before = input.new_plan || !call.plan ? undefined : this.resolve(call.plan);
+		let name = before && path.posix.basename(before.path);
+		for (let count = 1; !name; count++) {
+			const candidate = planName(new Date(), count);
+			name = await exists(vscode.Uri.joinPath(folder, tempFolder, candidate)) ? undefined : candidate;
+		}
+		const file = await this.writeTempFile(name, String(input.content), call);
+		return { ok: true, path: file, text: `Saved as ${file}.` };
+	}
+
+	private async writeTemp(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const name = tempPath(String(input.name));
+		if (!name) {
+			return { ok: false, text: `name has to be a file within ${tempFolder}. In this mode no other files can be written.` };
+		}
+		const file = await this.writeTempFile(name, String(input.content), call);
+		return { ok: true, path: file, text: `Wrote ${file}.` };
+	}
+
+	/** The folder that has the temporary files, which is the one that commands run in. */
+	private folder(): vscode.Uri {
+		return this.resolve('.');
+	}
+
+	/** Writes a temporary file. It does not wait for review, but the user can go back from it. Returns its path. */
+	private async writeTempFile(name: string, text: string, call: ToolCall): Promise<string> {
+		const folder = this.folder();
+		const uri = vscode.Uri.joinPath(folder, tempFolder, name);
+		const didNotChange = await call.willChange(uri);
+		try {
+			await writeTempFile(folder, name, text);
+		} catch (error) {
+			await didNotChange();
+			throw error;
+		}
+		return this.display(uri);
+	}
+
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
 		const document = await vscode.workspace.openTextDocument(uri);
 		const startLine = Math.max(1, Math.min(document.lineCount, Number(input.start_line)));
 		const endLine = Math.max(startLine, Math.min(document.lineCount, Number(input.end_line)));
 		const mark: Mark = { uri, path: this.display(uri), startLine, endLine, note: String(input.note) };
+		if (!log.marks.length) {
+			// Those of an earlier answer.
+			this.marks.clear();
+		}
 		this.marks.add(mark);
 		log.marks.push(mark);
 		return { ok: true, text: `Marked ${mark.path}:${startLine}-${endLine}.` };

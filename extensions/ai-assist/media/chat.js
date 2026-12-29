@@ -20,11 +20,15 @@
 	const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 	/** @type {Record<string, string>} */
 	const providerNames = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
-	const modeNames = { edit: 'Edit', read: 'Read', search: 'Search' };
+	/** @type {Record<string, string>} */
+	const modeNames = { ask: 'Ask', plan: 'Plan', edit: 'Edit', run: 'Run', auto: 'Auto' };
+	/** @type {Record<string, string>} */
 	const modeHelp = {
-		edit: 'Edit: may change files and run commands. Changes wait for you to accept or reject; commands wait for your approval.',
-		read: 'Read: answers only, changes nothing.',
-		search: 'Search: highlights the related places in yellow.',
+		ask: 'Ask: answers questions and highlights the related places. Changes and runs nothing.',
+		plan: 'Plan: checks your request against the code, lets you decide what is open, and saves the plan. Changes and runs nothing.',
+		edit: 'Edit: proposes changes, which you accept or reject. Runs nothing.',
+		run: 'Run: runs what you ask for; you approve each command. Writes only temporary files, in .agent/tmp.',
+		auto: 'Auto: changes, runs and repeats until the task is done. Asks only before commands that could delete, end or publish something.',
 	};
 
 	/**
@@ -255,8 +259,53 @@
 		return state === 'done' ? icon('accept') : state === 'failed' ? icon('reject') : state === 'waiting' ? '?' : state === 'running' ? '…' : '–';
 	}
 
+	/** What was written into the answer field of a question, which is drawn anew now and then. */
+	const ownAnswers = new Map();
+
+	/** An open point of a plan with its options, and after that with the answer. @param {any} step */
+	function renderQuestion(step) {
+		const { text, detail, options } = step.question;
+		const node = el('div', { class: `step command choice ${step.state}` }, [el('div', { class: 'choice-text' }, [inline(text)])]);
+		if (detail) {
+			node.append(el('div', { class: 'choice-detail' }, [markdown(detail)]));
+		}
+		if (step.state !== 'waiting') {
+			ownAnswers.delete(step.id);
+			node.append(el('div', { class: 'choice-answer' }, step.answer === undefined ? ['Not answered'] : [icon('accept'), el('span', {}, [step.answer])]));
+			return node;
+		}
+		/** @param {string} answer */
+		const send = answer => vscode.postMessage({ type: 'answerQuestion', id: step.id, answer });
+		const list = el('div', { class: 'choices', role: 'group', 'aria-label': text });
+		for (const option of options) {
+			const button = el('button', {}, [el('span', { class: 'choice-label' }, [option.label]), ...(option.detail ? [el('span', { class: 'choice-detail' }, [inline(option.detail)])] : [])]);
+			button.addEventListener('click', () => send(option.label));
+			list.append(button);
+		}
+		const own = /** @type {HTMLInputElement} */ (el('input', { type: 'text', placeholder: 'Or write your own answer', 'aria-label': 'Your own answer' }));
+		own.value = ownAnswers.get(step.id) ?? '';
+		own.addEventListener('input', () => ownAnswers.set(step.id, own.value));
+		const submit = () => {
+			if (own.value.trim()) {
+				send(own.value);
+			}
+		};
+		own.addEventListener('keydown', event => {
+			if (event.key === 'Enter' && !event.isComposing) {
+				submit();
+			}
+		});
+		const button = el('button', { class: 'primary' }, ['Answer']);
+		button.addEventListener('click', submit);
+		node.append(list, el('div', { class: 'choice-own' }, [own, button]));
+		return node;
+	}
+
 	/** @param {any} step */
 	function renderStep(step) {
+		if (step.question) {
+			return renderQuestion(step);
+		}
 		const line = el('div', { class: 'step-line' }, [
 			el('span', { class: 'state', role: 'img', 'aria-label': step.state }, [stepIcon(step.state)]),
 			el('span', {}, [step.label]),
@@ -342,7 +391,7 @@
 			if (part.kind !== 'step' && !part.text.trim()) {
 				continue;
 			}
-			if (part.kind === 'text' || part.step?.command) {
+			if (part.kind === 'text' || part.step?.command || part.step?.question) {
 				flush();
 				out.push(renderPart(part));
 			} else {
@@ -385,7 +434,8 @@
 			}
 			const meta = el('div', { class: 'meta' });
 			if (message.mode && message.mode !== 'edit') {
-				meta.append(el('span', {}, [modeNames[/** @type {'read'|'search'} */ (message.mode)] ?? message.mode]));
+				// Conversations from before have the modes Read and Search.
+				meta.append(el('span', {}, [modeNames[message.mode] ?? modeNames.ask]));
 			}
 			if (message.id) {
 				// Hidden while an answer is written.
@@ -447,9 +497,7 @@
 	suggestionList.hidden = true;
 	const modelSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Model' }));
 	const modeSelect = /** @type {HTMLSelectElement} */ (el('select', { title: 'Mode' }, [
-		el('option', { value: 'edit' }, ['Edit']),
-		el('option', { value: 'read' }, ['Read']),
-		el('option', { value: 'search' }, ['Search']),
+		...Object.entries(modeNames).map(([mode, name]) => el('option', { value: mode, title: modeHelp[mode] }, [name])),
 	]));
 	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
@@ -722,7 +770,7 @@
 			} else {
 				empty.append(
 					el('p', { class: 'lead' }, ['Ask about this project, or ask for a change']),
-					el('p', {}, ['You accept or reject each change before it stays.']),
+					el('p', {}, ['The mode below decides what the assistant may do: only answer, plan, propose changes, run, or all by itself.']),
 				);
 				if (state.hasFolder) {
 					empty.append(el('div', { class: 'keys' }, [
@@ -756,7 +804,7 @@
 		}
 		modelSelect.disabled = !state.models.length;
 		modeSelect.value = state.mode;
-		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
+		modeSelect.title = modeHelp[state.mode] ?? 'Mode';
 		renderSendButton();
 		renderUsage();
 		renderPending();
@@ -913,7 +961,7 @@
 	});
 	modeSelect.addEventListener('change', () => {
 		state.mode = modeSelect.value;
-		modeSelect.title = modeHelp[/** @type {'edit'|'read'|'search'} */ (state.mode)] ?? 'Mode';
+		modeSelect.title = modeHelp[state.mode] ?? 'Mode';
 		vscode.postMessage({ type: 'setMode', mode: modeSelect.value });
 	});
 

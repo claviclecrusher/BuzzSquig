@@ -13,10 +13,14 @@ import { ModelPick, Provider, providerNames } from './settings';
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI and the local server through the OpenAI SDK.
 
-/** JSON schema of a tool input: a flat object. */
+/** JSON schema of a tool input: an object with plain values, and lists of objects that have only texts. */
 export interface ToolSchema {
 	readonly type: 'object';
-	readonly properties: Record<string, { readonly type: 'string' | 'integer' | 'boolean'; readonly description: string }>;
+	readonly properties: Record<string, { readonly type: 'string' | 'integer' | 'boolean'; readonly description: string } | {
+		readonly type: 'array';
+		readonly description: string;
+		readonly items: { readonly type: 'object'; readonly properties: Record<string, { readonly type: 'string'; readonly description: string }>; readonly required: readonly string[]; readonly additionalProperties: false };
+	}>;
 	readonly required: readonly string[];
 	readonly additionalProperties: false;
 }
@@ -28,10 +32,12 @@ export interface ToolDefinition {
 }
 
 /** Input of a tool call after it passed `checkInput`. */
-export type ToolInput = Record<string, string | number | boolean | undefined>;
+export type ToolInput = Record<string, string | number | boolean | readonly Record<string, string>[] | undefined>;
 
 export interface ToolOutcome {
 	readonly ok: boolean;
+	/** The file it is about, when the call did not say so. */
+	readonly path?: string;
 	readonly text: string;
 }
 
@@ -298,6 +304,16 @@ export function checkInput(definition: ToolDefinition, input: unknown): string |
 			return `unknown field "${name}"`;
 		}
 		if (value === undefined || value === null) {
+			continue;
+		}
+		if (property.type === 'array') {
+			const { items } = property;
+			const isItem = (item: unknown) => typeof item === 'object' && item !== null
+				&& items.required.every(field => Object.hasOwn(item, field))
+				&& Object.entries(item).every(([field, text]) => items.properties[field] && typeof text === 'string');
+			if (!Array.isArray(value) || !value.every(isItem)) {
+				return `"${name}" must be a list of objects with the texts ${Object.keys(items.properties).map(field => `"${field}"`).join(', ')}`;
+			}
 			continue;
 		}
 		const ok = property.type === 'integer' ? Number.isInteger(value) : typeof value === property.type;

@@ -14,12 +14,13 @@ import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
 import { KeysPanel } from './keysPanel';
 import { hasClaudeCredentials, listModels } from './model';
+import { Mode } from './modes';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
 import { Settings } from './settings';
 import { SymbolMap } from './symbolMap';
-import { Marks, Mode, WorkspaceTools } from './tools';
+import { Marks, WorkspaceTools } from './tools';
 
 export function activate(context: vscode.ExtensionContext): void {
 	if (vscode.workspace.isTrusted) {
@@ -72,6 +73,8 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
 		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
+		vscode.commands.registerCommand('_aiAssist.answerQuestion', (answer: string) => chat.answerQuestion(answer)),
+		vscode.commands.registerCommand('_aiAssist.isAsking', () => chat.isAsking),
 		vscode.commands.registerCommand('_aiAssist.restore', (index: number) => chat.restore(index, true)),
 		vscode.commands.registerCommand('aiAssist.fixProblems', async (uri: vscode.Uri, problems: { line: number; message: string }[]) => {
 			await chat.show();

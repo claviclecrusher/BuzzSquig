@@ -123,6 +123,28 @@ const claude: Record<string, object[][]> = {
 		[{ text: 'Improved.' }],
 	],
 	'Show the file': [[{ tool: 'run_command', input: { command: show } }], [{ text: 'Shown.' }]],
+	'Greet with Hi everywhere': [
+		[{ tool: 'read_file', input: { path: 'src/app.js' } }],
+		[
+			{ text: 'You assume that several places greet. Only one does: `src/app.js:2`.' },
+			{ tool: 'ask_user', input: {
+				question: 'What about an empty name?',
+				explanation: 'Now the greeting ends with a space then (`src/app.js:2`), and the request does not say what should happen.',
+				options: [
+					{ label: 'Leave it', detail: 'Recommended: nobody calls it without a name so far.' },
+					{ label: 'Greet with "Hi there"', detail: 'Needs one more condition.' },
+				],
+			} },
+			{ tool: 'ask_user', input: { question: 'Which mark at the end?', explanation: 'The request does not say.', options: [{ label: 'None', detail: 'As it is.' }, { label: 'An exclamation mark', detail: 'Friendlier.' }] } },
+		],
+		[{ tool: 'save_plan', input: { content: '# Greet with Hi\n' } }],
+		[{ text: 'The plan is saved. Switch to Edit or Auto to carry it out.' }],
+	],
+	'Carry out the plan': [
+		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Hi' } }],
+		[{ tool: 'run_command', input: { command: show } }],
+		[{ text: 'Carried out.' }],
+	],
 	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
 	'Start the training': [[{ tool: 'run_command', input: { command: train, background: true } }], [{ text: 'Training.' }]],
 	'How far is it': [[{ tool: 'check_command', input: { id: 1, lines: 1 } }], [{ text: 'Looked.' }]],
@@ -234,7 +256,9 @@ class Assistant {
 		await this.editor.until('chat panel', async () => !!await this.chat());
 	}
 
-	async send(text: string): Promise<void> {
+	/** Sends a message in a mode of the menu. */
+	async send(text: string, mode = 'edit'): Promise<void> {
+		await (await this.chat()).locator('.select.mode select').selectOption(mode);
 		const input = (await this.chat()).locator('.composer textarea');
 		await input.fill(text);
 		await input.press('Enter');
@@ -314,7 +338,7 @@ async function start(): Promise<Assistant> {
 /** The last line of the training, as the assistant sees it. */
 async function epoch(): Promise<number> {
 	const before = (await requests()).length;
-	await assistant.send('How far is it');
+	await assistant.send('How far is it', 'ask');
 	await editor.until('looked', async () => (await requests()).length === before + 2, 20_000);
 	await assistant.answered('Looked.');
 	return Number(/epoch (\d+)\s*$/.exec((await results())[0])?.[1]);
@@ -350,14 +374,38 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('created file is gone', async () => read('docs/NOTES.md') === undefined, 10_000);
 	},
 	async 'a command'() {
-		await assistant.send('Show the file');
+		await assistant.send('Show the file', 'run');
 		await assistant.run();
 		await assistant.answered('Shown.');
 		check((await results())[0].split(/\r?\n/), ['Exit code 0.', 'function hello(name) {', root, isPowerShell ? 'Win32NT' : isRemote || process.platform === 'linux' ? 'Linux' : 'Darwin'], 'it ran next to the files');
 	},
+	async 'plan, then carry it out by itself'() {
+		await assistant.send('Greet with Hi everywhere', 'plan');
+		const chat = await assistant.chat();
+		await chat.locator('.choices button', { hasText: 'Leave it' }).waitFor({ timeout: 30_000 });
+		await assistant.picture('plan-question');
+		await chat.locator('.choices button', { hasText: 'Leave it' }).click();
+		await chat.locator('.choice-text', { hasText: 'Which mark' }).waitFor();
+		await chat.locator('.choice-own input').fill('A full stop');
+		await chat.locator('.choice-own input').press('Enter');
+		await assistant.answered('The plan is saved.');
+		const answers = (await requests()).at(-2)!.messages.at(-1)!.content as { content?: string }[];
+		check(answers.map(({ content }) => content), ['The user\'s answer: Leave it', 'The user\'s answer: A full stop'], 'the answers arrived');
+		const plan = await chat.locator('.step .file', { hasText: '.agent/tmp/plan_' }).innerText();
+		check(read(plan), '# Greet with Hi\n', 'the plan is on the disk');
+		await assistant.picture('plan-saved');
+		await assistant.send('Carry out the plan', 'auto');
+		// Without a click.
+		await assistant.answered('Carried out.');
+		check((await results())[0].split(/\r?\n/)[0], 'Exit code 0.', 'it ran');
+		await assistant.waitsFor(['app.js src +1 −1']);
+		await assistant.picture('auto');
+		await assistant.bar('Reject File');
+		await assistant.waitsFor([]);
+	},
 	...(isPowerShell ? {
 		async 'PowerShell'() {
-			await assistant.send('Try PowerShell');
+			await assistant.send('Try PowerShell', 'run');
 			for (let i = 0; i < 7; i++) {
 				await assistant.run();
 				await sleep(500);
@@ -374,7 +422,7 @@ const steps: Record<string, () => Promise<void>> = {
 		},
 	} : {}),
 	async 'start a command in the background'() {
-		await assistant.send('Start the training');
+		await assistant.send('Start the training', 'run');
 		await assistant.run();
 		await assistant.answered('Training.');
 		check([await assistant.background(), await epoch() > 0], [[`1 ${train} running`], true], 'it goes on after the answer');
@@ -485,7 +533,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	...(relay ? {
 		async 'the connection is cut while a command runs'() {
-			await assistant.send('Count slowly');
+			await assistant.send('Count slowly', 'run');
 			await assistant.run();
 			await sleep(2000);
 			relay.refusing = true;
