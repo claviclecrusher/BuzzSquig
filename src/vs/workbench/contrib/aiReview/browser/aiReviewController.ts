@@ -171,8 +171,15 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	reveal(hunk: DetailedLineRangeMapping): void {
 		const { first, last } = hunkLines(hunk, this._editor.getModel()!);
 		this._editor.setPosition(new Position(first, 1));
-		// The removed lines are above the first line of the change.
-		this._editor.revealRangeInCenterIfOutsideViewport(new Range(Math.max(1, first - 1), 1, last, 1), ScrollType.Smooth);
+		// The reason and the removed lines are above the first line of the change, and lines that stick to the top may cover them.
+		const top = this._editor.getTopForLineNumber(first, true);
+		const height = this._editor.getBottomForLineNumber(last) - top;
+		const { height: viewHeight } = this._editor.getLayoutInfo();
+		const margin = Math.min(viewHeight / 4, 5 * this._editor.getOption(EditorOption.lineHeight));
+		const scrollTop = this._editor.getScrollTop();
+		if (top < scrollTop + margin || top + height > scrollTop + viewHeight) {
+			this._editor.setScrollPosition({ scrollTop: top - Math.max(margin, (viewHeight - height) / 2), scrollLeft: 0 }, ScrollType.Smooth);
+		}
 		this._editor.focus();
 	}
 

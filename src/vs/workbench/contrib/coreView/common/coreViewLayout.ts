@@ -6,6 +6,8 @@
 // Places the blocks of the diagram: connected blocks in layers from the top down or from the left to the right, separate groups next to each other, and
 // blocks in blocks. Finds the ways of the lines between them.
 
+import { groupByMap } from '../../../../base/common/collections.js';
+
 export interface ILayoutNode {
 	readonly id: string;
 	readonly width: number;
@@ -73,9 +75,15 @@ function layoutDown(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[]
 			up.get(to)!.push(from);
 		}
 	}
+	// The order of the lines depends on which file was read last. The places must not.
+	const position = new Map(nodes.map((node, index) => [node.id, index]));
+	for (const ids of [...down.values(), ...up.values()]) {
+		ids.sort((a, b) => position.get(a)! - position.get(b)!);
+	}
 
 	const placed = new Map<string, IPlacedNode>();
-	const groups = connectedGroups(nodes, down, up).map(group => layoutGroup(group, down, up, layerGap));
+	const groups = connectedGroups(nodes, down, up)
+		.map(group => layoutGroup(group.sort((a, b) => position.get(a.id)! - position.get(b.id)!), down, up, layerGap));
 	// Groups with connections first; what stands alone fills the rows after them.
 	const ordered = [...groups.filter(group => group.boxes.length > 1), ...groups.filter(group => group.boxes.length === 1)];
 	const area = ordered.reduce((sum, group) => sum + (group.width + groupGap) * (group.height + groupGap), 0);
@@ -372,6 +380,9 @@ export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<st
 		const gap = Math.min(portGap, (isWide ? place.width : place.height) / (group.length + 1));
 		group.forEach((one, index) => one.at = middle(place) + (index - (group.length - 1) / 2) * gap);
 	}
+	const rows = groupByMap([...places.values()], place => place.y);
+	/** Where the lowest block next to `place` ends, above `limit`. */
+	const endOfRow = (place: IPlacedNode, limit: number) => rows.get(place.y)!.reduce((end, { y, height }) => y + height <= limit ? Math.max(end, y + height) : end, place.y + place.height);
 	return ends.map(([from, to], index): IRoute => {
 		const point = ({ place, side, at }: IEnd): Point => side === 'top' ? [at, place.y] : side === 'bottom' ? [at, place.y + place.height] : side === 'left' ? [place.x, at] : [place.x + place.width, at];
 		const start = point(from);
@@ -380,9 +391,10 @@ export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<st
 		const shift = (index % 5 - 2) * 4;
 		if (to.side === 'top' || to.side === 'bottom') {
 			const sign = to.side === 'top' ? 1 : -1;
-			const isNext = Math.abs(stop[1] - start[1]) <= verticalGap * 1.5;
-			// A longer way goes along next to its end: under its start there usually is another block.
-			const turn = isNext ? (start[1] + stop[1]) / 2 + (Math.abs(stop[1] - start[1]) > 50 ? shift : 0) : start[1] + sign * (verticalGap / 3) + shift;
+			// It turns between the rows, also when a block next to its own is higher.
+			const [first, last] = sign > 0 ? [endOfRow(from.place, to.place.y), stop[1]] : [start[1], endOfRow(to.place, from.place.y)];
+			const space = Math.abs(last - first);
+			const turn = space <= verticalGap * 1.5 ? (first + last) / 2 + (space > 50 ? shift : 0) : first + sign * (verticalGap / 3) + shift;
 			return {
 				points: Math.abs(start[0] - stop[0]) < 2 ? [start, [start[0], stop[1]]] : [start, [start[0], turn], [stop[0], turn], stop],
 				label: [stop[0], stop[1] - sign * 18],

@@ -12,7 +12,7 @@ import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
 import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
-import { EndOfLineSequence, ITextModel } from '../../../../../editor/common/model.js';
+import { EndOfLineSequence, ITextModel, TrackedRangeStickiness } from '../../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { AiReviewFile } from '../../browser/aiReviewFile.js';
@@ -170,6 +170,34 @@ suite('AiReviewFile', () => {
 		assert.strictEqual(model.getValue(), base);
 	});
 
+	test('what the user types in the lines of a change leaves the replaced text as it was', async () => {
+		const lines = ['a', 'return base * min(1.0, step / warmup)', 'b'].join('\n');
+		const replaced = ['if step < warmup:', '  return base * step / warmup', 'return base'].join('\n');
+		const results: string[] = [];
+		for (const [line, column, text] of [[3, 30, '  # mine'], [2, 1, 'mine '], [4, 12, ' mine'], [4, 12, '\nmine'], [2, 1, 'mine\n'], [1, 2, ' mine'], [5, 1, 'mine ']] as const) {
+			const { file, model } = create(lines);
+			await aiEdit(file, 'return base * min(1.0, step / warmup)', replaced);
+			await type(file, line, column, text);
+			file.rejectAll();
+			await file.settled();
+			results.push(model.getValue().replace('return base * min(1.0, step / warmup)', 'OLD'));
+		}
+		assert.deepStrictEqual(results, ['a\nOLD\nb', 'a\nOLD\nb', 'a\nOLD\nb', 'a\nOLD\nmine\nb', 'a\nmine\nOLD\nb', 'a mine\nOLD\nb', 'a\nOLD\nmine b']);
+	});
+
+	test('what the user types in added lines at the end of the file goes with them', async () => {
+		const results: string[] = [];
+		for (const [line, column, text] of [[1, 2, ' mine'], [2, 1, 'mine '], [2, 4, ' mine'], [2, 4, '\nmine']] as const) {
+			const { file, model } = create('a');
+			await aiEdit(file, 'a', 'a\nnew');
+			await type(file, line, column, text);
+			file.rejectAll();
+			await file.settled();
+			results.push(model.getValue());
+		}
+		assert.deepStrictEqual(results, ['a mine', 'a', 'a', 'a\nmine']);
+	});
+
 	test('the user can type before the diff of an edit is known', async () => {
 		const { file, model } = create();
 		file.applyAiEdit(new Range(4, 1, 4, 5), 'FOUR', 'AI');
@@ -185,6 +213,34 @@ suite('AiReviewFile', () => {
 		const undone = changes(file);
 		await redo(file);
 		assert.deepStrictEqual({ undone, redone: changes(file) }, { undone: [], redone: ['two -> TWO'] });
+	});
+
+	test('a range that others follow is the same lines after a rejection, undo and redo', async () => {
+		const { file, model } = create();
+		const [id] = model.deltaDecorations([], [{ range: new Range(2, 1, 3, 6), options: { description: 'test', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
+		const lines = () => {
+			const range = model.getDecorationRange(id)!;
+			return `${range.startLineNumber}-${range.endLineNumber}`;
+		};
+		await aiEdit(file, 'two\nthree\n', 'two!\nthree!\n');
+		const all = [lines()];
+		file.rejectAll();
+		await file.settled();
+		all.push(lines());
+		for (const again of [undo, redo]) {
+			await again(file);
+			all.push(lines());
+		}
+		assert.deepStrictEqual({ all, text: model.getValue() }, { all: ['2-3', '2-3', '2-3', '2-3'], text: base });
+	});
+
+	test('emoji that share a code unit are replaced as a whole', async () => {
+		const { file, model } = create('a \u{1F600} b\n\u{1F600}');
+		await aiEdit(file, 'a \u{1F600} b\n\u{1F600}', 'a \u{1F601} b\n\u{1FA00}');
+		const edited = model.getValue();
+		file.rejectAll();
+		await file.settled();
+		assert.deepStrictEqual({ edited, rejected: model.getValue() }, { edited: 'a \u{1F601} b\n\u{1FA00}', rejected: 'a \u{1F600} b\n\u{1F600}' });
 	});
 
 	test('undoing a rejection brings the change back for review', async () => {

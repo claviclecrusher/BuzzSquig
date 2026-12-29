@@ -471,7 +471,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const identityAgent = sshHostConfig['IdentityAgent'] ? interpolatePath(sshHostConfig['IdentityAgent']) : undefined;
         this.sshAgentSock = identityAgent || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
         this.sshAgentSock = this.sshAgentSock ? untildify(this.sshAgentSock) : undefined;
-        const agentForward = enableAgentForwarding && (sshHostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes';
+        // Like OpenSSH: without an agent there is nothing to forward, and the connection works all the same.
+        const agentToForward = (hostConfig: Record<string, string>) => enableAgentForwarding && this.sshAgentSock && (hostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes'
+            ? new ssh2.OpenSSHAgent(this.sshAgentSock)
+            : undefined;
 
         // Extract SendEnv configuration and filter local environment variables
         this.logger.trace(`SSH config raw SendEnv value: ${JSON.stringify(sshHostConfig['SendEnv'])}`);
@@ -497,7 +500,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const identitiesOnly = (sshHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
         const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
 
-        const agent = agentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined;
+        const agent = agentToForward(sshHostConfig);
 
         // Create proxy jump connections if any
         if (sshHostConfig['ProxyJump']) {
@@ -511,8 +514,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const proxyUser = proxyHostConfig['User'] || proxy.user || sshUser;
                 const proxyPort = getProxyJumpPort(proxy, proxyHostConfig);
 
-                const proxyAgentForward = enableAgentForwarding && (proxyHostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes';
-                const proxyAgent = proxyAgentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined;
+                const proxyAgent = agentToForward(proxyHostConfig);
 
                 const proxyIdentityFiles: string[] = (proxyHostConfig['IdentityFile']?.map(f => untildify(interpolatePath(f)))) || [];
                 const proxyIdentitiesOnly = (proxyHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
@@ -528,7 +530,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     isWaitingForUser: () => this.openPrompts > 0,
                     ...getKeepAlive(proxyHostConfig),
                     strictVendor: false,
-                    agentForward: proxyAgentForward,
+                    agentForward: !!proxyAgent,
                     agent: proxyAgent,
                     hostVerifier: this.createHostVerifier(proxyHostName, proxyPort, proxyHostConfig, verifyUnknownHosts, verifyKnownHosts),
                     authHandler: (arg0, arg1, arg2) => (proxyAuthHandler(arg0, arg1, arg2), undefined)
@@ -592,7 +594,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             isWaitingForUser: () => this.openPrompts > 0,
             ...getKeepAlive(sshHostConfig),
             strictVendor: false,
-            agentForward,
+            agentForward: !!agent,
             agent,
             hostVerifier: this.createHostVerifier(sshHostName, sshPort, sshHostConfig, verifyUnknownHosts, verifyKnownHosts),
             authHandler: (arg0, arg1, arg2) => (sshAuthHandler(arg0, arg1, arg2), undefined),
@@ -603,7 +605,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
-        if (agentForward) {
+        if (agent) {
             // The agent-forwarding socket sshd creates is scoped to the ssh channel that
             // requested it and is torn down as soon as that channel closes. The server
             // install/start script runs on its own short-lived exec channel, so any

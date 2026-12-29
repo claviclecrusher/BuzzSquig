@@ -430,6 +430,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('a rejected change disappears', async () => await functionsOf('train.py').locator('.core-region').count() === 0, 2 * soon);
 		await editor.until('and is undone', async () => read('train.py') === files['train.py'], soon);
 		await sleep(1500);
+		// The next change was shown at a readable size. In a small window the other blocks are not drawn then.
+		await fit();
 		check(await block('MLP').locator('.core-region').count(), 0, 'the accepted change does not come back as an uncommitted one');
 		check(await block('CausalSelfAttention').locator('.core-region').count(), 1, 'important code stays');
 	},
