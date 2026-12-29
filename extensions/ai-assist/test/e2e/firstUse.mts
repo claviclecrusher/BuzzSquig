@@ -302,6 +302,7 @@ const steps: Record<string, () => Promise<void>> = {
 			if (await input().isVisible() || await files().count()) {
 				throw new Error('It opened a folder or asks for one');
 			}
+			await until('the start page, which is no tab', async () => await tiles.isVisible() && !await page.locator('.part.editor .tab').count());
 			await app.close();
 		} finally {
 			fs.rmSync(config);
