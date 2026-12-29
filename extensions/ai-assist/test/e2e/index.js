@@ -99,7 +99,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [

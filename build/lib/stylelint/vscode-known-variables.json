@@ -128,6 +128,7 @@
 		"--vscode-confetti-color6",
 		"--vscode-contrastActiveBorder",
 		"--vscode-contrastBorder",
+		"--vscode-coreView-importantCode",
 		"--vscode-debugConsole-errorForeground",
 		"--vscode-debugConsole-infoForeground",
 		"--vscode-debugConsole-sourceForeground",

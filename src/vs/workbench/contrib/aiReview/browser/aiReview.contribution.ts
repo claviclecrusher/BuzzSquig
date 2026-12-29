@@ -11,6 +11,7 @@ import { basename, isEqual } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
@@ -31,6 +32,7 @@ import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../notebook
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { coreViewEditorId, CoreViewCommandId } from '../../coreView/common/coreView.js';
 import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
@@ -54,7 +56,8 @@ CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriCompone
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
-	return file && openFile(accessor, file, preserveFocus);
+	// Nobody asked to leave the core view, which shows the change as well.
+	return file && !(preserveFocus && isCoreViewActive(accessor)) ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
 /** Registered by the extension; called with the files that wait for review when they change. */
@@ -62,8 +65,15 @@ const extensionListenerCommand = '_aiAssist.onDidChangeReview';
 
 // --- commands for the user
 
+/** The core view shows the changes itself, in code editors of its own. */
+function isCoreViewActive(accessor: ServicesAccessor): boolean {
+	return accessor.get(IEditorService).activeEditorPane?.getId() === coreViewEditorId;
+}
+
 function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {
-	return getCodeEditor(accessor.get(IEditorService).activeTextEditorControl) ?? undefined;
+	return isCoreViewActive(accessor)
+		? accessor.get(ICodeEditorService).getFocusedCodeEditor() ?? undefined
+		: getCodeEditor(accessor.get(IEditorService).activeTextEditorControl) ?? undefined;
 }
 
 /** The file on the disk in the active editor. */
@@ -182,6 +192,9 @@ function decideCurrent(accessor: ServicesAccessor, decision: 'accept' | 'reject'
 }
 
 function goToChange(accessor: ServicesAccessor, direction: 'next' | 'previous'): Promise<void> | void {
+	if (isCoreViewActive(accessor)) {
+		return accessor.get(ICommandService).executeCommand(direction === 'next' ? CoreViewCommandId.NextChange : CoreViewCommandId.PreviousChange);
+	}
 	const editor = activeCodeEditor(accessor);
 	const controller = editor && AiReviewController.get(editor);
 	const other = neighbour(accessor, direction);

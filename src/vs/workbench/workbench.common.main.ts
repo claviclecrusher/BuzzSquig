@@ -239,6 +239,7 @@ import './contrib/inlineChat/browser/inlineChat.contribution.js';
 
 // AI Review
 import './contrib/aiReview/browser/aiReview.contribution.js';
+import './contrib/coreView/browser/coreView.contribution.js';
 import './contrib/aiReview/browser/aiInlinePrompt.contribution.js';
 
 // Copilot Voice

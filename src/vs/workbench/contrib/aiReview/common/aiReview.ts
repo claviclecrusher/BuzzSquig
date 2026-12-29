@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../base/common/event.js';
 import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { IRange } from '../../../../editor/common/core/range.js';
@@ -124,6 +125,12 @@ export interface IAiReviewFileSummary {
 	readonly linesRemoved: number;
 }
 
+/** Changes the user accepted, as whole lines. */
+export interface IAiReviewAccepted {
+	readonly uri: URI;
+	readonly changes: readonly { readonly added: readonly string[]; readonly removed: readonly string[] }[];
+}
+
 export const IAiReviewService = createDecorator<IAiReviewService>('aiReviewService');
 
 export interface IAiReviewService {
@@ -133,6 +140,8 @@ export interface IAiReviewService {
 	readonly pendingFiles: IObservable<readonly IAiReviewFile[]>;
 	/** The files on the disk that have some of `pendingFiles`. */
 	readonly pendingResources: IObservable<readonly URI[]>;
+
+	readonly onDidAccept: Event<IAiReviewAccepted>;
 
 	/** The changes of `uri`, also when all of them were decided. */
 	getFile(uri: URI, reader?: IReader): IAiReviewFile | undefined;
