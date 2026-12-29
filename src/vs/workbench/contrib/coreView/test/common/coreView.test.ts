@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { anchorOf, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, ownChanges, parseMarks, serializeMarks } from '../../common/coreMarks.js';
+import { columnCount, fillColumns, refillColumns } from '../../common/algorithmLayout.js';
+import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
 import { layoutBlocks } from '../../common/coreViewLayout.js';
 import { around, closeBelow, elisions, openLess, openMore, stepsOf } from '../../common/coreViewState.js';
 import { buildCoreGraph, CoreGraph, ISymbolEntry } from '../../common/symbolMap.js';
@@ -194,6 +195,44 @@ suite('Class view', () => {
 			const [one] = accepted(['B'], ['b']);
 			assert.strictEqual(isStillUncommitted(one, [change(2, 3, 2, 3)], original, ['a', 'B', 'c', 'd']), true);
 			assert.strictEqual(isStillUncommitted(one, [], ['a', 'B'], ['a', 'B']), false);
+		});
+	});
+
+	suite('algorithm view', () => {
+		test('columns are read one after the other and are about as long as each other', () => {
+			assert.deepStrictEqual(fillColumns([10, 10, 10, 30], 2), [0, 0, 0, 1]);
+			assert.deepStrictEqual(fillColumns([40, 10, 10, 10], 3), [0, 1, 1, 1]);
+			assert.deepStrictEqual(fillColumns([5, 5], 1), [0, 0]);
+			assert.deepStrictEqual(fillColumns([], 1), []);
+			assert.deepStrictEqual([500, 972, 1464, 3000].map(width => columnCount(width, 12, 3)), [1, 2, 3, 3]);
+			assert.strictEqual(columnCount(2000, 12, 0), 1);
+		});
+
+		test('code keeps its column until that gets too long', () => {
+			assert.deepStrictEqual(refillColumns([10, 12, 10], 2, [0, 1, 1]), [0, 1, 1]);
+			assert.deepStrictEqual(refillColumns([10, 10, 10, 10], 2, [0, 1, 1, 1]), [0, 1, 1, 1]);
+			assert.deepStrictEqual(refillColumns([10, 10, 10, 10, 10, 10], 2, [0, 1, 1, 1, 1, 1]), [0, 0, 0, 1, 1, 1]);
+			assert.deepStrictEqual(refillColumns([10, 10], 2, [0, undefined]), [0, 1]);
+			assert.deepStrictEqual(refillColumns([10, 10], 1, [0, 1]), [0, 0]);
+		});
+	});
+
+	suite('important code in the editor', () => {
+		test('excludes lines', () => {
+			const mark = { startLine: 5, endLine: 9 };
+			const without = (startLine: number, endLine: number) => withoutLines(mark, { startLine, endLine }).map(lines => `${lines.startLine}-${lines.endLine}`);
+			assert.deepStrictEqual([without(7, 7), without(1, 5), without(9, 12), without(1, 20), without(1, 4), without(10, 11)], [['5-6', '8-9'], ['6-9'], ['5-8'], [], ['5-9'], ['5-9']]);
+		});
+
+		test('goes on in the next file and around at the end', () => {
+			const marks = [['b', 3, 5], ['a', 8, 9], ['a', 1, 2]].map(([file, startLine, endLine]) => ({ file, startLine, endLine }) as { file: string; startLine: number; endLine: number }).sort(compareMarks);
+			const go = (file: string | undefined, line: number, direction: 'next' | 'previous') => {
+				const mark = neighbourMark(marks, file, line, direction);
+				return mark && `${mark.file}${mark.startLine}`;
+			};
+			assert.deepStrictEqual([go('a', 1, 'next'), go('a', 8, 'next'), go('b', 3, 'next'), go('aa', 1, 'next'), go(undefined, 1, 'next')], ['a8', 'b3', 'a1', 'b3', 'a1']);
+			assert.deepStrictEqual([go('b', 4, 'previous'), go('a', 9, 'previous'), go('a', 1, 'previous'), go('aa', 1, 'previous')], ['a8', 'a1', 'b3', 'a8']);
+			assert.strictEqual(neighbourMark([], 'a', 1, 'next'), undefined);
 		});
 	});
 });

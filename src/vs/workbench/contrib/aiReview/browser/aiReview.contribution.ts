@@ -32,7 +32,7 @@ import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../notebook
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
-import { coreViewEditorId, CoreViewCommandId } from '../../coreView/common/coreView.js';
+import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
 import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
@@ -65,9 +65,9 @@ const extensionListenerCommand = '_aiAssist.onDidChangeReview';
 
 // --- commands for the user
 
-/** The class view shows the changes itself, in code editors of its own. */
+/** The class view and the algorithm view show the changes themselves, in code editors of their own. */
 function isCoreViewActive(accessor: ServicesAccessor): boolean {
-	return accessor.get(IEditorService).activeEditorPane?.getId() === coreViewEditorId;
+	return isProjectView(accessor.get(IEditorService).activeEditorPane?.getId());
 }
 
 function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {

@@ -10,15 +10,18 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { coreViewEditorId } from '../common/coreView.js';
+import { algorithmViewEditorId, coreViewEditorId } from '../common/coreView.js';
 
 export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the class view."));
+
+export const algorithmViewIcon = registerIcon('algorithm-view-icon', Codicon.code, localize('algorithmViewIcon', "Icon of the algorithm view."));
 
 export interface ICoreViewOptions extends IEditorOptions {
 	/** The code the user comes from: the view starts there. */
 	readonly from?: { readonly uri: URI; readonly line: number };
 }
 
+/** The view with the classes of the project. */
 export class CoreViewInput extends EditorInput {
 
 	static readonly ID = 'workbench.input.coreView';
@@ -56,5 +59,46 @@ export class CoreViewInput extends EditorInput {
 
 	override matches(other: EditorInput | IUntypedEditorInput): boolean {
 		return super.matches(other) || other instanceof CoreViewInput;
+	}
+}
+
+/** The view with only the important code and the changes of the AI. */
+export class AlgorithmViewInput extends EditorInput {
+
+	static readonly ID = 'workbench.input.algorithmView';
+	static readonly resource = URI.from({ scheme: 'core-view', path: '/algorithms' });
+
+	private static _instance: AlgorithmViewInput | undefined;
+	static get instance(): AlgorithmViewInput {
+		if (!AlgorithmViewInput._instance || AlgorithmViewInput._instance.isDisposed()) {
+			AlgorithmViewInput._instance = new AlgorithmViewInput();
+		}
+		return AlgorithmViewInput._instance;
+	}
+
+	readonly resource = AlgorithmViewInput.resource;
+
+	override get typeId(): string {
+		return AlgorithmViewInput.ID;
+	}
+
+	override get editorId(): string {
+		return algorithmViewEditorId;
+	}
+
+	override get capabilities(): EditorInputCapabilities {
+		return EditorInputCapabilities.Readonly | EditorInputCapabilities.Singleton;
+	}
+
+	override getName(): string {
+		return localize('algorithmView', "Algorithm View");
+	}
+
+	override getIcon(): ThemeIcon {
+		return algorithmViewIcon;
+	}
+
+	override matches(other: EditorInput | IUntypedEditorInput): boolean {
+		return super.matches(other) || other instanceof AlgorithmViewInput;
 	}
 }

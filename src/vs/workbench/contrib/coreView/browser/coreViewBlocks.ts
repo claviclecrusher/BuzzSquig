@@ -33,10 +33,12 @@ const rowHeight = 20;
 const headerHeight = 34;
 const subtitleHeight = 18;
 const padding = 8;
-const regionHeaderHeight = 26;
+export const regionHeaderHeight = 26;
 const regionGap = 8;
 const maxMembers = 6;
-const maxEditorHeight = 420;
+export const maxEditorHeight = 420;
+/** The width of the code in a block. */
+export const blockEditorWidth = codeWidth - 2 * padding - 2;
 const minEditorHeight = 28;
 
 /** What a block shows. */
@@ -51,19 +53,27 @@ export interface IBlock {
 	readonly showsAllMembers: boolean;
 }
 
-/** What a block can ask for. */
-export interface IBlockHost {
+/** What a piece of code can ask for. */
+export interface IRegionHost {
 	readonly overflowNode: HTMLElement;
+	/** The width of its editor. */
+	readonly editorWidth: number;
+	/** From this height on its editor scrolls. */
+	readonly maxEditorHeight: number;
 	openCode(uri: URI, line: number): void;
+	setEditorHeight(id: string, height: number): void;
+	hold(region: ICoreRegion): void;
+	release(): void;
+}
+
+/** What a block can ask for. */
+export interface IBlockHost extends IRegionHost {
 	openBelow(id: string): void;
 	closeBelow(id: string): void;
 	openAbove(id: string): void;
 	toggleMembers(id: string): void;
 	/** The height of the code of a region, as far as it is known. */
 	editorHeight(region: ICoreRegion): number;
-	setEditorHeight(id: string, height: number): void;
-	hold(region: ICoreRegion): void;
-	release(): void;
 }
 
 function subtitleOf({ node }: IBlock): string {
@@ -85,13 +95,13 @@ export function sizeOf(block: IBlock, host: IBlockHost): { width: number; height
 }
 
 /** The height the code of a region needs before its editor is there to tell. */
-export function estimateEditorHeight(region: ICoreRegion, lineHeight: number): number {
+export function estimateEditorHeight(region: ICoreRegion, lineHeight: number, max: number): number {
 	const removed = [...region.hunks, ...region.own].reduce((sum, hunk) => sum + hunk.original.length, 0);
-	return clampHeight((region.endLine - region.startLine + 1 + removed) * lineHeight + 8);
+	return clampHeight((region.endLine - region.startLine + 1 + removed) * lineHeight + 8, max);
 }
 
-function clampHeight(height: number): number {
-	return Math.max(minEditorHeight, Math.min(maxEditorHeight, Math.ceil(height)));
+function clampHeight(height: number, max: number): number {
+	return Math.max(minEditorHeight, Math.min(max, Math.ceil(height)));
 }
 
 /** A class or file in the diagram. */
@@ -155,7 +165,7 @@ export class BlockView extends Disposable {
 			this._button(append(this._top, $('.core-block-row')), 'more', label, undefined, () => this._host.toggleMembers(node.id));
 		}
 		for (const note of block.notes) {
-			this._renderNote(note);
+			renderNote(this._top, note, '', this._host, this._marksService, this._content, this._hoverService);
 		}
 
 		const kept = new Set(block.regions.map(region => region.id));
@@ -192,20 +202,24 @@ export class BlockView extends Disposable {
 		}
 	}
 
-	private _renderNote(note: ICoreNote): void {
-		const row = append(this._top, $('.core-block-row.note'));
-		if (note.lost) {
-			const { lost } = note;
-			append(row, $('span')).textContent = localize('lost', "Important code not found: {0}", lost.note ?? lost.firstLine);
-			this._button(row, 'note-action', localize('forget', "Forget"), localize('forgetTip', "Remove this mark"), () => this._marksService.remove([lost.id]));
-		} else {
-			append(row, $('span')).textContent = note.cells === 1 ? localize('oneCell', "AI changes in 1 cell") : localize('cells', "AI changes in {0} cells", note.cells ?? 0);
-			this._button(row, 'note-action', localize('reviewNotebook', "Review"), localize('reviewNotebookTip', "Review the changes in the notebook"), () => this._host.openCode(note.uri, 1));
-		}
-	}
-
 	private _button(parent: HTMLElement, kind: string, label: string, tip: string | undefined, run: () => void): HTMLButtonElement {
 		return addButton(parent, kind, label, tip, run, this._content, this._hoverService);
+	}
+}
+
+/** A line for something without code to show. `place` says where it is, unless that is clear. */
+export function renderNote(parent: HTMLElement, note: ICoreNote, place: string, host: IRegionHost, marksService: ICoreMarksService, store: DisposableStore, hoverService: IHoverService): void {
+	const row = append(parent, $('.core-block-row.note'));
+	if (place) {
+		append(row, $('span.note-place')).textContent = place;
+	}
+	if (note.lost) {
+		const { lost } = note;
+		append(row, $('span')).textContent = localize('lost', "Important code not found: {0}", lost.note ?? lost.firstLine);
+		addButton(row, 'note-action', localize('forget', "Forget"), localize('forgetTip', "Remove this mark"), () => marksService.remove([lost.id]), store, hoverService);
+	} else {
+		append(row, $('span')).textContent = note.cells === 1 ? localize('oneCell', "AI changes in 1 cell") : localize('cells', "AI changes in {0} cells", note.cells ?? 0);
+		addButton(row, 'note-action', localize('reviewNotebook', "Review"), localize('reviewNotebookTip', "Review the changes in the notebook"), () => host.openCode(note.uri, 1), store, hoverService);
 	}
 }
 
@@ -231,7 +245,7 @@ function isSameBlock(a: IBlock, b: IBlock): boolean {
 		&& a.regions.length === b.regions.length && a.regions.every((region, index) => region === b.regions[index]);
 }
 
-/** A piece of code in a block, in an editor that shows only its lines. */
+/** A piece of code of a file, in an editor that shows only its lines. */
 export class RegionView extends Disposable {
 
 	readonly domNode = $('.core-region');
@@ -245,7 +259,7 @@ export class RegionView extends Disposable {
 	readonly onDidFocus = this._onDidFocus.event;
 
 	constructor(
-		private readonly _host: IBlockHost,
+		private readonly _host: IRegionHost,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IHoverService private readonly _hoverService: IHoverService,
@@ -258,7 +272,7 @@ export class RegionView extends Disposable {
 		ctxInCoreView.bindTo(scoped).set(true);
 		const inner = this._register(instantiationService.createChild(new ServiceCollection([IContextKeyService, scoped])));
 		this.editor = this._register(inner.createInstance(CoreViewCodeEditor, this._editorNode, this._options(undefined), {}));
-		this._register(this.editor.onDidContentSizeChange(() => this._layout()));
+		this._register(this.editor.onDidContentSizeChange(() => this.layout()));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (this._region && event.affectsConfiguration(this._region.uri, 'editor')) {
 				this.editor.updateOptions(this._options(this._region.uri));
@@ -333,13 +347,14 @@ export class RegionView extends Disposable {
 		}
 		this._renderChanges(region);
 		this._renderHeader(region);
-		this._layout();
+		this.layout();
 	}
 
-	private _layout(): void {
+	/** Also to be called when the width is another one. */
+	layout(): void {
 		if (this._region) {
-			const height = clampHeight(this.editor.getContentHeight());
-			this.editor.layout({ width: codeWidth - 2 * padding - 2, height });
+			const height = clampHeight(this.editor.getContentHeight(), this._host.maxEditorHeight);
+			this.editor.layout({ width: this._host.editorWidth, height });
 			this._host.setEditorHeight(this._region.id, height);
 		}
 	}

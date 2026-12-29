@@ -35,7 +35,7 @@ const context = 1;
 
 const trackingDecoration = ModelDecorationOptions.register({ description: 'core-view-tracking', stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges });
 
-/** A piece of code that a block of the class view shows. */
+/** A piece of code that the class view or the algorithm view shows. */
 export interface ICoreRegion {
 	readonly id: string;
 	readonly uri: URI;
@@ -98,6 +98,8 @@ export class CoreRegions extends Disposable {
 	private readonly _held = this._register(new MutableDisposable<IDisposable & { readonly region: ICoreRegion; readonly decoration: string }>());
 
 	constructor(
+		/** Only marks and AI changes, by file: without the uncommitted changes of the user and without the classes. */
+		private readonly _isForReview: boolean,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
@@ -160,6 +162,9 @@ export class CoreRegions extends Disposable {
 
 	private _uncommitted(): URI[] {
 		const found = new ResourceMap<URI>();
+		if (this._isForReview) {
+			return [];
+		}
 		const known = this._symbolMapService.files.get();
 		for (const repository of this._scmService.repositories) {
 			for (const group of repository.provider.groups) {
@@ -247,7 +252,7 @@ export class CoreRegions extends Disposable {
 				anchor++;
 			}
 			parts.push({
-				nodeId: file.classAt(anchor)?.id ?? file.uri.toString(),
+				nodeId: (this._isForReview ? undefined : file.classAt(anchor)?.id) ?? file.uri.toString(),
 				anchor,
 				start: Math.max(1, Math.min(start, lineCount) - around),
 				end: Math.min(lineCount, Math.max(start, end) + around),

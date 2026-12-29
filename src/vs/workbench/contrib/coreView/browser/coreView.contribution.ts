@@ -2,19 +2,22 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { raceTimeout } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../base/common/observable.js';
+import { autorun, waitForState } from '../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { isEqual } from '../../../../base/common/resources.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
-import { observableCodeEditor } from '../../../../editor/browser/observableCodeEditor.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
-import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
-import { localize2 } from '../../../../nls.js';
+import { Range } from '../../../../editor/common/core/range.js';
+import { ScrollType } from '../../../../editor/common/editorCommon.js';
+import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
+import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -27,15 +30,18 @@ import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/edit
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ctxAiReviewPending } from '../../aiReview/common/aiReview.js';
-import { CoreViewCommandId, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
+import { neighbourMark } from '../common/coreMarks.js';
+import { CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { ISymbolFile } from '../common/symbolMap.js';
+import { AlgorithmViewPane } from './algorithmViewPane.js';
 import { CoreAcceptedService } from './coreAcceptedService.js';
+import { CoreMarkController, orderedMarks, selectedLines } from './coreMarkController.js';
 import { CoreMarksService } from './coreMarksService.js';
 import { CoreSymbolMapService } from './coreSymbolMapService.js';
-import { CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
+import { AlgorithmViewInput, algorithmViewIcon, CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
 import { CoreViewPane } from './coreViewPane.js';
 
 registerSingleton(ICoreSymbolMapService, CoreSymbolMapService, InstantiationType.Delayed);
@@ -45,6 +51,10 @@ registerSingleton(ICoreAcceptedService, CoreAcceptedService, InstantiationType.D
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(CoreViewPane, CoreViewPane.ID, localize2('coreView', "Class View").value),
 	[new SyncDescriptor(CoreViewInput)],
+);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(AlgorithmViewPane, AlgorithmViewPane.ID, localize2('algorithmView', "Algorithm View").value),
+	[new SyncDescriptor(AlgorithmViewInput)],
 );
 
 class CoreViewSerializer implements IEditorSerializer {
@@ -58,7 +68,13 @@ class CoreViewSerializer implements IEditorSerializer {
 		return CoreViewInput.instance;
 	}
 }
+class AlgorithmViewSerializer extends CoreViewSerializer {
+	override deserialize(): EditorInput {
+		return AlgorithmViewInput.instance;
+	}
+}
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(CoreViewInput.ID, CoreViewSerializer);
+Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(AlgorithmViewInput.ID, AlgorithmViewSerializer);
 
 // --- for the AI Assist extension
 
@@ -67,51 +83,76 @@ CommandsRegistry.registerCommand('_coreView.addMark', (accessor, uri: UriCompone
 
 // --- switching between the views
 
-function isCoreView(group: IEditorGroup): boolean {
-	return group.activeEditor instanceof CoreViewInput;
+type View = 'editor' | 'classes' | 'algorithms';
+
+function isView(editor: EditorInput | null | undefined): boolean {
+	return editor instanceof CoreViewInput || editor instanceof AlgorithmViewInput;
+}
+
+/** The code the user was at before they left the editor view. */
+let origin: ICoreViewOptions['from'];
+
+async function showView(accessor: ServicesAccessor, view: View): Promise<void> {
+	const group = accessor.get(IEditorGroupsService).activeGroup;
+	if (view === 'editor') {
+		const before = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => !isView(editor));
+		if (before) {
+			await group.openEditor(before);
+		} else {
+			await group.closeEditors(group.editors.filter(isView));
+		}
+		return;
+	}
+	if (!isView(group.activeEditor)) {
+		const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl);
+		const uri = editor?.getModel()?.uri;
+		origin = uri && { uri, line: editor?.getPosition()?.lineNumber ?? 1 };
+	}
+	const options: ICoreViewOptions = { pinned: true, ...(origin ? { from: origin } : {}) };
+	await group.openEditor(view === 'classes' ? CoreViewInput.instance : AlgorithmViewInput.instance, options);
 }
 
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: CoreViewCommandId.Toggle,
-			title: { ...localize2('toggle', "Switch Between Editor View and Class View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Class View").value },
-			icon: coreViewIcon,
-			toggled: ctxCoreViewActive,
+			title: { ...localize2('toggle', "Switch Between Editor View, Class View and Algorithm View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Class / Algorithm View").value },
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
 				primary: KeyMod.Alt | KeyCode.KeyQ,
 				mac: { primary: KeyMod.WinCtrl | KeyMod.Alt | KeyCode.KeyQ },
 			},
-			menu: [
-				{ id: MenuId.EditorTitle, group: 'navigation', order: -10, when: ctxCoreViewActive.negate() },
-				{ id: MenuId.MenubarViewMenu, group: '2_appearance', order: 0 },
-			],
+			menu: { id: MenuId.MenubarViewMenu, group: '2_appearance', order: 0 },
 		});
 	}
-
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		const groups = accessor.get(IEditorGroupsService);
-		const editorService = accessor.get(IEditorService);
-		const group = groups.activeGroup;
-		if (isCoreView(group)) {
-			const before = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => !(editor instanceof CoreViewInput));
-			if (before) {
-				await group.openEditor(before);
-			} else {
-				await group.closeEditor(CoreViewInput.instance);
-			}
-			return;
-		}
-		const editor = getCodeEditor(editorService.activeTextEditorControl);
-		const uri = editor?.getModel()?.uri;
-		const options: ICoreViewOptions = { pinned: true, ...(uri ? { from: { uri, line: editor?.getPosition()?.lineNumber ?? 1 } } : {}) };
-		await group.openEditor(CoreViewInput.instance, options);
+	override run(accessor: ServicesAccessor): Promise<void> {
+		const { activeEditor } = accessor.get(IEditorGroupsService).activeGroup;
+		return showView(accessor, activeEditor instanceof CoreViewInput ? 'algorithms' : activeEditor instanceof AlgorithmViewInput ? 'editor' : 'classes');
 	}
 });
 
-/** The class view takes the place of all editors: with several groups its own is maximized as long as it is shown. */
+function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof localize2>, view: View, icon?: ThemeIcon, order = 0): void {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id,
+				title,
+				icon,
+				f1: true,
+				menu: icon ? { id: MenuId.EditorTitle, group: 'navigation', order, when: ctxCoreViewActive.negate() } : [],
+			});
+		}
+		override run(accessor: ServicesAccessor): Promise<void> {
+			return showView(accessor, view);
+		}
+	});
+}
+registerShowView(CoreViewCommandId.ShowEditor, localize2('showEditor', "Go to Editor View"), 'editor');
+registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Class View"), 'classes', coreViewIcon, -10);
+registerShowView(CoreViewCommandId.ShowAlgorithms, localize2('showAlgorithms', "Go to Algorithm View"), 'algorithms', algorithmViewIcon, -9);
+
+/** The class view and the algorithm view take the place of all editors: with several groups their own is maximized as long as they are shown. */
 class CoreViewSwitch extends Disposable {
 
 	static readonly ID = 'workbench.contrib.coreViewSwitch';
@@ -124,15 +165,18 @@ class CoreViewSwitch extends Disposable {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		// Listens to the decisions from the start.
 		@ICoreAcceptedService _acceptedService: ICoreAcceptedService,
+		@ICoreMarksService marksService: ICoreMarksService,
 	) {
 		super();
 		const active = ctxCoreViewActive.bindTo(contextKeyService);
 		const update = () => {
-			const isActive = editorService.activeEditor instanceof CoreViewInput;
+			const isActive = isView(editorService.activeEditor);
 			active.set(isActive);
 			this._maximize(isActive);
 		};
 		this._register(editorService.onDidActiveEditorChange(update));
+		const marksShown = ctxCoreMarksShown.bindTo(contextKeyService);
+		this._register(autorun(reader => marksShown.set(marksService.isShown.read(reader))));
 		update();
 	}
 
@@ -163,14 +207,14 @@ function registerGoToChange(id: CoreViewCommandId, title: ReturnType<typeof loca
 		}
 		override run(accessor: ServicesAccessor): void {
 			const pane = accessor.get(IEditorService).activeEditorPane;
-			if (pane instanceof CoreViewPane) {
+			if (pane instanceof CoreViewPane || pane instanceof AlgorithmViewPane) {
 				pane.goToChange(direction);
 			}
 		}
 	});
 }
-registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Class View"), KeyCode.KeyJ, 'next');
-registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Class View"), KeyCode.KeyK, 'previous');
+registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Class or Algorithm View"), KeyCode.KeyJ, 'next');
+registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Class or Algorithm View"), KeyCode.KeyK, 'previous');
 
 // --- marking code in the editor
 
@@ -191,12 +235,23 @@ registerAction2(class extends Action2 {
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		const editor = codeEditor(accessor);
 		const uri = editor?.getModel()?.uri;
-		const selection = editor?.getSelection();
-		if (uri && selection) {
-			// A selection that ends at the start of a line does not mean that line.
-			const end = selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber ? selection.endLineNumber - 1 : selection.endLineNumber;
-			await accessor.get(ICoreMarksService).add(uri, selection.startLineNumber, end);
+		const line = editor?.getPosition()?.lineNumber;
+		if (!editor || !uri || !line) {
+			return;
 		}
+		const marks = accessor.get(ICoreMarksService);
+		const symbolMap = accessor.get(ICoreSymbolMapService);
+		let lines = selectedLines(editor);
+		if (!lines) {
+			// Without a selection the function around the cursor is meant.
+			symbolMap.load();
+			await raceTimeout(waitForState(symbolMap.state, state => state !== SymbolMapState.Loading && state !== SymbolMapState.Idle), 5000);
+			if (!isEqual(editor.getModel()?.uri, uri)) {
+				return;
+			}
+			lines = CoreMarkController.get(editor)?.functionAtCursor() ?? { startLine: line, endLine: line };
+		}
+		await marks.add(uri, lines.startLine, lines.endLine);
 	}
 });
 
@@ -216,30 +271,71 @@ registerAction2(class extends Action2 {
 		const selection = editor?.getSelection();
 		if (uri && selection) {
 			const marks = accessor.get(ICoreMarksService);
-			await marks.remove(marks.marks.get().filter(mark => isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= selection.endLineNumber && selection.startLineNumber <= mark.endLine).map(mark => mark.id));
+			const lines = selectedLines(editor!);
+			if (lines) {
+				await marks.exclude(uri, lines.startLine, lines.endLine);
+			} else {
+				await marks.remove(marks.marks.get().filter(mark => isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= selection.endLineNumber && selection.startLineNumber <= mark.endLine).map(mark => mark.id));
+			}
 		}
 	}
 });
 
-/** Knows whether the cursor is in marked code. Asking for the marks also makes them visible in the editors. */
-class CoreMarkController extends Disposable implements IEditorContribution {
-
-	static readonly ID = 'editor.contrib.coreMark';
-
-	constructor(
-		editor: ICodeEditor,
-		@IContextKeyService contextKeyService: IContextKeyService,
-		@ICoreMarksService marksService: ICoreMarksService,
-	) {
-		super();
-		const onMark = ctxOnCoreMark.bindTo(contextKeyService);
-		const observable = observableCodeEditor(editor);
-		this._register(autorun(reader => {
-			const uri = observable.model.read(reader)?.uri;
-			const selection = observable.cursorSelection.read(reader);
-			onMark.set(!!uri && !!selection && marksService.marks.read(reader).some(mark =>
-				isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= selection.endLineNumber && selection.startLineNumber <= mark.endLine));
-		}));
-	}
-}
 registerEditorContribution(CoreMarkController.ID, CoreMarkController, EditorContributionInstantiation.AfterFirstRender);
+
+// --- going through the important code in the editor
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: CoreViewCommandId.ToggleMarks,
+			title: localize2('toggleMarks', "Show Important Code"),
+			icon: Codicon.starEmpty,
+			toggled: { condition: ctxCoreMarksShown, icon: Codicon.starFull, title: localize('hideMarks', "Hide Important Code") },
+			f1: true,
+			menu: { id: MenuId.EditorTitle, group: 'navigation', order: -8, when: ctxCoreViewActive.negate() },
+		});
+	}
+	override run(accessor: ServicesAccessor): void {
+		const { isShown } = accessor.get(ICoreMarksService);
+		// Adding without a selection needs to know the functions.
+		accessor.get(ICoreSymbolMapService).load();
+		isShown.set(!isShown.get(), undefined);
+	}
+});
+
+function registerGoToMark(id: CoreViewCommandId, title: ReturnType<typeof localize2>, key: KeyCode, direction: 'next' | 'previous'): void {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id,
+				title,
+				f1: true,
+				precondition: ctxCoreViewActive.negate(),
+				keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: ContextKeyExpr.and(EditorContextKeys.editorTextFocus, ctxCoreMarksShown), primary: KeyMod.Alt | (isMacintosh ? KeyMod.WinCtrl : 0) | key },
+			});
+		}
+		override async run(accessor: ServicesAccessor): Promise<void> {
+			const editorService = accessor.get(IEditorService);
+			const marksService = accessor.get(ICoreMarksService);
+			await marksService.whenReady();
+			const editor = getCodeEditor(editorService.activeTextEditorControl);
+			const uri = editor?.getModel()?.uri;
+			const mark = neighbourMark(orderedMarks(marksService.marks.get()), uri?.toString(), editor?.getPosition()?.lineNumber ?? 0, direction);
+			if (!mark) {
+				return;
+			}
+			const pane = await editorService.openEditor({ resource: mark.uri });
+			const target = getCodeEditor(pane?.getControl());
+			// Opening the file is what tells where the code is now.
+			const placed = marksService.marks.get().find(({ id }) => id === mark.id);
+			if (target && placed && !placed.isLost) {
+				target.setPosition({ lineNumber: placed.startLine, column: 1 });
+				target.revealRangeInCenterIfOutsideViewport(new Range(placed.startLine, 1, placed.endLine, 1), ScrollType.Smooth);
+				target.focus();
+			}
+		}
+	});
+}
+registerGoToMark(CoreViewCommandId.NextMark, localize2('nextMark', "Go to Next Important Code"), KeyCode.Period, 'next');
+registerGoToMark(CoreViewCommandId.PreviousMark, localize2('previousMark', "Go to Previous Important Code"), KeyCode.Comma, 'previous');
