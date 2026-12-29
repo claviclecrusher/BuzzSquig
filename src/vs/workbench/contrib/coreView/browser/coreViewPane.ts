@@ -117,6 +117,8 @@ export class CoreViewPane extends EditorPane {
 	private _needsUpdate = false;
 	/** The block to bring into view with the next update. */
 	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping } } | undefined;
+	/** The block that was brought into view, until the user moves on. Blocks grow when their code arrives, and it stays in view. */
+	private _revealed: string | undefined;
 	/** The block that stays where it is on the screen when the others move. */
 	private _anchor: string | undefined;
 	private readonly _zoom = observableValue(this, 1);
@@ -196,6 +198,9 @@ export class CoreViewPane extends EditorPane {
 		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
 
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => this._scheduleRender()));
+		for (const type of [EventType.MOUSE_WHEEL, EventType.MOUSE_DOWN, EventType.KEY_DOWN]) {
+			this._register(addDisposableListener(this._root, type, () => this._revealed = undefined, { passive: true, capture: true }));
+		}
 		this._register(addDisposableListener(this._scroller, EventType.MOUSE_WHEEL, (event: IMouseWheelEvent) => {
 			if (event.ctrlKey || event.metaKey) {
 				event.preventDefault();
@@ -613,10 +618,11 @@ export class CoreViewPane extends EditorPane {
 	/** Scrolls so that what the user looks at stays where it is although the blocks moved. */
 	private _keepPlace(before: ILayout): void {
 		const zoom = this._zoom.get();
-		const reveal = this._reveal;
+		const reveal = this._reveal ?? (this._revealed ? { id: this._revealed, change: undefined } : undefined);
 		const target = reveal && this._layout.nodes.get(reveal.id);
 		if (reveal && target) {
 			this._reveal = undefined;
+			this._revealed = reveal.change ? undefined : reveal.id;
 			const view = { width: this._scroller.clientWidth / zoom, height: this._scroller.clientHeight / zoom };
 			this._scroller.scrollLeft = (target.x + margin + target.width / 2 - view.width / 2) * zoom;
 			this._scroller.scrollTop = (target.y + margin + Math.min(target.height, view.height - 80) / 2 - view.height / 2) * zoom;
