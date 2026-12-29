@@ -499,6 +499,41 @@ const steps: Record<string, () => Promise<void>> = {
 		await (await assistant.chat()).locator('.background button[aria-label^="Remove"]').click();
 		await editor.until('it is off the list', async () => !(await assistant.background()).length, 10_000);
 	},
+	async 'the tab with the API keys'() {
+		await (await assistant.chat()).locator('.composer textarea').click();
+		await editor.page.locator('.part.auxiliarybar').getByRole('button', { name: 'Manage API Keys' }).click();
+		const frame = async () => {
+			for (const frame of editor.page.frames()) {
+				if (await frame.locator('#keys .card').count().catch(() => 0)) {
+					return frame;
+				}
+			}
+			throw new Error('The tab is not there');
+		};
+		const card = async (provider = 'claude') => (await frame()).locator(`.card[data-provider=${provider}]`);
+		const shows = (what: string, text: RegExp, provider?: string) => editor.until(what, async () => text.test(await (await card(provider)).innerText()), 20_000);
+		await shows('the end of the stored key', /••••user/);
+		check((await (await frame()).locator('#keys').innerHTML()).includes('mock-key-from'), false, 'and no more of it');
+		await shows('a provider without a key', /No key/, 'openai');
+		await (await card()).getByRole('button', { name: 'Check' }).click();
+		await shows('the stored key is tried out', /The key works/);
+		await assistant.picture('api-keys');
+
+		await (await card()).getByRole('button', { name: 'Change' }).click();
+		const input = editor.page.locator('.quick-input-widget input[type=password]');
+		await input.fill('another-key-of-the-user-1234');
+		await input.press('Enter');
+		await shows('the new key, not tried out from here yet', /••••1234(?![^]*works)/);
+
+		await (await card()).getByRole('button', { name: 'Remove' }).click();
+		await editor.page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Cancel' }).first().click();
+		await shows('the key stays after Cancel', /••••1234/);
+		await (await card()).getByRole('button', { name: 'Remove' }).click();
+		await editor.page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Remove' }).first().click();
+		await shows('the key is gone', /No key[^]*Add Key/);
+		await assistant.setKey('mock-key-from-the-user');
+		await shows('a key set elsewhere shows up', /••••user/);
+	},
 	async 'terminal'() {
 		await editor.page.keyboard.press('Control+Shift+Backquote');
 		await editor.until('terminal with a prompt', async () => isPowerShell ? />\s*$/.test(await editor.terminalText()) : /[$#] *$/m.test(await editor.terminalText()));
