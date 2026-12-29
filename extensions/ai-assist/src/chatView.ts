@@ -18,7 +18,7 @@ import { fileOf, isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace, runsOnServer } from './place';
 import { chatPrompt } from './prompts';
-import { projectRules } from './rules';
+import { readRules, Rules } from './rules';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { SymbolMap } from './symbolMap';
@@ -49,7 +49,7 @@ interface Run {
 	end?: Promise<void>;
 }
 
-const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'workbench.action.files.openFolder'] as const;
+const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'aiAssist.openGlobalRules', 'workbench.action.files.openFolder'] as const;
 type ViewCommand = typeof viewCommands[number];
 
 export type CommandAnswer = 'run' | 'always' | 'skip';
@@ -730,8 +730,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			run.answer.model = pick.model;
 			const withCommands = canRunCommands(this.context);
 			const folders = vscode.workspace.workspaceFolders ?? [];
-			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri)), this.symbols.forMessage()]);
-			this.showRules(run, rules?.files ?? []);
+			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), readRules(folders, this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage()]);
+			this.showRules(run, rules);
 			await agentLoop({
 				pick,
 				system: chatPrompt,
@@ -775,13 +775,15 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}
 	}
 
-	/** Shows which files with project rules go along: they come from the project, and the assistant follows them. */
-	private showRules(run: Run, files: readonly string[]): void {
-		const shown = run.history.findLast(message => message.rules)?.rules ?? [];
+	/** Shows which rules go along: those in files come from the project, and the assistant follows them. */
+	private showRules(run: Run, rules: Rules | undefined): void {
+		const files = rules?.files ?? [];
+		const globalRules = !!rules?.global;
+		const shown = run.history.findLast(message => message.rules);
 		const question = run.history[run.history.length - 1];
-		if (question?.role === 'user' && files.join('\n') !== shown.join('\n')) {
+		if (question?.role === 'user' && (files.join('\n') !== (shown?.rules ?? []).join('\n') || globalRules !== !!shown?.globalRules)) {
 			// A new object: the webview has the old one.
-			run.history[run.history.length - 1] = { ...question, rules: files };
+			run.history[run.history.length - 1] = { ...question, rules: files, globalRules };
 			this.postState();
 		}
 	}

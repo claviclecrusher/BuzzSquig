@@ -176,6 +176,16 @@
         "category": "AI Assist"
       },
       {
+        "command": "aiAssist.openProjectRules",
+        "title": "Edit Project Rules",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.openGlobalRules",
+        "title": "Edit Global Rules",
+        "category": "AI Assist"
+      },
+      {
         "command": "aiAssist.openSettings",
         "title": "Open Settings",
         "category": "AI Assist",
@@ -205,9 +215,19 @@
           "group": "navigation@3"
         },
         {
+          "command": "aiAssist.openProjectRules",
+          "when": "view == aiAssist.chat",
+          "group": "1_rules@1"
+        },
+        {
+          "command": "aiAssist.openGlobalRules",
+          "when": "view == aiAssist.chat",
+          "group": "1_rules@2"
+        },
+        {
           "command": "aiAssist.openSettings",
           "when": "view == aiAssist.chat",
-          "group": "navigation@4"
+          "group": "2_settings@1"
         }
       ],
       "scm/inputBox": [
@@ -339,6 +359,14 @@
           "default": "http://localhost:8787/v1",
           "scope": "application",
           "description": "Address of the Connector, which offers Claude Code on your own server as a model. It applies to all servers and is set together with the key in \"AI Assist: Manage API Keys\". A project cannot set it, because the key goes to this address."
+        },
+        "aiAssist.rules": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "order": 0,
+          "editPresentation": "multilineText",
+          "markdownDescription": "Rules for the assistant in all projects and on all servers, one per line, such as `Answer in Korean.` They hold in the chat and for commit messages. Rules for one project only go into its `.nazar/rules.md`, which **Edit Project Rules** in the `…` menu above the chat opens; where the two conflict, the rules of the project win."
         },
         "aiAssist.chat.maxToolRounds": {
           "type": "number",

@@ -20,7 +20,12 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - **Auto** asks before commands that could delete, overwrite, end, publish or upload something, such as `rm`, `mv`, `sed -i`, `> file`, `git push`, `curl -d` or `sudo`. It recognizes them by the words in the command, so it misses, for example, a script that deletes files. It also asks before the changes listed under "Files that need your word". It stops after `aiAssist.chat.maxToolRounds` rounds, and **Continue** lets it go on.
   - `.nazar/tmp` is ignored by git. Nothing in it is deleted by itself.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
-  - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
+  - **Rules.** What you want the assistant to keep to goes along with every message:
+    - **Project rules** are in `.nazar/rules.md`. **Edit Project Rules** in the `…` menu above the chat opens the file, and makes it the first time. Git does not ignore it, so it can be committed. Text in `<!-- -->` is not sent.
+    - **Global rules** hold in all projects and on all servers. Write them in the setting `aiAssist.rules` (**Edit Global Rules** in the same menu). A project cannot set it.
+    - `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read too.
+
+    Where they conflict, your message comes first, then `.nazar/rules.md`, the other files, and the global rules. The rules also hold for commit messages, but not for inline edits and the completion while typing. The conversation shows which ones went along under the first message, and again when that changes.
   - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-agent-folder).
   - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
@@ -48,7 +53,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   | `Alt+Shift+J` / `Alt+Shift+K` | Next / previous file |
   | `Alt+Shift+Y` / `Alt+Shift+N` | Accept / reject the file |
 - **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from an instruction typed into a box in the editor. The result waits for review like any other AI edit, and a further instruction can refine it.
-- **Generate Commit Message**, the button in the commit box of Source Control, describes the staged changes, or all changes when nothing is staged. It follows the style of the last ten commits and the project rules. What you wrote in the box before goes along as notes; `Ctrl+Z` in the box brings it back. It uses the model for inline edits.
+- **Generate Commit Message**, the button in the commit box of Source Control, describes the staged changes, or all changes when nothing is staged. It follows the style of the last ten commits and the rules. What you wrote in the box before goes along as notes; `Ctrl+Z` in the box brings it back. It uses the model for inline edits.
 - **Fix with AI** in the quick fix menu (`Ctrl+.`) of an error or warning sends it to the chat.
 - **Completion while typing** suggests the next code in grey; `Tab` takes it. It is off by default, because every pause in typing sends the surrounding code to the model, which costs money with Claude and OpenAI. Turn it on with **AI Assist: Toggle Completion While Typing**. It uses the first Haiku model of the list unless you choose another. Files that usually hold secrets (`.env`, keys) are left out.
 
@@ -82,6 +87,7 @@ The first message in a project creates `.nazar` in it, for what the assistant ca
 |---|---|---|
 | `symbols/_overview.md` | The folders with their classes, linked to the files below | no |
 | `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
+| `rules.md` | Your rules for this project, once you choose **Edit Project Rules** | yes |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
 
 Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay.

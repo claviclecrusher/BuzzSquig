@@ -792,6 +792,42 @@ async function inlineEdit() {
 	});
 }
 
+async function rules() {
+	const config = vscode.workspace.getConfiguration('aiAssist');
+	const rulesFile = file('.nazar/rules.md');
+	const sent = async () => {
+		await vscode.commands.executeCommand('aiAssist.newChat');
+		await vscode.commands.executeCommand('aiAssist.ask', 'Follow the rules', 'ask', 'claude:claude-opus-5-6');
+		const requests = await log('/log/claude');
+		const system = requests[requests.length - 1].system[1].text;
+		return [...system.matchAll(/<(?:rules file="(?<file>[^"]*)"|global_rules)>\n(?<text>[\s\S]*?)\n<\/(?:global_)?rules>/g)].map(match => `${match.groups?.file ?? 'global'}: ${match.groups?.text.trim()}`);
+	};
+	const others = ['AGENTS.md: Use tabs.', '.cursor/rules/always.mdc: ---\nalwaysApply: true\n---\nNo semicolon wars.'];
+
+	await vscode.commands.executeCommand('aiAssist.openProjectRules');
+	const opened = vscode.window.activeTextEditor?.document.uri.toString();
+	const onlyComment = await sent();
+	const made = new TextDecoder().decode(await vscode.workspace.fs.readFile(rulesFile));
+	await vscode.workspace.fs.writeFile(rulesFile, new TextEncoder().encode(`${made}Use spaces.\n`));
+	await config.update('rules', 'Answer in Korean.\nBe short.', vscode.ConfigurationTarget.Global);
+	const both = await sent();
+	// The button does not write over what is there.
+	await vscode.commands.executeCommand('aiAssist.openProjectRules');
+	const kept = new TextDecoder().decode(await vscode.workspace.fs.readFile(rulesFile)).endsWith('Use spaces.\n');
+	const ofProject = await Promise.resolve(config.update('rules', 'x', vscode.ConfigurationTarget.Workspace)).then(() => 'written', () => 'refused');
+	await config.update('rules', undefined, vscode.ConfigurationTarget.Global);
+	await vscode.workspace.fs.delete(rulesFile);
+	await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+
+	assert.deepStrictEqual({ opened, onlyComment, both, kept, ofProject }, {
+		opened: rulesFile.toString(),
+		onlyComment: others,
+		both: ['.nazar/rules.md: Use spaces.', ...others, 'global: Answer in Korean.\nBe short.'],
+		kept: true,
+		ofProject: 'refused',
+	});
+}
+
 async function commitMessage() {
 	const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: file('.').fsPath });
 	const api = (await vscode.extensions.getExtension('vscode.git')?.activate()).getAPI(1);
@@ -863,7 +899,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

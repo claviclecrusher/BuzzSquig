@@ -109,6 +109,9 @@ const claudeScripts = {
 		],
 		[{ text: 'Tried.' }],
 	],
+	'Follow the rules': [
+		[{ text: 'Followed.' }],
+	],
 	'Change nothing': [
 		[{ tool: 'propose_edit', input: { path: 'README.md', find: 'Scratch', replace: 'Scratch' } }],
 		[{ text: 'Nothing.' }],

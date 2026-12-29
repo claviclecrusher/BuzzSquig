@@ -59,8 +59,10 @@ export interface ChatMessage {
 	readonly mode?: Mode;
 	/** User: what was attached. */
 	readonly references?: readonly Reference[];
-	/** User: the files with project rules that went along, when they are others than before. */
+	/** User: the files with project rules that went along, when the rules are others than before. */
 	rules?: readonly string[];
+	/** User: whether global rules went along; set together with `rules`. */
+	globalRules?: boolean;
 	/** User: what the editor showed when the message was sent. */
 	readonly context?: string;
 	/** Assistant: the model that answered. */
