@@ -482,6 +482,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			// A cell is named "path cell 3".
 			const [, file, cell] = /^(.*?)(?: cell (\d+))?$/.exec(path)!;
 			const uri = this.tools.resolve(file);
+			const isGone = await vscode.workspace.fs.stat(uri).then(() => false, err => err instanceof vscode.FileSystemError && err.code === 'FileNotFound');
+			if (isGone) {
+				vscode.window.showWarningMessage(vscode.l10n.t("{0} is no longer there. It was moved, renamed or deleted.", file));
+				return;
+			}
 			if (isNotebook(uri)) {
 				const notebook = await vscode.workspace.openNotebookDocument(uri);
 				const index = Math.min(notebook.cellCount, Number(cell ?? 1)) - 1;

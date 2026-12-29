@@ -220,6 +220,7 @@ export const ADVANCED_INDICATOR_DESCRIPTION = localize('advancedIndicatorDescrip
 
 export const knownAcronyms = new Set<string>();
 [
+	'ai',
 	'css',
 	'html',
 	'scss',
@@ -231,6 +232,7 @@ export const knownAcronyms = new Set<string>();
 	'id',
 	'php',
 	'scm',
+	'url',
 ].forEach(str => knownAcronyms.add(str));
 
 export const knownTermMappings = new Map<string, string>();
