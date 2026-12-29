@@ -96,12 +96,14 @@ function git(...args: string[]): void {
 
 // --- the model
 
+const nameReason = 'The other modules say hello, not greet';
+const exportReason = 'Without this the export would name a function that is gone';
 const edits = (file: string) => [
 	[{ tool: 'read_file', input: { path: file } }],
 	[
-		{ tool: 'propose_edit', input: { path: file, find: 'function greet(name) {\n\treturn', replace: 'function hello(name) {\n\treturn' } },
-		{ tool: 'propose_edit', input: { path: file, find: 'module.exports = { greet };', replace: 'module.exports = { hello };' } },
-		{ tool: 'create_file', input: { path: 'docs/NOTES.md', content: '# Notes\n' } },
+		{ tool: 'propose_edit', input: { path: file, find: 'function greet(name) {\n\treturn', replace: 'function hello(name) {\n\treturn', reason: nameReason } },
+		{ tool: 'propose_edit', input: { path: file, find: 'module.exports = { greet };', replace: 'module.exports = { hello };', reason: exportReason } },
+		{ tool: 'create_file', input: { path: 'docs/NOTES.md', content: '# Notes\n', reason: 'The project has no notes yet' } },
 	],
 	[{ text: 'Renamed.' }],
 ];
@@ -113,10 +115,10 @@ const claude: Record<string, object[][]> = {
 	'Rename in dos.js': edits('src/dos.js'),
 	'Improve the notebook': [
 		[
-			{ tool: 'propose_edit', input: { path: notebook, find: 'lr = 0.1', replace: 'lr = 0.01' } },
+			{ tool: 'propose_edit', input: { path: notebook, find: 'lr = 0.1', replace: 'lr = 0.01', reason: 'The loss jumps at the higher rate' } },
 			{ tool: 'propose_edit', input: { path: notebook, find: 'Some text.', replace: 'Better text.' } },
-			{ tool: 'insert_cell', input: { path: notebook, after_cell: 2, kind: 'code', content: 'print(lr * 2)' } },
-			{ tool: 'delete_cell', input: { path: notebook, cell: 4, first_line: 'unused = 3' } },
+			{ tool: 'insert_cell', input: { path: notebook, after_cell: 2, kind: 'code', content: 'print(lr * 2)', reason: 'Shows the rate after the warmup' } },
+			{ tool: 'delete_cell', input: { path: notebook, cell: 4, first_line: 'unused = 3', reason: 'Nothing reads this variable' } },
 		],
 		[{ text: 'Improved.' }],
 	],
@@ -268,6 +270,20 @@ class Assistant {
 		await this.editor.page.locator('.ai-review-hunk-buttons button', { hasText: decision }).first().click({ timeout: 10_000 });
 	}
 
+	/** The bubbles that say why the AI made the changes, from the top. */
+	async reasons(expected: string[]): Promise<void> {
+		await this.editor.until(`reasons: ${expected.join(', ') || 'none'}`, async () => {
+			const bubbles = await this.editor.page.locator('.ai-review-reason').evaluateAll(nodes => nodes
+				.map(node => ({ text: node.textContent, top: node.getBoundingClientRect().top }))
+				.sort((a, b) => a.top - b.top).map(({ text }) => text));
+			return JSON.stringify(bubbles) === JSON.stringify(expected);
+		}, 10_000);
+	}
+
+	async closeReason(text: string): Promise<void> {
+		await this.editor.page.locator('.ai-review-reason', { hasText: text }).locator('button').click({ timeout: 10_000 });
+	}
+
 	async bar(button: string): Promise<void> {
 		await this.editor.page.locator('.ai-review-bar button', { hasText: button }).click({ timeout: 10_000 });
 	}
@@ -318,9 +334,12 @@ const steps: Record<string, () => Promise<void>> = {
 		check(read('src/app.js'), renamed(before), 'edits are on the disk');
 		await assistant.picture('review');
 		await editor.page.locator('.ai-review-bar').waitFor();
+		await assistant.reasons([nameReason, exportReason]);
 		await assistant.decide('Accept');
 		await assistant.waitsFor(['app.js src +1 −1', 'NOTES.md docs new +1']);
+		await assistant.reasons([exportReason]);
 		await assistant.decide('Reject');
+		await assistant.reasons([]);
 		await assistant.waitsFor(['NOTES.md docs new +1']);
 		await editor.until('rejected change is undone on the disk', async () => read('src/app.js') === before.replace('greet(name)', 'hello(name)'), 10_000);
 	},
@@ -369,6 +388,11 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.answered('Renamed.');
 		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
 		check(read('src/dos.js'), crlf(renamed(before)), 'edits keep CRLF');
+		await (await assistant.chat()).locator('.pending-file', { hasText: 'dos.js' }).click();
+		await assistant.reasons([nameReason, exportReason]);
+		await assistant.closeReason(nameReason);
+		await assistant.reasons([exportReason]);
+		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
 	},
 	async 'changes wait over a restart'() {
 		await editor.close(false);
@@ -378,6 +402,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.waitsFor(['dos.js src +2 −2', 'NOTES.md docs new +1']);
 		await editor.until('conversation is still shown', async () => /Rename in dos\.js/.test(await (await assistant.chat()).locator('.messages').innerText()), 10_000);
 		await (await assistant.chat()).locator('.pending-file', { hasText: 'dos.js' }).click();
+		await assistant.reasons([exportReason]);
 		await assistant.decide('Accept');
 		await assistant.waitsFor(['dos.js src +1 −1', 'NOTES.md docs new +1']);
 		await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
@@ -443,7 +468,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await box.fill('Say Hi');
 		await box.press('Enter');
 		await assistant.waitsFor(['app.js src +1 −1']);
-		check(read('src/app.js'), before.replace('Hello', 'Hi'), 'the line is rewritten on the disk');
+		// It is listed before it is saved.
+		await editor.until('the line is rewritten on the disk', async () => read('src/app.js') === before.replace('Hello', 'Hi'), 10_000);
 		// The keys go to the box as long as it is there, a moment longer than the change takes to appear.
 		await box.waitFor({ state: 'detached' });
 		await editor.page.keyboard.press('Alt+KeyY');

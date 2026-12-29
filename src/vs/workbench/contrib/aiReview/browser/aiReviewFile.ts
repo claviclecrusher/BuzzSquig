@@ -3,8 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { commonPrefixLength, commonSuffixLength } from '../../../../base/common/strings.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { derived, IObservable, observableValue, transaction } from '../../../../base/common/observable.js';
+import { derived, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { EditOperation } from '../../../../editor/common/core/editOperation.js';
 import { StringEdit, StringReplacement } from '../../../../editor/common/core/edits/stringEdit.js';
@@ -12,12 +13,13 @@ import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
 import { linesDiffComputers } from '../../../../editor/common/diff/linesDiffComputers.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
-import { ITextModel } from '../../../../editor/common/model.js';
+import { ITextModel, TrackedRangeStickiness } from '../../../../editor/common/model.js';
+import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { offsetEditFromContentChanges, offsetEditToEditOperations } from '../../../../editor/common/model/textModelStringEdit.js';
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
-import { IAiReviewFile, resourceOf } from '../common/aiReview.js';
+import { IAiReviewFile, IAiReviewReason, resourceOf } from '../common/aiReview.js';
 import { applyUserEdit, IReviewedText, pieces, withText } from './aiReviewText.js';
 
 /** One difference between the original and the file, by its place in both. */
@@ -38,6 +40,23 @@ interface IStoredState {
 }
 
 const maxStoredStates = 200;
+
+/** Why the AI made the change at a place of the file. */
+interface IReason {
+	/** Follows the place while the text changes. */
+	readonly decorationId: string;
+	readonly text: string;
+	readonly isDismissed: boolean;
+}
+
+/** An edit of the AI that is not in the hunks yet. */
+interface INewEdit {
+	/** Follows what the edit made different, and all of what it replaced. */
+	readonly decorationIds: readonly [string, string];
+	readonly reason: string | undefined;
+}
+
+const reasonDecoration = ModelDecorationOptions.register({ description: 'ai-review-reason', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 
 /** Follows the AI changes of one file: which there are, and what the file would be without them. */
 export class AiReviewFile extends Disposable implements IAiReviewFile {
@@ -69,6 +88,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _version: number;
 	/** What waited in a cell before the user took its end away: a cell that is split loses that to a new cell. */
 	private _beforeCut: IReviewedText | undefined;
+
+	/** At most one for each hunk. Those of decided changes stay, for when undo brings the change back. */
+	private readonly _reasons = observableValue<readonly IReason[]>(this, []);
+	private _newEdits: INewEdit[] = [];
 
 	private _diffId = 0;
 	/** The diff that `hunks` comes from. */
@@ -114,18 +137,116 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	// --- changes by the AI and decisions about them
 
 	/** Makes a change that waits for review. Returns the range of the new text. */
-	applyAiEdit(range: IRange, newText: string, by: string): IRange {
+	applyAiEdit(range: IRange, newText: string, by: string, reason?: string): IRange {
 		if (this._originalIsStale) {
 			this._setOriginal(this.modified.getValue());
 		}
 		this.by = by;
 		this._removal.set(false, undefined);
-		return this._applyToModified([{ range, text: newText }])[0];
+		const oldText = this.modified.getValueInRange(range);
+		const newRange = this._applyToModified([{ range, text: newText }])[0];
+		this._newEdits.push({ decorationIds: this._trackEdit(oldText, newRange), reason });
+		return newRange;
+	}
+
+	// --- why the AI made the changes
+
+	private _trackEdit(oldText: string, newRange: IRange): [string, string] {
+		// The AI repeats lines around the change to say where it is. Those can belong to another change.
+		const newText = this.modified.getValueInRange(newRange);
+		const prefix = commonPrefixLength(oldText, newText);
+		const suffix = Math.min(commonSuffixLength(oldText, newText), Math.min(oldText.length, newText.length) - prefix);
+		const start = this.modified.getOffsetAt(Range.getStartPosition(newRange));
+		const changed = Range.fromPositions(this.modified.getPositionAt(start + prefix), this.modified.getPositionAt(start + newText.length - suffix));
+		const [first, second] = this.modified.deltaDecorations([], [changed, newRange].map(range => ({ range, options: reasonDecoration })));
+		return [first, second];
+	}
+
+	/** Gives the hunks that the last edits made or changed the reasons of those edits. */
+	private _takeNewEdits(hunks: readonly DetailedLineRangeMapping[], tx: ITransaction): void {
+		if (!this._newEdits.length) {
+			return;
+		}
+		let reasons = this._reasons.get();
+		for (const { decorationIds, reason } of this._newEdits) {
+			// Of equal lines the diff can take others for the new ones than the edit did.
+			const [changed, whole] = decorationIds.map(id => hunks.filter(hunk => this._isAt(id, hunk)));
+			for (const hunk of changed.length ? changed : whole) {
+				const old = reasons.filter(({ decorationId }) => this._isAt(decorationId, hunk));
+				this.modified.deltaDecorations(old.map(({ decorationId }) => decorationId), []);
+				reasons = reasons.filter(other => !old.includes(other));
+				if (reason) {
+					reasons = [...reasons, this._reasonAt(this._linesOf(hunk), reason, false)];
+				}
+			}
+			this.modified.deltaDecorations([...decorationIds], []);
+		}
+		this._newEdits = [];
+		this._reasons.set(reasons, tx);
+	}
+
+	private _reasonAt([startLine, endLine]: readonly [number, number], text: string, isDismissed: boolean): IReason {
+		const range = this.modified.validateRange(new Range(startLine, 1, endLine, Number.MAX_SAFE_INTEGER));
+		return { decorationId: this.modified.deltaDecorations([], [{ range, options: reasonDecoration }])[0], text, isDismissed };
+	}
+
+	/** Removed lines are not in the text: the line below them stands for them. */
+	private _linesOf({ modified }: DetailedLineRangeMapping): [number, number] {
+		const first = Math.min(modified.startLineNumber, this.modified.getLineCount());
+		return [first, Math.max(first, modified.endLineNumberExclusive - 1)];
+	}
+
+	private _isAt(decorationId: string, hunk: DetailedLineRangeMapping): boolean {
+		const range = this.modified.getDecorationRange(decorationId);
+		const [first, last] = this._linesOf(hunk);
+		return !!range && range.startLineNumber <= last && first <= range.endLineNumber;
+	}
+
+	private _findReason(hunk: DetailedLineRangeMapping, reader?: IReader): IReason | undefined {
+		return this._reasons.read(reader).findLast(({ decorationId }) => this._isAt(decorationId, hunk));
+	}
+
+	reasonOf(hunk: DetailedLineRangeMapping, reader?: IReader): string | undefined {
+		const reason = this._findReason(hunk, reader);
+		return reason?.isDismissed ? undefined : reason?.text;
+	}
+
+	dismissReason(hunk: DetailedLineRangeMapping): void {
+		const dismissed = this._findReason(hunk);
+		if (dismissed) {
+			this._reasons.set(this._reasons.get().map(reason => reason === dismissed ? { ...reason, isDismissed: true } : reason), undefined);
+		}
+	}
+
+	/** The reasons of the changes that wait, for the text as it is now. */
+	getReasons(reader?: IReader): IAiReviewReason[] {
+		return this._hunks.read(reader).flatMap(hunk => {
+			const reason = this._findReason(hunk, reader);
+			const [startLine, endLine] = this._linesOf(hunk);
+			return reason ? [{ startLine, endLine, text: reason.text, ...(reason.isDismissed ? { isDismissed: true } : {}) }] : [];
+		});
+	}
+
+	setReasons(reasons: readonly IAiReviewReason[]): void {
+		this._removeReasonDecorations();
+		this._reasons.set(reasons.map(({ startLine, endLine, text, isDismissed }) => this._reasonAt([startLine, endLine], text, !!isDismissed)), undefined);
+	}
+
+	private _removeReasonDecorations(): void {
+		if (!this.modified.isDisposed()) {
+			this.modified.deltaDecorations([...this._reasons.get().map(({ decorationId }) => decorationId), ...this._newEdits.flatMap(({ decorationIds }) => decorationIds)], []);
+		}
+		this._newEdits = [];
+	}
+
+	override dispose(): void {
+		this._removeReasonDecorations();
+		super.dispose();
 	}
 
 	/** Takes the text away until the removal of the cell is accepted. */
-	removeAll(by: string): void {
-		this.applyAiEdit(this.modified.getFullModelRange(), '', by);
+	removeAll(by: string, reason?: string): void {
+		this.applyAiEdit(this.modified.getFullModelRange(), '', by, reason);
 		this.markRemoved();
 	}
 
@@ -197,11 +318,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	/** Goes back to an earlier state. Undo takes that back. */
-	restore(text: string, original: string, isNew: boolean): void {
+	restore(text: string, original: string, isNew: boolean, reasons: readonly IAiReviewReason[] = []): void {
 		if (this._originalIsStale) {
 			this._setOriginal(this.modified.getValue());
 		}
 		this._applyToModified([{ range: this.modified.getFullModelRange(), text }]);
+		this.setReasons(reasons);
 		this._setOriginal(original);
 		this._isNew.set(isNew, undefined);
 		this._edit = this._coarseEdit();
@@ -462,6 +584,9 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			// Now known in more detail.
 			this._storeState();
 		}
-		transaction(tx => this._hunks.set(hunks, tx));
+		transaction(tx => {
+			this._takeNewEdits(hunks, tx);
+			this._hunks.set(hunks, tx);
+		});
 	}
 }

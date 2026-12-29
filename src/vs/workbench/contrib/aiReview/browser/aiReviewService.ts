@@ -32,7 +32,7 @@ import { IFilesConfigurationService } from '../../../services/filesConfiguration
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
-import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewReason, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
 import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
 import { NotebookCellTextModel } from '../../notebook/common/model/notebookCellTextModel.js';
 import { NotebookTextModel } from '../../notebook/common/model/notebookTextModel.js';
@@ -50,6 +50,7 @@ interface IStoredFile {
 	readonly isNew: boolean;
 	readonly isEdited?: boolean;
 	readonly by: string;
+	readonly reasons?: readonly IAiReviewReason[];
 	/** Turns the original into the changed text, to see what changed in the file while no window followed it. */
 	readonly edit?: ISerializedStringEdit;
 	/** With a cell the entry is about that cell of the notebook `uri`, and `isNew` is about the notebook. */
@@ -63,6 +64,7 @@ interface IPendingState {
 	readonly isEdited?: boolean;
 	readonly isRemoved?: boolean;
 	readonly edit?: ISerializedStringEdit;
+	readonly reasons?: readonly IAiReviewReason[];
 }
 
 /** What waits for review in a cell that is not followed at the moment. Its line breaks are all `\n`. */
@@ -70,6 +72,7 @@ interface IWaitingCell extends IReviewedText {
 	readonly isEdited: boolean;
 	readonly isRemoved: boolean;
 	readonly by: string;
+	readonly reasons?: readonly IAiReviewReason[];
 }
 
 /** A file under review with what keeps it alive. */
@@ -203,6 +206,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			for (const file of this.pendingFiles.read(reader)) {
 				file.hunks.read(reader);
 				file.isNew.read(reader);
+				file.getReasons(reader);
 			}
 			this._saveScheduler.schedule();
 		}));
@@ -319,13 +323,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (await this._isWronglyDecoded(file)) {
 				return { ok: false, message: 'The file was opened with an encoding that is not its own, and saving it would destroy characters. The user has to open it again with the right one (Reopen with Encoding in the status bar, or the setting files.encoding) before you can edit it.' };
 			}
-			const range = await this._keepingSaved(uri, () => file.applyAiEdit(edit.range, edit.newText, edit.by), () => this._saveNow([file]));
+			const range = await this._keepingSaved(uri, () => file.applyAiEdit(edit.range, edit.newText, edit.by, edit.reason), () => this._saveNow([file]));
 			await file.settled();
 			return { ok: true, startLine: range.startLineNumber, endLine: range.endLineNumber };
 		});
 	}
 
-	async createFile(uri: URI, content: string, by: string): Promise<AiReviewEditResult> {
+	async createFile(uri: URI, content: string, by: string, reason?: string): Promise<AiReviewEditResult> {
 		await this._restored;
 		return this._work(uri, async () => {
 			if (await this._exists(uri)) {
@@ -334,7 +338,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			this._untrack(uri);
 			await this._create(uri, content);
 			try {
-				return { ok: true, startLine: 1, endLine: await this._followNew(uri, by) };
+				return { ok: true, startLine: 1, endLine: await this._followNew(uri, by, reason) };
 			} catch (error) {
 				// Nobody would be asked about it.
 				await this._delete(uri);
@@ -344,14 +348,15 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	/** Follows a file that was created just now. Returns how many lines or, in a notebook, cells it has. */
-	private async _followNew(uri: URI, by: string): Promise<number> {
+	private async _followNew(uri: URI, by: string, reason: string | undefined): Promise<number> {
 		if (this._notebooks.isNotebook(uri)) {
 			const reference = await this._notebooks.resolve(uri);
 			try {
 				const { cells } = reference.object.notebook;
 				this._newNotebooks.add(uri);
-				for (const cell of cells) {
-					const { file } = await this._track(cell.uri, by, { original: '', isNew: true });
+				for (const [index, cell] of cells.entries()) {
+					// It is about the notebook, not about each of its cells.
+					const { file } = await this._track(cell.uri, by, newState(index ? undefined : reason));
 					await file.settled();
 				}
 				return cells.length;
@@ -359,7 +364,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				reference.dispose();
 			}
 		}
-		const { file } = await this._track(uri, by, { original: '', isNew: true });
+		const { file } = await this._track(uri, by, newState(reason));
 		await file.settled();
 		return file.modified.getLineCount();
 	}
@@ -374,7 +379,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			try {
 				let file!: AiReviewFile;
 				await this._keepingSaved(notebook, () => this._notebooks.insert(reference.object.notebook, cell), async added => {
-					file = (await this._track(added.uri, cell.by, { original: '', isNew: true })).file;
+					file = (await this._track(added.uri, cell.by, newState(cell.reason))).file;
 					await this._saveNow([file]);
 				});
 				return { ok: true, startLine: 1, endLine: file.modified.getLineCount() };
@@ -384,7 +389,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
-	async removeCell(cell: URI, by: string): Promise<AiReviewEditResult> {
+	async removeCell(cell: URI, by: string, reason?: string): Promise<AiReviewEditResult> {
 		await this._restored;
 		const notebook = resourceOf(cell);
 		return this._work(cell, async () => {
@@ -397,7 +402,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				if (file.isNew.get() || (!file.pending.get() && !file.modified.getValueLength())) {
 					this._removeCell(file);
 				} else {
-					file.removeAll(by);
+					file.removeAll(by, reason);
 				}
 			}, () => this._saveNow([file]));
 			await file.settled();
@@ -426,7 +431,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			}
 			const file = this.getFile(uri);
 			if (file?.pending.get()) {
-				return { text: file.modified.getValue(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by };
+				return { text: file.modified.getValue(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons() };
 			}
 			if (!await this._exists(uri)) {
 				return { text: undefined, original: undefined, isNew: false, by: '' };
@@ -449,10 +454,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			isEdited: file.isEdited,
 			isRemoved: file.isRemoved.get(),
 			by: file.by,
+			reasons: file.getReasons(),
 		};
 	}
 
-	async restore(uri: URI, { text, original, isNew, isEdited, by, cells }: IAiReviewSnapshot): Promise<void> {
+	async restore(uri: URI, { text, original, isNew, isEdited, by, reasons, cells }: IAiReviewSnapshot): Promise<void> {
 		await this._restored;
 		await this._work(uri, async () => {
 			const exists = await this._exists(uri);
@@ -487,7 +493,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				return;
 			}
 			const { file } = await this._track(uri, by);
-			await this._keepingSaved(uri, () => file.restore(text, original ?? text, isNew));
+			await this._keepingSaved(uri, () => file.restore(text, original ?? text, isNew, reasons));
 			if (isEdited) {
 				file.markEdited();
 			}
@@ -772,6 +778,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (original.getValue() === waiting.original) {
 				file.takeOver(waiting.edit);
 			}
+			// In a text that changed since, their lines can be other ones.
+			if (from.reasons && waiting.text === modified.getValue()) {
+				file.setReasons(from.reasons);
+			}
+		} else if (from?.reasons) {
+			file.setReasons(from.reasons);
 		}
 		const tracked = new TrackedFile(file, reference);
 		store.add(tracked);
@@ -863,7 +875,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			const file = isThere.has(cell) ? undefined : this.getFile(cell.uri);
 			if (file) {
 				if (file.pending.get()) {
-					const state = { ...withEol(file.reviewed, '\n'), isEdited: file.isEdited, isRemoved: file.isRemoved.get(), by: file.by };
+					const state = { ...withEol(file.reviewed, '\n'), isEdited: file.isEdited, isRemoved: file.isRemoved.get(), by: file.by, reasons: file.getReasons() };
 					waiting.set(cell, state);
 					gone.set(cell, state);
 				}
@@ -1052,7 +1064,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	private _stored(file: AiReviewFile): IStoredFile {
 		return isEqual(file.uri, file.resource)
-			? { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, edit: file.edit.toJson() }
+			? { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), edit: file.edit.toJson() }
 			: { uri: file.resource.toJSON(), original: '', isNew: this._newNotebooks.has(file.resource), by: file.by, cell: this._cellState(file) };
 	}
 
@@ -1141,6 +1153,11 @@ function disposeWhenClosed(model: ITextModel): void {
 			queueMicrotask(() => model.dispose());
 		}
 	});
+}
+
+/** What waits in a file or cell that the AI just made. */
+function newState(reason: string | undefined): IPendingState {
+	return { original: '', isNew: true, ...(reason ? { reasons: [{ startLine: 1, endLine: Number.MAX_SAFE_INTEGER, text: reason }] } : {}) };
 }
 
 function normalizeEol(text: string): string {
