@@ -629,6 +629,30 @@ async function modeOfEachMessage() {
 	assert.deepStrictEqual({ lined, continued }, { lined: ['run: Take your time', 'ask: Tell me why', 'auto: Then do it'], continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
 }
 
+/** The user is typing in the file that the AI changes: when to save is up to them, and the model learns that commands do not see its change yet. */
+async function unsavedFile() {
+	const document = await vscode.workspace.openTextDocument(file('src/app.js'));
+	const editor = await vscode.window.showTextDocument(document);
+	await editor.edit(edit => edit.insert(new vscode.Position(document.lineCount - 1, 0), '// mine\n'));
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Carry out the plan', 'auto');
+	await answerCommand('skip');
+	await done;
+	const results = (await log('/log/claude')).slice(-3, -1).flatMap((/** @type {any} */ request) => lastResults([request]));
+	const isDirty = document.isDirty;
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	await vscode.window.showTextDocument(document);
+	await vscode.commands.executeCommand('workbench.action.files.revert');
+	assert.deepStrictEqual({ results, isDirty, app: await text('src/app.js') }, {
+		results: [
+			'Applied to src/app.js (now lines 2-2). It waits for the user to accept or reject it. The user has unsaved changes in this file, so it is not saved: commands do not see the change until the user saves it.',
+			'Exit code 0.\nHello 1',
+		],
+		isDirty: true,
+		app: original,
+	});
+}
+
 async function askMode() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', 'ask', 'claude:claude-opus-5-6');
@@ -828,7 +852,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

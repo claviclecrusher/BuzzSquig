@@ -413,6 +413,7 @@ export class WorkspaceTools {
 		if (reason && !await call.approve({ kind: 'change', reason, text })) {
 			return { ok: false, text: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
 		}
+		const isUnsaved = [...vscode.workspace.textDocuments, ...vscode.workspace.notebookDocuments].some(document => document.isDirty && document.uri.toString() === uri.toString());
 		const didNotChange = await call.willChange(uri);
 		let result: EditResult | undefined;
 		try {
@@ -432,7 +433,7 @@ export class WorkspaceTools {
 			// The others are listed in the chat; opening each would take the user from file to file.
 			await this.pending.reveal(uri, true);
 		}
-		return { ok: true, text: describe(result) };
+		return { ok: true, text: describe(result) + (isUnsaved ? ' The user has unsaved changes in this file, so it is not saved: commands do not see the change until the user saves it.' : '') };
 	}
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
