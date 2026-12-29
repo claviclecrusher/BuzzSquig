@@ -6,9 +6,9 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { columnCount, fillColumns, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
-import { layoutBlocks } from '../../common/coreViewLayout.js';
-import { around, closeBelow, elisions, openLess, openMore, stepsOf } from '../../common/coreViewState.js';
-import { buildCoreGraph, CoreGraph, ISymbolEntry } from '../../common/symbolMap.js';
+import { layoutBlocks, layoutNested, routeLines, routeRows } from '../../common/coreViewLayout.js';
+import { callLines, containerOf, Structure } from '../../common/structure.js';
+import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
 
 const model = 'file:///p/model.py';
 const train = 'file:///p/train.py';
@@ -28,85 +28,84 @@ function nanoGpt(): CoreGraph {
 			{ id: 'GPT.forward', name: 'forward', kind: 'method', startLine: 100, endLine: 120, parent: 'GPT' },
 		]],
 		[train, [{ id: 'train.py#get_lr', name: 'get_lr', kind: 'function', startLine: 3, endLine: 9 }]],
+	]), new Map([
+		[model, [{ from: 'GPT.forward', to: 'Block', count: 2 }, { from: 'GPT.forward', to: 'unknown', count: 1 }]],
+		[train, [{ to: 'GPT', count: 1 }, { to: 'train.py#get_lr', count: 1 }]],
 	]));
 }
 
-suite('Class view', () => {
+suite('Structure view', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('graph', () => {
 		test('connects classes, joins attributes and keeps outside bases by name', () => {
 			const graph = nanoGpt();
-			assert.deepStrictEqual(graph.below('Block').map(({ to, label }) => [to, label]), [['LayerNorm', 'ln_1, ln_2'], ['Attention', 'attn'], ['MLP', 'mlp']]);
+			assert.deepStrictEqual(graph.edges.filter(({ from }) => from === 'Block').map(({ to, label }) => [to, label]), [['LayerNorm', 'ln_1, ln_2'], ['Attention', 'attn'], ['MLP', 'mlp']]);
 			assert.deepStrictEqual(graph.nodes.get('LayerNorm')!.otherBases, ['nn.Module']);
 			assert.deepStrictEqual(graph.nodes.get('GPT')!.members.map(member => member.name), ['forward']);
-			assert.strictEqual(graph.nodes.get(train)!.kind, 'file');
+			assert.deepStrictEqual(graph.nodes.get(train)!.members.map(member => member.name), ['get_lr', '']);
 			assert.strictEqual(graph.nodes.has(model), false);
 		});
 
-		test('ranks by how many classes belong to one, files last', () => {
-			assert.deepStrictEqual(nanoGpt().ranked, ['GPT', 'Block', 'Attention', 'LayerNorm', 'MLP', train]);
-		});
-
-		test('derived classes belong to their base, and circles end', () => {
-			const graph = buildCoreGraph(new Map([[model, [
-				type('Base', 1, 2, { child: 'Derived' }),
-				type('Derived', 3, 4, {}, [{ name: 'Base', target: 'Base' }]),
-				type('Self', 5, 6, { me: 'Self' }),
-				type('Back', 7, 8, { base: 'Base' }),
-				type('Base2', 9, 10, {}, [{ name: 'Back', target: 'Back' }]),
-			]]]));
-			assert.deepStrictEqual(graph.below('Base').map(({ to, kind }) => `${to} ${kind}`).sort(), ['Derived has', 'Derived inherits']);
-			assert.strictEqual(graph.importance('Self'), 0);
-			assert.strictEqual(graph.importance('Back'), 3);
-			const round = buildCoreGraph(new Map([[model, [type('A', 1, 2, { b: 'B' }), type('B', 3, 4, { a: 'A' })]]]));
-			assert.strictEqual(round.importance('A'), 1);
-			assert.strictEqual(layoutBlocks([...round.nodes.keys()].map(id => ({ id, width: 10, height: 10 })), round.edges, 100).nodes.size, 2);
+		test('knows the block and the member of each call', () => {
+			assert.deepStrictEqual(nanoGpt().calls, [
+				{ from: 'GPT', to: 'Block', fromMember: 'GPT.forward', toMember: undefined, count: 2 },
+				{ from: train, to: 'GPT', fromMember: `${train}#`, toMember: undefined, count: 1 },
+				{ from: train, to: train, fromMember: `${train}#`, toMember: 'train.py#get_lr', count: 1 },
+			]);
 		});
 
 		test('finds the smallest class at a line, else the file', () => {
-			const graph = buildCoreGraph(new Map([[model, [type('Outer', 1, 20), { ...type('Inner', 5, 9), parent: 'Outer' }]]]), [model]);
+			const graph = buildCoreGraph(new Map([[model, [type('Outer', 1, 20), { ...type('Inner', 5, 9), parent: 'Outer' }]]]), new Map(), [model]);
 			assert.deepStrictEqual([3, 6, 30].map(line => graph.nodeAt(model, line)!.id), ['Outer', 'Inner', model]);
-			assert.deepStrictEqual(graph.below('Outer').map(({ to }) => to), ['Inner']);
+			assert.deepStrictEqual(graph.edges.map(({ from, to }) => [from, to]), [['Outer', 'Inner']]);
 		});
 	});
 
-	suite('folding', () => {
-		test('starts with the classes of the file and their neighbours', () => {
-			const graph = nanoGpt();
-			assert.deepStrictEqual([...around(graph, train)], [train]);
-			assert.strictEqual(around(graph, model).size, 5);
-			assert.deepStrictEqual([...around(graph, undefined)], graph.ranked.slice(0, 5));
+	suite('folders and files', () => {
+		const root = { uri: 'file:///p', name: 'p' };
+		const names = ['src/lib/a.py', 'src/lib/deep/er/b.py', 'train.py', 'm%20x/c10.py', 'm%20x/c9.py'];
+		const file = (name: string) => `${root.uri}/${name}`;
+		const project = (calls: Record<string, ISymbolCall[]> = {}) => {
+			const graph = buildCoreGraph(new Map(names.map(name => [file(name), [type(name, 1, 2)]])), new Map(Object.entries(calls).map(([name, own]) => [file(name), own])));
+			return { graph, structure: new Structure(graph, () => root) };
+		};
+
+		test('folders come first, and a folder with only a folder in it is one with that', () => {
+			const { structure } = project();
+			const tree = (ids: readonly string[]): unknown[] => ids.map(id => {
+				const container = structure.containers.get(id);
+				return container ? { [container.name]: tree(container.children) } : id;
+			});
+			assert.deepStrictEqual(tree(structure.tops), [
+				{ 'm x': [{ 'c9.py': ['m%20x/c9.py'] }, { 'c10.py': ['m%20x/c10.py'] }] },
+				{ 'src/lib': [{ 'deep/er': [{ 'b.py': ['src/lib/deep/er/b.py'] }] }, { 'a.py': ['src/lib/a.py'] }] },
+				{ 'train.py': ['train.py'] },
+			]);
+			const { files, classes, functions } = structure.containers.get(structure.tops[1])!;
+			assert.deepStrictEqual({ files, classes, functions }, { files: 2, classes: 2, functions: 0 });
 		});
 
-		test('goes in steps by importance and reaches everything', () => {
-			assert.deepStrictEqual(stepsOf(60), [5, 15, 45, 60]);
-			assert.deepStrictEqual(stepsOf(3), [3]);
-			const files = new Map([[model, Array.from({ length: 60 }, (_, i) => type(`C${i}`, i + 1, i + 1, i < 59 ? { next: `C${i + 1}` } : {}))]]);
-			const graph = buildCoreGraph(files);
-			const start = new Set(['C50', 'C51']);
-			const more = openMore(graph, start);
-			assert.deepStrictEqual([more.size, more.has('C50'), more.has('C4')], [7, true, true]);
-			assert.strictEqual(openMore(graph, openMore(graph, openMore(graph, more))).size, 60);
-			assert.deepStrictEqual([...openLess(graph, more)], ['C0', 'C1', 'C2', 'C3', 'C4']);
-			assert.strictEqual(openLess(graph, new Set(['C0'])).size, 5);
+		test('several folders of the workspace are blocks of their own', () => {
+			const { graph } = project();
+			const structure = new Structure(graph, name => name.includes('/src/') ? { uri: file('src'), name: 'one' } : root);
+			assert.deepStrictEqual(structure.tops.map(id => structure.containers.get(id)!.name), ['one/lib', 'p']);
 		});
 
-		test('folding keeps what something else leads to', () => {
-			const graph = nanoGpt();
-			const all = new Set(graph.nodes.keys());
-			assert.deepStrictEqual([...closeBelow(graph, all, 'Block')].sort(), ['Block', 'GPT', 'LayerNorm', train].sort());
-			assert.deepStrictEqual([...closeBelow(graph, all, 'GPT')].sort(), ['GPT', train].sort());
-		});
-
-		test('leaves out the classes in between', () => {
-			const graph = nanoGpt();
-			assert.deepStrictEqual(elisions(graph, new Set(['GPT', 'MLP'])), [{ from: 'GPT', to: 'MLP', hidden: ['Block'] }]);
-			assert.deepStrictEqual(elisions(graph, new Set(['GPT', 'Block', 'MLP'])), []);
-			assert.deepStrictEqual(elisions(graph, new Set(['MLP'])), []);
-			// Directly below something that is shown.
-			assert.deepStrictEqual(elisions(graph, new Set(['GPT', 'LayerNorm'])), []);
+		test('calls lead to the closed block around a class', () => {
+			const { graph, structure } = project({
+				'train.py': [{ from: 'train.py', to: 'src/lib/a.py', count: 2 }, { from: 'train.py', to: 'src/lib/deep/er/b.py', count: 1 }],
+				'src/lib/a.py': [{ from: 'src/lib/a.py', to: 'src/lib/deep/er/b.py', count: 1 }],
+			});
+			const lines = (...open: string[]) => callLines(graph.calls, structure, node => structure.shownFor(node, new Set(open))).map(({ from, to, count }) => `${from} > ${to} ${count}`);
+			const [, lib, start] = structure.tops;
+			assert.deepStrictEqual(lines(), [`${start} > ${lib} 3`]);
+			const deep = structure.containers.get(lib)!.children[0];
+			assert.deepStrictEqual(lines(start, lib, containerOf(file('src/lib/a.py'))), [`${start} > ${lib} 3`, `${containerOf(file('src/lib/a.py'))} > ${deep} 1`]);
+			assert.deepStrictEqual(structure.joined('src/lib/a.py', deep), [containerOf(file('src/lib/a.py')), deep]);
+			assert.deepStrictEqual(structure.pathTo(file('src/lib/deep/er/b.py')), [lib, deep, containerOf(file('src/lib/deep/er/b.py'))]);
+			assert.deepStrictEqual(structure.shown(new Set([start])), [...structure.tops, 'train.py']);
 		});
 	});
 
@@ -133,6 +132,36 @@ suite('Class view', () => {
 			const layout = layoutBlocks(nodes, nodes.slice(1).map(({ id }) => ({ from: 'base', to: id })), 1000);
 			assert.ok(layout.width < 4000, `${layout.width}`);
 			assert.strictEqual(overlaps(layout.nodes.values()), false);
+		});
+
+		test('puts blocks into blocks and callers above what they call', () => {
+			const children: Record<string, string[]> = { folder: ['a', 'file'], file: ['b', 'c'] };
+			const { nodes } = layoutNested(['folder', 'top'], id => children[id], () => ({ width: 100, height: 50 }), [{ from: 'top', to: 'c' }, { from: 'b', to: 'a' }, { from: 'b', to: 'c' }], 1000);
+			const box = (id: string) => nodes.get(id)!;
+			const isIn = (inner: string, outer: string) => box(inner).x > box(outer).x && box(inner).y > box(outer).y && box(inner).x + 100 < box(outer).x + box(outer).width && box(inner).y + box(inner).height < box(outer).y + box(outer).height;
+			assert.deepStrictEqual([isIn('a', 'folder'), isIn('file', 'folder'), isIn('b', 'file'), isIn('c', 'file')], [true, true, true, true]);
+			assert.deepStrictEqual([box('top').y < box('folder').y, box('file').y < box('a').y, box('b').y < box('c').y], [true, true, true]);
+			assert.strictEqual(overlaps([box('folder'), box('top')]) || overlaps([box('a'), box('file')]) || overlaps([box('b'), box('c')]), false);
+		});
+
+		test('lines end at the sides of the blocks, each at a place of its own', () => {
+			const place = (id: string, x: number, y: number) => ({ id, x, y, width: 100, height: 50 });
+			const places = new Map([place('a', 0, 0), place('b', 0, 200), place('c', 300, 200), place('d', 600, 200)].map(one => [one.id, one]));
+			const routes = routeLines([{ from: 'a', to: 'b' }, { from: 'c', to: 'b' }, { from: 'b', to: 'a' }, { from: 'c', to: 'd' }], places);
+			assert.deepStrictEqual(routes.map(({ points }) => [points[0], points[points.length - 1]]), [
+				[[37, 50], [37, 200]], [[300, 225], [100, 225]], [[63, 200], [63, 50]], [[400, 225], [600, 225]],
+			]);
+		});
+
+		test('lines between rows go around the blocks in between', () => {
+			const place = (id: string, x: number, y: number) => ({ id, x, y, width: 100, height: 50 });
+			const from = place('a', 0, 0);
+			assert.deepStrictEqual([place('b', 300, 200), place('c', 300, 10), place('d', 20, 200), from].map(to => routeRows(from, 10, to, 20, 0)), [
+				[[100, 10], [112, 10], [112, 188], [288, 188], [288, 220], [300, 220]],
+				[[100, 10], [288, 10], [288, 30], [300, 30]],
+				[[100, 10], [112, 10], [112, 188], [132, 188], [132, 220], [120, 220]],
+				[[100, 10], [112, 10], [112, 20], [100, 20]],
+			]);
 		});
 
 		test('nothing to show', () => {

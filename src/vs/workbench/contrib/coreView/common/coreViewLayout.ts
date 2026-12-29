@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Places the blocks of the diagram: connected blocks in layers from the top down, separate groups next to each other.
+// Places the blocks of the diagram: connected blocks in layers from the top down, separate groups next to each other, and
+// blocks in blocks. Finds the ways of the lines between them.
 
 export interface ILayoutNode {
 	readonly id: string;
@@ -78,6 +79,67 @@ export function layoutBlocks(nodes: readonly ILayoutNode[], edges: readonly ILay
 		rowHeight = Math.max(rowHeight, group.height);
 	}
 	return { nodes: placed, width, height: y + rowHeight };
+}
+
+/** The space of an open block around the blocks in it. */
+export const inset = { top: 40, side: 16, bottom: 16 };
+
+/** Places blocks that can have blocks in them. All positions count from the corner of the diagram. `edges` are between blocks at any depth. */
+export function layoutNested(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], preferredWidth: number): ILayout {
+	const parents = new Map<string, string>();
+	const register = (ids: readonly string[]) => ids.forEach(id => {
+		const children = childrenOf(id);
+		children?.forEach(child => parents.set(child, id));
+		register(children ?? []);
+	});
+	register(tops);
+	// A line between blocks in two open blocks connects those two for the layout around them.
+	const lifted = new Map<string | undefined, ILayoutEdge[]>();
+	for (const { from, to } of edges) {
+		const path = (id: string) => {
+			const ids = [id];
+			for (let parent = parents.get(id); parent !== undefined; parent = parents.get(parent)) {
+				ids.push(parent);
+			}
+			return ids.reverse();
+		};
+		const [a, b] = [path(from), path(to)];
+		const split = a.findIndex((id, index) => id !== b[index]);
+		if (split >= 0 && split < b.length) {
+			const around = split ? a[split - 1] : undefined;
+			const known = lifted.get(around);
+			const edge = { from: a[split], to: b[split] };
+			if (known) {
+				known.push(edge);
+			} else {
+				lifted.set(around, [edge]);
+			}
+		}
+	}
+	const inner = new Map<string, ILayout>();
+	const arrange = (ids: readonly string[], around: string | undefined, width: number): ILayout => layoutBlocks(ids.map(id => {
+		const children = childrenOf(id);
+		const own = sizeOf(id);
+		if (!children) {
+			return { id, ...own };
+		}
+		const layout = arrange(children, id, 0);
+		inner.set(id, layout);
+		return { id, width: Math.max(own.width, layout.width + 2 * inset.side), height: inset.top + layout.height + inset.bottom };
+	}), lifted.get(around) ?? [], width);
+	const outer = arrange(tops, undefined, preferredWidth);
+	const nodes = new Map<string, IPlacedNode>();
+	const put = (layout: ILayout, x: number, y: number) => {
+		for (const node of layout.nodes.values()) {
+			nodes.set(node.id, { ...node, x: node.x + x, y: node.y + y });
+			const children = inner.get(node.id);
+			if (children) {
+				put(children, node.x + x + inset.side, node.y + y + inset.top);
+			}
+		}
+	};
+	put(outer, 0, 0);
+	return { nodes, width: outer.width, height: outer.height };
 }
 
 function connectedGroups(nodes: readonly ILayoutNode[], down: Map<string, string[]>, up: Map<string, string[]>): ILayoutNode[][] {
@@ -242,4 +304,89 @@ function place(row: readonly IBox[], wanted: readonly number[]): void {
 			row[index].x = sum / count + offsets[index];
 		}
 	}
+}
+
+// --- lines
+
+export type Point = readonly [x: number, y: number];
+
+export interface IRoute {
+	readonly points: readonly Point[];
+	/** Where the number or the name of the line goes, next to its end. */
+	readonly label: Point;
+}
+
+type Side = 'top' | 'bottom' | 'left' | 'right';
+const portGap = 26;
+
+/** The ways of lines between blocks. The ends at one side of a block are spread over it, so that lines do not cover each other. */
+export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<string, IPlacedNode>): IRoute[] {
+	interface IEnd { readonly place: IPlacedNode; readonly side: Side; readonly other: IPlacedNode; at: number }
+	const sides = new Map<string, IEnd[]>();
+	const end = (place: IPlacedNode, side: Side, other: IPlacedNode): IEnd => {
+		const added: IEnd = { place, side, other, at: 0 };
+		const key = `${place.id}\n${side}`;
+		const known = sides.get(key);
+		if (known) {
+			known.push(added);
+		} else {
+			sides.set(key, [added]);
+		}
+		return added;
+	};
+	const ends = lines.map(line => {
+		const from = places.get(line.from)!;
+		const to = places.get(line.to)!;
+		const [out, into]: [Side, Side] = to.y >= from.y + from.height ? ['bottom', 'top']
+			: to.y + to.height <= from.y ? ['top', 'bottom']
+				: to.x >= from.x + from.width ? ['right', 'left'] : ['left', 'right'];
+		return [end(from, out, to), end(to, into, from)];
+	});
+	for (const group of sides.values()) {
+		const { place, side } = group[0];
+		const isWide = side === 'top' || side === 'bottom';
+		const middle = (one: IPlacedNode) => isWide ? one.x + one.width / 2 : one.y + one.height / 2;
+		group.sort((a, b) => middle(a.other) - middle(b.other));
+		const gap = Math.min(portGap, (isWide ? place.width : place.height) / (group.length + 1));
+		group.forEach((one, index) => one.at = middle(place) + (index - (group.length - 1) / 2) * gap);
+	}
+	return ends.map(([from, to], index): IRoute => {
+		const point = ({ place, side, at }: IEnd): Point => side === 'top' ? [at, place.y] : side === 'bottom' ? [at, place.y + place.height] : side === 'left' ? [place.x, at] : [place.x + place.width, at];
+		const start = point(from);
+		const stop = point(to);
+		// Lines that turn at the same height would look like one.
+		const shift = (index % 5 - 2) * 4;
+		if (to.side === 'top' || to.side === 'bottom') {
+			const sign = to.side === 'top' ? 1 : -1;
+			const isNext = Math.abs(stop[1] - start[1]) <= verticalGap * 1.5;
+			// A longer way goes along next to its end: under its start there usually is another block.
+			const turn = isNext ? (start[1] + stop[1]) / 2 + (Math.abs(stop[1] - start[1]) > 50 ? shift : 0) : start[1] + sign * (verticalGap / 3) + shift;
+			return {
+				points: Math.abs(start[0] - stop[0]) < 2 ? [start, [start[0], stop[1]]] : [start, [start[0], turn], [stop[0], turn], stop],
+				label: [stop[0], stop[1] - sign * 18],
+			};
+		}
+		const turn = (start[0] + stop[0]) / 2;
+		return {
+			points: Math.abs(start[1] - stop[1]) < 2 ? [start, [stop[0], start[1]]] : [start, [turn, start[1]], [turn, stop[1]], stop],
+			label: [stop[0] + (to.side === 'left' ? -18 : 18), stop[1]],
+		};
+	});
+}
+
+/** The way from a row of a block to one of another, or of the same, along the sides of the blocks and between their layers. */
+export function routeRows(from: IPlacedNode, fromY: number, to: IPlacedNode, toY: number, index: number): Point[] {
+	const gap = 12 + index % 4 * 4;
+	const start = from.y + fromY;
+	const stop = to.y + toY;
+	const isRight = to.x >= from.x + from.width;
+	const isLeft = to.x + to.width <= from.x;
+	// Out at the side where the other block is, and into the side that is towards this one.
+	const outSide = isRight || !isLeft && to.x + to.width / 2 >= from.x + from.width / 2 ? 1 : -1;
+	const inSide = isRight ? -1 : isLeft ? 1 : outSide;
+	const out = outSide > 0 ? from.x + from.width : from.x;
+	const into = inSide > 0 ? to.x + to.width : to.x;
+	const between = to.y > from.y + from.height ? to.y - gap : to.y + to.height < from.y ? to.y + to.height + gap : undefined;
+	return between === undefined ? [[out, start], [into + inSide * gap, start], [into + inSide * gap, stop], [into, stop]]
+		: [[out, start], [out + outSide * gap, start], [out + outSide * gap, between], [into + inSide * gap, between], [into + inSide * gap, stop], [into, stop]];
 }

@@ -325,7 +325,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		return CursorColumns.visibleColumnFromColumn(line, line.length - line.trimStart().length + 1, tabSize);
 	}
 
-	/** Whether `line` is folded or, in the class view, in another part of the file. */
+	/** Whether `line` is folded or, in the structure view, in another part of the file. */
 	private _isHidden(line: number): boolean {
 		return !!this._editor._getViewModel()?.getHiddenAreas().some(range => range.startLineNumber <= line && line <= range.endLineNumber);
 	}

@@ -23,6 +23,7 @@ import { ServiceCollection } from '../../../../platform/instantiation/common/ser
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { lineAddDecoration, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
+import { IContainer } from '../common/structure.js';
 import { fileName, ICoreNode, ISymbolEntry } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
 import { CoreViewCodeEditor } from './coreViewCodeEditor.js';
@@ -46,11 +47,10 @@ export interface IBlock {
 	readonly node: ICoreNode;
 	readonly regions: readonly ICoreRegion[];
 	readonly notes: readonly ICoreNote[];
-	/** Blocks directly below and above that are not shown. */
-	readonly closedBelow: number;
-	readonly closedAbove: number;
-	readonly openBelow: number;
 	readonly showsAllMembers: boolean;
+	/** The ids of what is selected or connected to that: members, or the block itself. */
+	readonly selected: string | undefined;
+	readonly related: ReadonlySet<string>;
 }
 
 /** What a piece of code can ask for. */
@@ -68,17 +68,15 @@ export interface IRegionHost {
 
 /** What a block can ask for. */
 export interface IBlockHost extends IRegionHost {
-	openBelow(id: string): void;
-	closeBelow(id: string): void;
-	openAbove(id: string): void;
+	/** Shows the calls of a class or, with `member`, of one of its functions. */
+	select(id: string, member?: string): void;
 	toggleMembers(id: string): void;
 	/** The height of the code of a region, as far as it is known. */
 	editorHeight(region: ICoreRegion): number;
 }
 
-function subtitleOf({ node }: IBlock): string {
-	return node.kind === 'class' ? [fileName(node.file), ...node.otherBases].join(' · ') : localize('outsideClasses', "outside of classes");
-}
+/** The functions of a file have no header: the block of the file around them has one. */
+const headHeight = ({ node }: IBlock) => node.kind === 'class' ? headerHeight + (node.otherBases.length ? subtitleHeight : 0) : padding;
 
 function membersOf(block: IBlock): readonly ISymbolEntry[] {
 	return block.showsAllMembers ? block.node.members : block.node.members.slice(0, maxMembers);
@@ -86,12 +84,17 @@ function membersOf(block: IBlock): readonly ISymbolEntry[] {
 
 export function sizeOf(block: IBlock, host: IBlockHost): { width: number; height: number } {
 	const more = block.node.members.length > maxMembers ? 1 : 0;
-	const footer = block.closedBelow || block.openBelow ? 1 : 0;
 	return {
 		width: block.regions.length ? codeWidth : plainWidth,
-		height: headerHeight + subtitleHeight + (membersOf(block).length + more + block.notes.length + footer) * rowHeight + padding
+		height: headHeight(block) + (membersOf(block).length + more + block.notes.length) * rowHeight + padding
 			+ block.regions.reduce((sum, region) => sum + regionHeaderHeight + host.editorHeight(region) + regionGap + 2, 0),
 	};
+}
+
+/** How far below the top of the block a member is; the name of the class without one. */
+export function rowOf(block: IBlock, member: string | undefined): number {
+	const index = block.node.members.findIndex(({ id }) => id === member);
+	return index < 0 ? headerHeight / 2 + 2 : headHeight(block) + (Math.min(index, membersOf(block).length) + 0.5) * rowHeight;
 }
 
 /** The height the code of a region needs before its editor is there to tell. */
@@ -110,9 +113,9 @@ export class BlockView extends Disposable {
 	readonly domNode = $('.core-block', { role: 'group' });
 	private readonly _top = append(this.domNode, $('.core-block-top'));
 	private readonly _regionsNode = append(this.domNode, $('.core-block-regions'));
-	private readonly _bottom = append(this.domNode, $('.core-block-bottom'));
 	private readonly _content = this._register(new DisposableStore());
 	private readonly _regions = this._register(new DisposableMap<string, RegionView>());
+	private readonly _selectable: { readonly id: string; readonly node: HTMLElement; readonly button: HTMLElement }[] = [];
 	private _block: IBlock | undefined;
 
 	constructor(
@@ -133,32 +136,40 @@ export class BlockView extends Disposable {
 	}
 
 	update(block: IBlock): void {
-		if (this._block && isSameBlock(this._block, block)) {
+		const isSame = this._block && isSameBlock(this._block, block);
+		this._block = block;
+		if (isSame) {
+			this._updateSelection();
 			return;
 		}
-		this._block = block;
 		const { node } = block;
 		const uri = URI.parse(node.file);
 		this._content.clear();
+		this._selectable.length = 0;
 		reset(this._top);
-		reset(this._bottom);
-		this.domNode.setAttribute('aria-label', node.name);
+		this.domNode.setAttribute('aria-label', node.kind === 'class' ? node.name : localize('functionsOf', "Functions of {0}", node.name));
 		this.domNode.classList.toggle('is-file', node.kind === 'file');
 		this.domNode.classList.toggle('has-code', !!block.regions.length);
 
-		const header = append(this._top, $('.core-block-header'));
-		this._button(header, 'name', node.name, localize('openInEditor', "Open {0} in the editor view", node.name), () => this._host.openCode(uri, node.startLine));
-		if (block.closedAbove) {
-			const above = this._button(header, 'above', `${block.closedAbove}`, block.closedAbove === 1 ? localize('openAboveOne', "Show the class it belongs to") : localize('openAbove', "Show the {0} classes it belongs to", block.closedAbove), () => this._host.openAbove(node.id));
-			above.prepend(renderIcon(Codicon.arrowUp));
+		if (node.kind === 'class') {
+			const header = append(this._top, $('.core-block-header'));
+			this._selectButton(header, 'name', node.name, this.domNode, localize('selectClass', "Show what {0} calls and what calls it", node.name), undefined, uri, node.startLine);
+			this._openButton(header, node.name, uri, node.startLine);
+			if (node.otherBases.length) {
+				append(this._top, $('.core-block-subtitle')).textContent = node.otherBases.join(' · ');
+			}
 		}
-		append(this._top, $('.core-block-subtitle')).textContent = subtitleOf(block);
 
 		for (const member of membersOf(block)) {
 			const row = append(this._top, $('.core-block-row'));
-			this._button(row, 'member', member.name.slice(member.name.lastIndexOf('.') + 1), localize('openMember', "Open {0} in the editor view", member.name), () => this._host.openCode(uri, member.startLine));
-			const mark = this._button(row, 'mark', '', localize('markMember', "Mark {0} as important code", member.name), () => this._marksService.add(uri, member.startLine, member.endLine));
-			mark.append(renderIcon(Codicon.starEmpty));
+			const name = member.name.slice(member.name.lastIndexOf('.') + 1);
+			const label = name || localize('outerCode', "Code outside of functions");
+			this._selectButton(row, name ? 'member' : 'member.outer', label, row, localize('selectMember', "Show what {0} calls and what calls it", label), member.id, uri, member.startLine);
+			this._openButton(row, label, uri, member.startLine);
+			if (name) {
+				const mark = this._button(row, 'mark', '', localize('markMember', "Mark {0} as important code", member.name), () => this._marksService.add(uri, member.startLine, member.endLine));
+				mark.append(renderIcon(Codicon.starEmpty));
+			}
 		}
 		if (node.members.length > maxMembers) {
 			const label = block.showsAllMembers ? localize('fewer', "Show fewer") : localize('more', "{0} more", node.members.length - maxMembers);
@@ -189,22 +200,123 @@ export class BlockView extends Disposable {
 			before = view.domNode;
 			view.update(region);
 		}
+		this._updateSelection();
+	}
 
-		if (block.closedBelow || block.openBelow) {
-			const row = append(this._bottom, $('.core-block-row'));
-			if (block.closedBelow) {
-				const label = block.closedBelow === 1 ? localize('openBelowOne', "Show 1 more class") : localize('openBelow', "Show {0} more classes", block.closedBelow);
-				this._button(row, 'below', label, undefined, () => this._host.openBelow(node.id)).prepend(renderIcon(Codicon.chevronRight));
-			}
-			if (block.openBelow) {
-				this._button(row, 'below', localize('closeBelow', "Fold"), localize('closeBelowTip', "Hide the classes below {0}", node.name), () => this._host.closeBelow(node.id)).prepend(renderIcon(Codicon.chevronDown));
-			}
+	/** Without making the buttons again, between the two clicks of a double click. */
+	private _updateSelection(): void {
+		for (const { id, node, button } of this._selectable) {
+			const isSelected = this._block!.selected === id;
+			node.classList.toggle('is-selected', isSelected);
+			node.classList.toggle('is-related', this._block!.related.has(id));
+			button.setAttribute('aria-pressed', String(isSelected));
 		}
+	}
+
+	/** A click selects, a double click opens the code. */
+	private _selectButton(parent: HTMLElement, kind: string, label: string, node: HTMLElement, tip: string, member: string | undefined, uri: URI, line: number): void {
+		const id = this._block!.node.id;
+		const button = this._button(parent, kind, label, tip, () => this._host.select(id, member));
+		this._selectable.push({ id: member ?? id, node, button });
+		this._content.add(addDisposableListener(button, EventType.DBLCLICK, () => this._host.openCode(uri, line)));
+	}
+
+	private _openButton(parent: HTMLElement, name: string, uri: URI, line: number): void {
+		this._button(parent, 'open', '', localize('openInEditor', "Open {0} in the editor view", name), () => this._host.openCode(uri, line)).append(renderIcon(Codicon.goToFile));
 	}
 
 	private _button(parent: HTMLElement, kind: string, label: string, tip: string | undefined, run: () => void): HTMLButtonElement {
 		return addButton(parent, kind, label, tip, run, this._content, this._hoverService);
 	}
+}
+
+/** What a folder or a file shows. */
+export interface IContainerBlock {
+	readonly container: IContainer;
+	readonly isOpen: boolean;
+	readonly isRelated: boolean;
+	/** How much of the code that would be shown is in it. */
+	readonly important: number;
+	readonly aiChanges: number;
+	readonly uncommitted: number;
+}
+
+export const containerSize = { width: plainWidth, height: 58 };
+
+/** A folder or a file in the diagram. The blocks in it are drawn over it. */
+export class ContainerView extends Disposable {
+
+	readonly domNode = $('.core-container', { role: 'group' });
+	private readonly _content = this._register(new DisposableStore());
+	private _block: IContainerBlock | undefined;
+	private _shown = '';
+
+	constructor(
+		private readonly _host: IRegionHost & { toggle(id: string): void },
+		@IHoverService private readonly _hoverService: IHoverService,
+	) {
+		super();
+		this._register(addDisposableListener(this.domNode, EventType.CLICK, () => {
+			if (this._block && !this._block.isOpen) {
+				this._host.toggle(this._block.container.id);
+			}
+		}));
+	}
+
+	update(block: IContainerBlock): void {
+		this._block = block;
+		const { container, isOpen, important, aiChanges, uncommitted } = block;
+		this.domNode.classList.toggle('is-related', block.isRelated);
+		const shown = JSON.stringify([container, isOpen, important, aiChanges, uncommitted]);
+		if (shown === this._shown) {
+			return;
+		}
+		this._shown = shown;
+		const hadFocus = this.domNode.contains(this.domNode.ownerDocument.activeElement);
+		this._content.clear();
+		reset(this.domNode);
+		this.domNode.setAttribute('aria-label', container.name);
+		this.domNode.classList.toggle('is-open', isOpen);
+		this.domNode.classList.toggle('is-file', container.kind === 'file');
+		const header = append(this.domNode, $('.core-container-header'));
+		const tip = isOpen ? localize('foldContainer', "Fold {0}", container.name) : localize('unfoldContainer', "Unfold {0}", container.name);
+		const name = addButton(header, 'name', container.name, tip, () => this._host.toggle(container.id), this._content, this._hoverService);
+		name.prepend(renderIcon(isOpen ? Codicon.chevronDown : Codicon.chevronRight));
+		name.setAttribute('aria-expanded', String(isOpen));
+		if (hadFocus) {
+			name.focus();
+		}
+		if (container.kind === 'file') {
+			addButton(header, 'open', '', localize('openInEditor', "Open {0} in the editor view", container.name), () => this._host.openCode(URI.parse(container.uri), 1), this._content, this._hoverService).append(renderIcon(Codicon.goToFile));
+		}
+		if (!isOpen) {
+			const line = append(this.domNode, $('.core-container-subtitle'));
+			append(line, $('span')).textContent = summaryOf(container);
+			if (important) {
+				const mark = append(line, $('span.tag.important', { title: localize('importantInside', "Important code") }));
+				mark.append(renderIcon(Codicon.starFull), String(important));
+			}
+			if (aiChanges) {
+				append(line, $('span.tag.ai')).textContent = localize('aiInside', "{0} AI", aiChanges);
+			}
+			if (uncommitted) {
+				append(line, $('span.tag.own')).textContent = localize('uncommittedInside', "{0} uncommitted", uncommitted);
+			}
+		}
+	}
+
+	override dispose(): void {
+		this.domNode.remove();
+		super.dispose();
+	}
+}
+
+function summaryOf({ kind, files, classes, functions }: IContainer): string {
+	return [
+		kind === 'file' ? '' : files === 1 ? localize('oneFile', "1 file") : localize('files', "{0} files", files),
+		!classes ? '' : classes === 1 ? localize('oneClass', "1 class") : localize('classes', "{0} classes", classes),
+		!functions ? '' : functions === 1 ? localize('oneFunction', "1 function") : localize('functions', "{0} functions", functions),
+	].filter(Boolean).join(' · ');
 }
 
 /** A line for something without code to show. `place` says where it is, unless that is clear. */
@@ -240,7 +352,7 @@ export function addButton(parent: HTMLElement, kind: string, label: string, tip:
 }
 
 function isSameBlock(a: IBlock, b: IBlock): boolean {
-	return a.node === b.node && a.closedAbove === b.closedAbove && a.closedBelow === b.closedBelow && a.openBelow === b.openBelow && a.showsAllMembers === b.showsAllMembers
+	return a.node === b.node && a.showsAllMembers === b.showsAllMembers
 		&& a.notes.length === b.notes.length && a.notes.every((note, index) => note === b.notes[index])
 		&& a.regions.length === b.regions.length && a.regions.every((region, index) => region === b.regions[index]);
 }

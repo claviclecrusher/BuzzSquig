@@ -12,7 +12,7 @@ import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/ed
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { algorithmViewEditorId, coreViewEditorId } from '../common/coreView.js';
 
-export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the class view."));
+export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the structure view."));
 
 export const algorithmViewIcon = registerIcon('algorithm-view-icon', Codicon.code, localize('algorithmViewIcon', "Icon of the algorithm view."));
 
@@ -50,7 +50,7 @@ export class CoreViewInput extends EditorInput {
 	}
 
 	override getName(): string {
-		return localize('coreView', "Class View");
+		return localize('coreView', "Structure View");
 	}
 
 	override getIcon(): ThemeIcon {

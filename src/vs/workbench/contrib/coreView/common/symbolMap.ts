@@ -31,10 +31,21 @@ export interface ISymbolEntry {
 	readonly has?: readonly (ISymbolReference & { readonly attribute: string })[];
 }
 
+/** Code that calls something of the project. Only calls that the code makes certain are known. */
+export interface ISymbolCall {
+	/** The id of the symbol with the call. Missing for code outside of classes and functions. */
+	readonly from?: string;
+	/** The id of the function or method, or of the class when it has no constructor of its own. */
+	readonly to: string;
+	/** In how many places. */
+	readonly count: number;
+}
+
 export interface ISymbolFile {
 	readonly uri: UriComponents;
 	/** Missing in an update: the file is gone. */
 	readonly symbols?: readonly ISymbolEntry[];
+	readonly calls?: readonly ISymbolCall[];
 }
 
 export interface ISymbolMap {
@@ -53,13 +64,13 @@ export interface ICoreNode {
 	readonly file: string;
 	readonly startLine: number;
 	readonly endLine: number;
-	/** Methods of the class, or functions of the file. */
+	/** Methods of the class, or functions of the file. An entry without a name is the code of the file outside of all of them. */
 	readonly members: readonly ISymbolEntry[];
 	/** Base classes that are not in the project, or not clear. */
 	readonly otherBases: readonly string[];
 }
 
-/** A line of the diagram, from the upper to the lower block. */
+/** How two classes belong together, from the upper to the lower one. */
 export interface ICoreEdge {
 	readonly from: string;
 	readonly to: string;
@@ -69,77 +80,38 @@ export interface ICoreEdge {
 	readonly label: string;
 }
 
-const none: readonly ICoreEdge[] = [];
+/** Calls from one member of a block to one of another, or of the same. */
+export interface ICoreCall {
+	/** The blocks. */
+	readonly from: string;
+	readonly to: string;
+	/** The ids of the members. Missing when the class itself is meant. */
+	readonly fromMember?: string;
+	readonly toMember?: string;
+	readonly count: number;
+}
 
 export class CoreGraph {
 
-	static readonly empty = new CoreGraph([], []);
+	static readonly empty = new CoreGraph([], [], []);
 
 	readonly nodes: ReadonlyMap<string, ICoreNode>;
-	private readonly _down = new Map<string, ICoreEdge[]>();
-	private readonly _up = new Map<string, ICoreEdge[]>();
 	private readonly _byFile = new Map<string, ICoreNode[]>();
-	private _ranked: readonly string[] | undefined;
-	private readonly _importance = new Map<string, number>();
 
-	constructor(nodes: readonly ICoreNode[], readonly edges: readonly ICoreEdge[]) {
+	constructor(nodes: readonly ICoreNode[], readonly edges: readonly ICoreEdge[], readonly calls: readonly ICoreCall[]) {
 		this.nodes = new Map(nodes.map(node => [node.id, node]));
 		for (const node of nodes) {
 			push(this._byFile, node.file, node);
 		}
-		for (const edge of edges) {
-			push(this._down, edge.from, edge);
-			push(this._up, edge.to, edge);
-		}
 	}
 
-	/** The lines to what belongs to `id`. */
-	below(id: string): readonly ICoreEdge[] {
-		return this._down.get(id) ?? none;
-	}
-
-	/** The lines to what `id` belongs to. */
-	above(id: string): readonly ICoreEdge[] {
-		return this._up.get(id) ?? none;
+	/** The addresses of the files with blocks. */
+	get files(): Iterable<string> {
+		return this._byFile.keys();
 	}
 
 	inFile(file: string): readonly ICoreNode[] {
 		return this._byFile.get(file) ?? [];
-	}
-
-	/** Everything below `id`, directly or not, without `id` itself. */
-	descendants(id: string): Set<string> {
-		const found = new Set<string>();
-		const open = [id];
-		while (open.length) {
-			for (const { to } of this.below(open.pop()!)) {
-				if (to !== id && !found.has(to)) {
-					found.add(to);
-					open.push(to);
-				}
-			}
-		}
-		return found;
-	}
-
-	/** How many classes belong to `id`, directly or not. */
-	importance(id: string): number {
-		let importance = this._importance.get(id);
-		if (importance === undefined) {
-			importance = this.descendants(id).size;
-			this._importance.set(id, importance);
-		}
-		return importance;
-	}
-
-	/** All blocks, the most important first. Files come after the classes. */
-	get ranked(): readonly string[] {
-		return this._ranked ??= [...this.nodes.values()]
-			.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'class' ? -1 : 1)
-				|| this.importance(b.id) - this.importance(a.id)
-				|| this.below(b.id).length - this.below(a.id).length
-				|| (a.id < b.id ? -1 : 1))
-			.map(node => node.id);
 	}
 
 	/** The smallest class around `line` of `file`, or else the block of the file. */
@@ -156,7 +128,7 @@ export class CoreGraph {
 	}
 }
 
-function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+export function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 	const values = map.get(key);
 	if (values) {
 		values.push(value);
@@ -164,6 +136,9 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 		map.set(key, [value]);
 	}
 }
+
+/** The id of the code of a file outside of its classes and functions. */
+const outerCodeOf = (file: string) => `${file}#`;
 
 export function fileName(file: string): string {
 	return decodeURIComponent(file.slice(file.lastIndexOf('/') + 1));
@@ -173,7 +148,7 @@ export function fileName(file: string): string {
  * Builds the graph. `files` maps the address of each file to its symbols. The files in `alsoShown` get a block
  * even when they have nothing outside of classes, because something in them has to be shown.
  */
-export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[]>, alsoShown: Iterable<string> = []): CoreGraph {
+export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[]>, callsOf: ReadonlyMap<string, readonly ISymbolCall[]>, alsoShown: Iterable<string> = []): CoreGraph {
 	const nodes: ICoreNode[] = [];
 	const edges = new Map<string, { from: string; to: string; kind: ICoreEdge['kind']; attributes: string[] }>();
 	const classes = new Set<string>();
@@ -197,6 +172,8 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 		}
 	};
 
+	/** The block and the member that each symbol is. */
+	const places = new Map<string, { node: string; member?: string }>();
 	const shown = new Set(alsoShown);
 	for (const file of new Set([...files.keys(), ...shown])) {
 		const symbols = files.get(file) ?? [];
@@ -204,14 +181,20 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 		const functions: ISymbolEntry[] = [];
 		for (const symbol of symbols) {
 			if (symbol.kind === 'class') {
+				places.set(symbol.id, { node: symbol.id });
 				if (symbol.parent) {
 					connect(symbol.parent, symbol.id, 'has', symbol.name);
 				}
 			} else if (symbol.parent && classes.has(symbol.parent)) {
 				push(members, symbol.parent, symbol);
+				places.set(symbol.id, { node: symbol.parent, member: symbol.id });
 			} else if (!symbol.parent) {
 				functions.push(symbol);
+				places.set(symbol.id, { node: file, member: symbol.id });
 			}
+		}
+		if (callsOf.get(file)?.some(call => !call.from)) {
+			functions.push({ id: outerCodeOf(file), name: '', kind: 'function', startLine: 1, endLine: 1 });
 		}
 		for (const symbol of symbols) {
 			if (symbol.kind !== 'class') {
@@ -241,5 +224,15 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 			nodes.push({ id: file, kind: 'file', name: fileName(file), file, startLine: 1, endLine: Number.MAX_SAFE_INTEGER, members: functions, otherBases: [] });
 		}
 	}
-	return new CoreGraph(nodes, [...edges.values()].map(({ from, to, kind, attributes }) => ({ from, to, kind, label: attributes.join(', ') })));
+	const calls: ICoreCall[] = [];
+	for (const [file, own] of callsOf) {
+		for (const call of own) {
+			const from = call.from === undefined ? { node: file, member: outerCodeOf(file) } : places.get(call.from);
+			const to = places.get(call.to);
+			if (from && to) {
+				calls.push({ from: from.node, to: to.node, fromMember: from.member, toMember: to.member, count: call.count });
+			}
+		}
+	}
+	return new CoreGraph(nodes, [...edges.values()].map(({ from, to, kind, attributes }) => ({ from, to, kind, label: attributes.join(', ') })), calls);
 }

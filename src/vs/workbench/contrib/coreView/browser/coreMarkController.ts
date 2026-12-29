@@ -97,7 +97,7 @@ export class CoreMarkController extends Disposable implements IEditorContributio
 			}));
 		}));
 
-		// The class view and the algorithm view show nothing but such code, and say what is important in another way.
+		// The structure view and the algorithm view show nothing but such code, and say what is important in another way.
 		if (!ctxInCoreView.getValue(contextKeyService) && !EditorContextKeys.inMultiDiffEditor.getValue(contextKeyService) && !_editor.isSimpleWidget) {
 			this._register(autorun(reader => {
 				const uri = this._observable.model.read(reader)?.uri;

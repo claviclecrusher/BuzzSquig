@@ -356,7 +356,7 @@ const tempFileTool: ToolDefinition = {
 
 const importantTool: ToolDefinition = {
 	name: 'mark_important',
-	description: 'Mark a range of lines as important code of the project. The class view of the editor, a block diagram of the classes, and the algorithm view, a list of only such code, always show the code marked there. Only when the user asks for it: to mark, pick or choose important or core code. The user confirms each mark. Call it once for each place, with the lines that matter (at most a function, usually fewer) rather than whole classes.',
+	description: 'Mark a range of lines as important code of the project. The structure view of the editor, a block diagram of the folders, files and classes, and the algorithm view, a list of only such code, always show the code marked there. Only when the user asks for it: to mark, pick or choose important or core code. The user confirms each mark. Call it once for each place, with the lines that matter (at most a function, usually fewer) rather than whole classes.',
 	input_schema: {
 		type: 'object',
 		properties: {

@@ -9,12 +9,13 @@ import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
 import { protectedReason } from './protectedFiles';
 import { languageOf, RawFile, sourceExtensions } from './symbolExtract';
+import { Call, SymbolCalls } from './symbolCalls';
 import { MapSymbol, SymbolModel } from './symbolModel';
 import { findText, generatedMark, Made, mapFiles, promptText } from './symbolText';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
-// or when the class view asks for it, follows the files from then on, and is written to `.agent/symbols`
+// or when the structure view asks for it, follows the files from then on, and is written to `.agent/symbols`
 // from the first message on.
 
 const maxFiles = 20_000;
@@ -28,7 +29,7 @@ const updateDelay = 500;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 1;
+const cacheVersion = 2;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.agent)\//;
 
 const agentFolder = '.agent';
@@ -49,10 +50,11 @@ interface WorkspaceFiles {
 	display(uri: vscode.Uri): string;
 }
 
-/** A file as the class view gets it. Without `symbols` it is gone. */
+/** A file as the structure view gets it. Without `symbols` it is gone. */
 interface FileEntry {
 	readonly uri: vscode.Uri;
 	readonly symbols?: readonly MapSymbol[];
+	readonly calls?: readonly Call[];
 }
 
 /** The folder of the grammars. The packaged editor keeps them next to the archive of its modules. */
@@ -111,6 +113,8 @@ class Parser implements vscode.Disposable {
 
 export class SymbolMap implements vscode.Disposable {
 	private readonly model = new SymbolModel();
+	/** Only kept up to date for the structure view. */
+	private readonly calls = new SymbolCalls();
 	private readonly uris = new Map<string /* path */, vscode.Uri>();
 	private readonly versions = new Map<string /* path */, CachedFile>();
 	private readonly parser = new Parser();
@@ -130,7 +134,7 @@ export class SymbolMap implements vscode.Disposable {
 	private writing: Promise<void> = Promise.resolve();
 	private readonly written = new Map<string /* uri */, string>();
 	private readonly made = new Map<string /* uri of the workspace folder */, Made>();
-	/** Whether the class view follows the map. */
+	/** Whether the structure view follows the map. */
 	private isFollowed = false;
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly workspace: WorkspaceFiles) { }
@@ -157,11 +161,18 @@ export class SymbolMap implements vscode.Disposable {
 		return findText(this.model.files, query, within, maxAnswerLength);
 	}
 
-	/** Everything, for the class view, which hears of changes from then on. */
+	/** Everything, for the structure view, which hears of changes from then on. */
 	async all(): Promise<{ readonly files: readonly FileEntry[] }> {
-		this.isFollowed = true;
 		await this.ready();
-		return { files: [...this.model.files].map(([path, symbols]) => ({ uri: this.uris.get(path)!, symbols })) };
+		if (!this.isFollowed) {
+			this.isFollowed = true;
+			this.calls.update(this.model, this.model.files.keys());
+		}
+		return { files: [...this.model.files.keys()].map(path => this.entry(path)) };
+	}
+
+	private entry(path: string): FileEntry {
+		return { uri: this.uris.get(path)!, symbols: this.model.files.get(path), calls: this.calls.of(path) };
 	}
 
 	/** Waits until the map has every change of the files that is known. */
@@ -230,9 +241,10 @@ export class SymbolMap implements vscode.Disposable {
 
 	private apply(changes: ReadonlyMap<string, RawFile | undefined>): void {
 		const changed = this.model.update(changes);
-		if (changed.length && this.isFollowed) {
-			const entries = changed.map((name): FileEntry => ({ uri: this.uris.get(name)!, symbols: this.model.files.get(name) }));
-			// Not there in an editor without the class view.
+		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, changes.keys())])] : [];
+		if (told.length) {
+			const entries = told.map(name => this.entry(name));
+			// Not there in an editor without the structure view.
 			vscode.commands.executeCommand('_coreView.symbolMapChanged', entries).then(undefined, () => { });
 		}
 		for (const [name, file] of changes) {

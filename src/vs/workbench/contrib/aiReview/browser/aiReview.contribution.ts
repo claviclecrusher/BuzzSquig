@@ -56,7 +56,7 @@ CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriCompone
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
-	// Nobody asked to leave the class view, which shows the change as well.
+	// Nobody asked to leave the structure view, which shows the change as well.
 	return file && !(preserveFocus && isCoreViewActive(accessor)) ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
@@ -65,7 +65,7 @@ const extensionListenerCommand = '_aiAssist.onDidChangeReview';
 
 // --- commands for the user
 
-/** The class view and the algorithm view show the changes themselves, in code editors of their own. */
+/** The structure view and the algorithm view show the changes themselves, in code editors of their own. */
 function isCoreViewActive(accessor: ServicesAccessor): boolean {
 	return isProjectView(accessor.get(IEditorService).activeEditorPane?.getId());
 }
