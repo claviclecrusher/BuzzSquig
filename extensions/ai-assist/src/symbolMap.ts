@@ -14,7 +14,7 @@ import { findText, generatedMark, Made, mapFiles, promptText } from './symbolTex
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
-// or when the core view asks for it, follows the files from then on, and is written to `.agent/symbols`
+// or when the class view asks for it, follows the files from then on, and is written to `.agent/symbols`
 // from the first message on.
 
 const maxFiles = 20_000;
@@ -49,7 +49,7 @@ interface WorkspaceFiles {
 	display(uri: vscode.Uri): string;
 }
 
-/** A file as the core view gets it. Without `symbols` it is gone. */
+/** A file as the class view gets it. Without `symbols` it is gone. */
 interface FileEntry {
 	readonly uri: vscode.Uri;
 	readonly symbols?: readonly MapSymbol[];
@@ -130,7 +130,7 @@ export class SymbolMap implements vscode.Disposable {
 	private writing: Promise<void> = Promise.resolve();
 	private readonly written = new Map<string /* uri */, string>();
 	private readonly made = new Map<string /* uri of the workspace folder */, Made>();
-	/** Whether the core view follows the map. */
+	/** Whether the class view follows the map. */
 	private isFollowed = false;
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly workspace: WorkspaceFiles) { }
@@ -157,7 +157,7 @@ export class SymbolMap implements vscode.Disposable {
 		return findText(this.model.files, query, within, maxAnswerLength);
 	}
 
-	/** Everything, for the core view, which hears of changes from then on. */
+	/** Everything, for the class view, which hears of changes from then on. */
 	async all(): Promise<{ readonly files: readonly FileEntry[] }> {
 		this.isFollowed = true;
 		await this.ready();
@@ -232,7 +232,7 @@ export class SymbolMap implements vscode.Disposable {
 		const changed = this.model.update(changes);
 		if (changed.length && this.isFollowed) {
 			const entries = changed.map((name): FileEntry => ({ uri: this.uris.get(name)!, symbols: this.model.files.get(name) }));
-			// Not there in an editor without the core view.
+			// Not there in an editor without the class view.
 			vscode.commands.executeCommand('_coreView.symbolMapChanged', entries).then(undefined, () => { });
 		}
 		for (const [name, file] of changes) {

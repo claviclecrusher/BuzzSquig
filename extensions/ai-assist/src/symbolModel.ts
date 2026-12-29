@@ -14,7 +14,7 @@ export interface Relation {
 	readonly target?: string;
 }
 
-/** The form in which the core view gets it, too. */
+/** The form in which the class view gets it, too. */
 export interface MapSymbol {
 	/** Path, `#` and qualified name, such as `model.py#GPT.forward`; repeated names get `~2`, `~3`. */
 	readonly id: string;

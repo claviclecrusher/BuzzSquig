@@ -12,7 +12,7 @@ import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/ed
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { coreViewEditorId } from '../common/coreView.js';
 
-export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the core view."));
+export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the class view."));
 
 export interface ICoreViewOptions extends IEditorOptions {
 	/** The code the user comes from: the view starts there. */
@@ -47,7 +47,7 @@ export class CoreViewInput extends EditorInput {
 	}
 
 	override getName(): string {
-		return localize('coreView', "Core View");
+		return localize('coreView', "Class View");
 	}
 
 	override getIcon(): ThemeIcon {

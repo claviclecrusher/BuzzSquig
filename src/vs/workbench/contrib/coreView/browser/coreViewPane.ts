@@ -140,7 +140,7 @@ export class CoreViewPane extends EditorPane {
 
 	protected createEditor(parent: HTMLElement): void {
 		this._root = append(parent, $('.core-view', { tabindex: '-1' }));
-		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Core View") }));
+		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Class View") }));
 		this._scroller = append(this._root, $('.core-view-scroller'));
 		this._message = append(this._root, $('.core-view-message'));
 		this._canvas = append(this._scroller, $('.core-view-canvas'));
@@ -557,7 +557,7 @@ export class CoreViewPane extends EditorPane {
 
 		const views = append(this._toolbar, $('.core-view-switch'));
 		addButton(views, 'switch', localize('editorView', "Editor"), localize('toEditorView', "Go to the editor view"), () => this._commandService.executeCommand(CoreViewCommandId.Toggle), store, this._hoverService);
-		addButton(views, 'switch', localize('core', "Core"), undefined, () => { }, store, this._hoverService).setAttribute('aria-pressed', 'true');
+		addButton(views, 'switch', localize('class', "Class"), undefined, () => { }, store, this._hoverService).setAttribute('aria-pressed', 'true');
 
 		const total = this._graph.nodes.size;
 		if (total) {
