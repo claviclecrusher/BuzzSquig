@@ -624,7 +624,8 @@ const steps: Record<string, () => Promise<void>> = {
 			return card!;
 		};
 		const shows = (what: string, text: RegExp) => editor.until(what, async () => text.test(await (await tab()).innerText()), 20_000);
-		const address = editor.page.locator('.quick-input-widget input[type=text]');
+		// By its title: the list of commands may still be open, and it has such an input too.
+		const address = editor.page.locator('.quick-input-widget', { hasText: 'Connector Address' }).locator('input[type=text]');
 		const key = editor.page.locator('.quick-input-widget input[type=password]');
 		await assistant.command('AI Assist: Manage API Keys');
 		await shows('no key yet', /No key/);
