@@ -7,6 +7,9 @@ import { UriComponents } from '../../../../base/common/uri.js';
 
 // The classes of the project and how they belong together, from the symbol map of the AI Assist extension.
 
+/** What changes of the AI that wait for review do to a class, a function or a call. */
+export type StructureChange = 'added' | 'removed';
+
 // --- what the extension gives
 
 export interface ISymbolReference {
@@ -39,6 +42,8 @@ export interface ISymbolCall {
 	readonly to: string;
 	/** In how many places. */
 	readonly count: number;
+	/** Set only by `withChanges`. */
+	readonly change?: StructureChange;
 }
 
 export interface ISymbolFile {
@@ -89,6 +94,7 @@ export interface ICoreCall {
 	readonly fromMember?: string;
 	readonly toMember?: string;
 	readonly count: number;
+	readonly change?: StructureChange;
 }
 
 export class CoreGraph {
@@ -230,7 +236,7 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 			const from = call.from === undefined ? { node: file, member: outerCodeOf(file) } : places.get(call.from);
 			const to = places.get(call.to);
 			if (from && to) {
-				calls.push({ from: from.node, to: to.node, fromMember: from.member, toMember: to.member, count: call.count });
+				calls.push({ from: from.node, to: to.node, fromMember: from.member, toMember: to.member, count: call.count, ...(call.change ? { change: call.change } : {}) });
 			}
 		}
 	}

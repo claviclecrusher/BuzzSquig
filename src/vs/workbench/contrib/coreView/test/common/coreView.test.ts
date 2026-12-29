@@ -8,6 +8,7 @@ import { columnCount, fillColumns, refillColumns } from '../../common/algorithmL
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
 import { layoutBlocks, layoutNested, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
+import { withChanges } from '../../common/structureChanges.js';
 import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
 
 const model = 'file:///p/model.py';
@@ -106,6 +107,39 @@ suite('Structure view', () => {
 			assert.deepStrictEqual(structure.joined('src/lib/a.py', deep), [containerOf(file('src/lib/a.py')), deep]);
 			assert.deepStrictEqual(structure.pathTo(file('src/lib/deep/er/b.py')), [lib, deep, containerOf(file('src/lib/deep/er/b.py'))]);
 			assert.deepStrictEqual(structure.shown(new Set([start])), [...structure.tops, 'train.py']);
+		});
+	});
+
+	suite('changes that wait for review', () => {
+		const method = (id: string, line: number): ISymbolEntry => ({ id, name: id, kind: 'method', startLine: line, endLine: line, parent: id.split('.')[0] });
+
+		test('what is added and removed stands out, what is removed keeps its place', () => {
+			const { files, calls, changes } = withChanges(
+				new Map([[model, [type('Block', 1, 9), method('Block.forward', 2), method('Block.norm', 4), type('Flash', 10, 20)]], [train, [type('Trainer', 1, 2)]]]),
+				new Map([[model, [{ from: 'Block.forward', to: 'Flash', count: 1 }, { from: 'Block.forward', to: 'Block.norm', count: 3 }]]]),
+				new Map([
+					[model, {
+						symbols: [type('Attention', 1, 5), type('Block', 6, 14), method('Block.old', 7), method('Block.forward', 8)],
+						calls: [{ from: 'Block.forward', to: 'Attention', count: 1 }, { from: 'Block.forward', to: 'Block.norm', count: 1 }],
+					}],
+					[train, {}],
+				]),
+			);
+			assert.deepStrictEqual([files.get(model)!.map(({ id }) => id), calls.get(model), Object.fromEntries(changes)], [
+				['Attention', 'Block', 'Block.old', 'Block.forward', 'Block.norm', 'Flash'],
+				[
+					{ from: 'Block.forward', to: 'Flash', count: 1, change: 'added' },
+					{ from: 'Block.forward', to: 'Block.norm', count: 1 },
+					{ from: 'Block.forward', to: 'Block.norm', count: 2, change: 'added' },
+					{ from: 'Block.forward', to: 'Attention', count: 1, change: 'removed' },
+				],
+				{ 'Block.norm': 'added', 'Flash': 'added', 'Attention': 'removed', 'Block.old': 'removed', [train]: 'added', 'Trainer': 'added' },
+			]);
+		});
+
+		test('nothing waits', () => {
+			const [files, calls] = [new Map([[model, [type('Block', 1, 9)]]]), new Map<string, ISymbolCall[]>()];
+			assert.deepStrictEqual(withChanges(files, calls, new Map()), { files, calls, changes: new Map() });
 		});
 	});
 

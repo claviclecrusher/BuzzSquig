@@ -171,6 +171,32 @@ export class SymbolMap implements vscode.Disposable {
 		return { files: [...this.model.files.keys()].map(path => this.entry(path)) };
 	}
 
+	/**
+	 * What would be different in the map if `originals` were in the files: the entries of all files with other symbols or
+	 * calls then. A file without a text would not exist. For the structure view, while changes of the AI wait for review.
+	 */
+	async without(originals: readonly { readonly uri: vscode.Uri; readonly text?: string }[]): Promise<readonly FileEntry[]> {
+		await this.ready();
+		const before = new Map<string, RawFile | undefined>();
+		for (const { uri, text } of originals) {
+			const language = languageOf(uri.path);
+			const name = this.workspace.display(uri);
+			if (language && this.uris.has(name)) {
+				before.set(name, text === undefined ? undefined : (await this.parser.parse({ language, text })).file);
+			}
+		}
+		if (!before.size) {
+			return [];
+		}
+		// The map is changed and changed back at once, without anything in between that could see it.
+		const now = new Map([...before.keys()].map(name => [name, this.model.rawFiles.get(name)]));
+		const changed = new Set([...this.model.update(before), ...this.calls.update(this.model, before.keys())]);
+		const entries = [...changed].map(name => this.entry(name));
+		this.model.update(now);
+		this.calls.update(this.model, now.keys());
+		return entries;
+	}
+
 	private entry(path: string): FileEntry {
 		return { uri: this.uris.get(path)!, symbols: this.model.files.get(path), calls: this.calls.of(path) };
 	}

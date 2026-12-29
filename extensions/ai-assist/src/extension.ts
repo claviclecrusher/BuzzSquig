@@ -73,6 +73,7 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
 		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
+		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
 		vscode.commands.registerCommand('_aiAssist.answerQuestion', (answer: string) => chat.answerQuestion(answer)),
 		vscode.commands.registerCommand('_aiAssist.isAsking', () => chat.isAsking),
 		vscode.commands.registerCommand('_aiAssist.restore', (index: number) => chat.restore(index, true)),
