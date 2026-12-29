@@ -673,6 +673,12 @@ summary {
 	gap: 6px;
 }
 
+/* The words before a path stay on one line; a long path wraps. */
+.step-line > .state + span:not(:last-child) {
+	flex: 0 0 auto;
+	max-width: 60%;
+}
+
 .step .state {
 	flex: none;
 	text-align: center;
