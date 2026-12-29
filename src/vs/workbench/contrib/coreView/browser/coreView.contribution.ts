@@ -213,8 +213,8 @@ function registerGoToChange(id: CoreViewCommandId, title: ReturnType<typeof loca
 		}
 	});
 }
-registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Class or Algorithm View"), KeyCode.KeyJ, 'next');
-registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Class or Algorithm View"), KeyCode.KeyK, 'previous');
+registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Structure or Algorithm View"), KeyCode.KeyJ, 'next');
+registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Structure or Algorithm View"), KeyCode.KeyK, 'previous');
 
 // --- marking code in the editor
 

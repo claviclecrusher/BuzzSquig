@@ -241,7 +241,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const identityAgent = sshHostConfig['IdentityAgent'] ? interpolatePath(sshHostConfig['IdentityAgent']) : undefined;
         this.sshAgentSock = identityAgent || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
         this.sshAgentSock = this.sshAgentSock ? untildify(this.sshAgentSock) : undefined;
-        const forwardsAgent = (config: HostConfiguration) => enableAgentForwarding && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes';
+        // Like OpenSSH: without an agent there is nothing to forward, and the connection works all the same.
+        const agentToForward = (config: HostConfiguration) => enableAgentForwarding && this.sshAgentSock && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes'
+            ? new ssh2.OpenSSHAgent(this.sshAgentSock)
+            : undefined;
 
         let proxyStream: ssh2.ClientChannel | stream.Duplex | undefined;
 
@@ -253,7 +256,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
             const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
             const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, preferredAuthentications);
-            const agentForward = forwardsAgent(config);
+            const agent = agentToForward(config);
             return new SSHConnection({
                 host: !proxyStream ? hostname : undefined,
                 port: !proxyStream ? port : undefined,
@@ -263,8 +266,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 isWaitingForUser: () => this.openPrompts > 0,
                 ...getKeepAlive(config),
                 strictVendor: false,
-                agentForward,
-                agent: agentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined,
+                agentForward: !!agent,
+                agent,
                 hostVerifier: this.createHostVerifier(hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
                 authHandler: (methodsLeft, partialSuccess, callback) => (authHandler(methodsLeft, partialSuccess, callback), undefined)
             });
@@ -309,7 +312,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
-        if (forwardsAgent(sshHostConfig)) {
+        if (agentToForward(sshHostConfig)) {
             // The agent-forwarding socket sshd creates is scoped to the ssh channel that
             // requested it and is torn down as soon as that channel closes. The server
             // install/start script runs on its own short-lived exec channel, so any
