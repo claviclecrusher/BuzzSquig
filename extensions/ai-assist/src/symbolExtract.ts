@@ -112,11 +112,13 @@ function signature(node: SyntaxNode, name: SyntaxNode): string {
 
 function signatureFrom(node: SyntaxNode, start: number): string {
 	// C++ puts the initial values of a constructor before its body.
-	const end = children(node).find(child => child.startIndex >= start && child.type === 'field_initializer_list') ?? node.childForFieldName('body');
+	const parts = children(node);
+	const end = parts.find(child => child.startIndex >= start && child.type === 'field_initializer_list') ?? node.childForFieldName('body');
 	let text = '';
 	let from = start;
-	for (const comment of descendants(node, 'comment', 'line_comment', 'block_comment')) {
-		if (comment.startIndex >= from && (!end || comment.startIndex < end.startIndex)) {
+	// Not in the body, which can be long.
+	for (const comment of parts.filter(part => !end || part.startIndex < end.startIndex).flatMap(part => descendants(part, 'comment', 'line_comment', 'block_comment'))) {
+		if (comment.startIndex >= from) {
 			text += node.text.slice(from - node.startIndex, comment.startIndex - node.startIndex);
 			from = comment.startIndex + comment.text.length;
 		}
@@ -527,18 +529,21 @@ function calledName(node: SyntaxNode): string | undefined {
 
 const functionTypes = ['function_definition', 'lambda', 'function_declaration', 'function_expression', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition'];
 
+/** What gives a name to a value in a function. */
+const bindingTypes = ['assignment', 'for_statement', 'for_in_clause', 'for_in_statement', 'named_expression', 'variable_declarator', 'as_pattern_target'];
+
 /** Whether it is a parameter or variable of one of `functions`, which are around a call: such a name does not mean what the file calls so. */
 function isLocal(name: string, functions: readonly SyntaxNode[], known: Map<number, ReadonlySet<string>>): boolean {
 	for (const around of functions) {
 		let locals = known.get(around.startIndex);
 		if (!locals) {
 			const parameters = around.childForFieldName('parameters') ?? around.childForFieldName('parameter');
-			const patterns = [
-				...descendants(around, 'assignment', 'for_statement', 'for_in_clause', 'for_in_statement', 'named_expression').map(one => one.childForFieldName('left') ?? one.childForFieldName('name')),
-				...descendants(around, 'variable_declarator').map(one => one.childForFieldName('name')),
-				...descendants(around, 'as_pattern_target'),
-			].filter(pattern => pattern && !/[.[]/.test(pattern.text.replace(/^[[({]/, '')));
-			const named = descendants(around, ...functionTypes).filter(inner => inner.startIndex !== around.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
+			// All with one walk through the function, which can be long.
+			const found = descendants(around, ...bindingTypes, ...functionTypes);
+			const patterns = found.filter(one => bindingTypes.includes(one.type))
+				.map(one => one.type === 'as_pattern_target' ? one : (one.type === 'variable_declarator' ? null : one.childForFieldName('left')) ?? one.childForFieldName('name'))
+				.filter(pattern => pattern && !/[.[]/.test(pattern.text.replace(/^[[({]/, '')));
+			const named = found.filter(one => functionTypes.includes(one.type) && one.startIndex !== around.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
 			const type = parameters?.type === 'identifier' ? [parameters] : descendants(parameters, 'identifier', 'shorthand_property_identifier_pattern').filter(one => !isInType(one, parameters!));
 			locals = new Set([...type, ...patterns.flatMap(pattern => pattern!.type === 'identifier' ? [pattern!] : descendants(pattern, 'identifier', 'shorthand_property_identifier_pattern'))].map(one => one.text).concat(named));
 			known.set(around.startIndex, locals);

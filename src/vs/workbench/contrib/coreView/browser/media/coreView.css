@@ -77,6 +77,15 @@
 	padding: 3px 12px;
 }
 
+.core-view-tools {
+	align-items: center;
+	display: flex;
+	flex: 1 1 320px;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+	min-width: 0;
+}
+
 .core-view-toolbar .core-view-group,
 .core-view-switch {
 	align-items: center;
@@ -110,6 +119,14 @@
 
 .core-view-toolbar .review {
 	margin-left: auto;
+}
+
+/* Next to the first line of the tools, however many lines those take. */
+.core-view-tools,
+.core-view-tools + .review {
+	align-self: flex-start;
+	margin-block: 5px;
+	min-height: 26px;
 }
 
 .core-view-space {
