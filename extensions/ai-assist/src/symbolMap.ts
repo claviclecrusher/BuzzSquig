@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
@@ -25,6 +26,9 @@ const maxAnswerLength = 20_000;
 /** How long a message waits for the map. A large project is mapped while the assistant works. */
 const maxWait = 3_000;
 const parallel = 16;
+/** With so many files waiting for each worker, another one starts. One core stays free for the rest. */
+const busy = 4;
+const maxWorkers = Math.max(1, Math.min(3, os.availableParallelism() - 1));
 const updateDelay = 500;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
@@ -64,9 +68,14 @@ async function grammarFolder(): Promise<string> {
 	return fs.promises.access(unpacked).then(() => unpacked, () => path.join(vscode.env.appRoot, 'node_modules', inModules));
 }
 
+interface Waiting {
+	readonly resolve: (answer: ParseAnswer) => void;
+	readonly reject: (error: Error) => void;
+}
+
 class Parser implements vscode.Disposable {
-	private worker: Worker | undefined;
-	private readonly waiting = new Map<number, { readonly resolve: (answer: ParseAnswer) => void; readonly reject: (error: Error) => void }>();
+	/** The workers with what they have not answered yet. One is enough, except to read a project for the first time. */
+	private readonly workers = new Map<Worker, Map<number, Waiting>>();
 	private lastId = 0;
 	private grammars: Promise<string> | undefined;
 	private idle: NodeJS.Timeout | undefined;
@@ -74,45 +83,52 @@ class Parser implements vscode.Disposable {
 	async parse(request: Omit<ParseRequest, 'id'>): Promise<ParseAnswer> {
 		const grammars = await (this.grammars ??= grammarFolder());
 		clearTimeout(this.idle);
-		const worker = this.worker ??= this.start(grammars);
+		const [worker, waiting] = this.leastBusy(grammars);
 		const id = ++this.lastId;
 		return new Promise((resolve, reject) => {
-			this.waiting.set(id, { resolve, reject });
+			waiting.set(id, { resolve, reject });
 			worker.postMessage({ ...request, id } satisfies ParseRequest);
 		});
 	}
 
-	private start(treeSitter: string): Worker {
+	private leastBusy(grammars: string): [Worker, Map<number, Waiting>] {
+		const [first] = [...this.workers].sort(([, one], [, other]) => one.size - other.size);
+		return first && (first[1].size < busy || this.workers.size >= maxWorkers) ? first : this.start(grammars);
+	}
+
+	private start(treeSitter: string): [Worker, Map<number, Waiting>] {
 		const worker = new Worker(path.join(__dirname, 'symbolWorker.js'), { workerData: { treeSitter } });
+		const waiting = new Map<number, Waiting>();
+		this.workers.set(worker, waiting);
 		worker.on('message', (answer: ParseAnswer) => {
-			this.waiting.get(answer.id)?.resolve(answer);
-			this.waiting.delete(answer.id);
-			if (!this.waiting.size) {
+			waiting.get(answer.id)?.resolve(answer);
+			waiting.delete(answer.id);
+			if ([...this.workers.values()].every(({ size }) => !size)) {
+				[...this.workers.keys()].slice(1).forEach(other => this.stop(other));
+				clearTimeout(this.idle);
 				this.idle = setTimeout(() => this.dispose(), idleTime);
 			}
 		});
 		worker.on('error', error => this.end(worker, error instanceof Error ? error : new Error(String(error))));
 		worker.on('exit', () => this.end(worker, new Error('The parser ended.')));
-		return worker;
+		return [worker, waiting];
 	}
 
 	private end(worker: Worker, error: Error): void {
-		if (this.worker === worker) {
-			this.worker = undefined;
-			const waiting = [...this.waiting.values()];
-			this.waiting.clear();
-			waiting.forEach(({ reject }) => reject(error));
-		}
+		const waiting = this.workers.get(worker);
+		this.workers.delete(worker);
+		waiting?.forEach(({ reject }) => reject(error));
+	}
+
+	private stop(worker: Worker): void {
+		// At once, not when the worker has ended: what is asked for until then needs a new one.
+		this.end(worker, new Error('The parser ended.'));
+		worker.terminate();
 	}
 
 	dispose(): void {
 		clearTimeout(this.idle);
-		const worker = this.worker;
-		if (worker) {
-			// At once, not when the worker has ended: what is asked for until then needs a new one.
-			this.end(worker, new Error('The parser ended.'));
-			worker.terminate();
-		}
+		[...this.workers.keys()].forEach(worker => this.stop(worker));
 	}
 }
 
