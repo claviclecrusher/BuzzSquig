@@ -43,9 +43,9 @@ registerEditorContribution(AiReviewController.ID, AiReviewController, EditorCont
 // --- commands for the extension that runs the AI
 
 CommandsRegistry.registerCommand('_aiReview.applyEdit', (accessor, uri: UriComponents, edit: IAiReviewEdit) => accessor.get(IAiReviewService).applyEdit(URI.revive(uri), edit));
-CommandsRegistry.registerCommand('_aiReview.createFile', (accessor, uri: UriComponents, content: string, by: string) => accessor.get(IAiReviewService).createFile(URI.revive(uri), content, by));
+CommandsRegistry.registerCommand('_aiReview.createFile', (accessor, uri: UriComponents, content: string, by: string, reason?: string) => accessor.get(IAiReviewService).createFile(URI.revive(uri), content, by, reason));
 CommandsRegistry.registerCommand('_aiReview.insertCell', (accessor, notebook: UriComponents, cell: IAiReviewNewCell) => accessor.get(IAiReviewService).insertCell(URI.revive(notebook), cell));
-CommandsRegistry.registerCommand('_aiReview.removeCell', (accessor, cell: UriComponents, by: string) => accessor.get(IAiReviewService).removeCell(URI.revive(cell), by));
+CommandsRegistry.registerCommand('_aiReview.removeCell', (accessor, cell: UriComponents, by: string, reason?: string) => accessor.get(IAiReviewService).removeCell(URI.revive(cell), by, reason));
 CommandsRegistry.registerCommand('_aiReview.summary', async accessor => {
 	const service = accessor.get(IAiReviewService);
 	await service.whenReady();

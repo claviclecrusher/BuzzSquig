@@ -24,6 +24,43 @@
 	z-index: 10;
 }
 
+/* The tip points at the change below. */
+.ai-review-reason {
+	align-items: center;
+	background-color: var(--vscode-editorHoverWidget-background);
+	border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	box-sizing: border-box;
+	color: var(--vscode-editorHoverWidget-foreground);
+	cursor: default;
+	display: flex;
+	font-family: var(--vscode-font-family, inherit);
+	font-size: var(--vscode-bodyFontSize-small);
+	gap: var(--vscode-spacing-size40);
+	height: 24px;
+	padding: 0 var(--vscode-spacing-size20) 0 var(--vscode-spacing-size80);
+	white-space: nowrap;
+	z-index: 9;
+}
+
+.ai-review-reason::after {
+	background-color: inherit;
+	border: solid var(--vscode-editorHoverWidget-border, var(--vscode-contrastBorder, transparent));
+	border-width: 0 1px 1px 0;
+	bottom: -5px;
+	content: '';
+	height: 7px;
+	left: 12px;
+	position: absolute;
+	transform: rotate(45deg);
+	width: 7px;
+}
+
+.ai-review-reason .text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .ai-review-bar.in-notebook {
 	bottom: 12px;
 	left: 50%;
@@ -49,6 +86,7 @@
 }
 
 .ai-review-bar button,
+.ai-review-reason button,
 .ai-review-hunk-buttons button {
 	align-items: center;
 	background: none;
@@ -72,12 +110,21 @@
 	width: 22px;
 }
 
+.ai-review-reason button.icon {
+	flex: none;
+	height: 18px;
+	padding: 0;
+	width: 18px;
+}
+
 .ai-review-bar button:hover,
+.ai-review-reason button:hover,
 .ai-review-hunk-buttons button:hover {
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
 .ai-review-bar button:focus-visible,
+.ai-review-reason button:focus-visible,
 .ai-review-hunk-buttons button:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;

@@ -83,6 +83,8 @@ const maxReadLines = 2000;
 const maxReadLength = 120_000;
 const maxLineLength = 2000;
 const maxListed = 500;
+/** What fits in a line next to a change. */
+const reasonLength = 80;
 const maxHits = 200;
 const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
@@ -165,6 +167,12 @@ const readTools: ToolDefinition[] = [
 	},
 ];
 
+/** Comes last, when the model has written the change. */
+const reasonProperty = {
+	type: 'string' as const,
+	description: `Why this change, for the user, who reads it in a bubble next to the change while deciding about it. One short line in plain text, at most about ${reasonLength} characters, in the language the user writes in. Say why it is needed or what goes wrong without it, not what the change does: the user sees that. It is not part of the file and does not take the place of a code comment.`,
+};
+
 const editTools: ToolDefinition[] = [
 	{
 		name: 'propose_edit',
@@ -175,8 +183,9 @@ const editTools: ToolDefinition[] = [
 				path: { type: 'string', description: 'Path relative to the workspace.' },
 				find: { type: 'string', description: 'The exact text to replace, copied from read_file without the line numbers. It must occur exactly once in the file: include enough lines to make it unique.' },
 				replace: { type: 'string', description: 'The text to put in its place.' },
+				reason: reasonProperty,
 			},
-			required: ['path', 'find', 'replace'],
+			required: ['path', 'find', 'replace', 'reason'],
 			additionalProperties: false,
 		},
 	},
@@ -188,8 +197,9 @@ const editTools: ToolDefinition[] = [
 			properties: {
 				path: { type: 'string', description: 'Path relative to the workspace.' },
 				content: { type: 'string', description: 'The whole content of the file.' },
+				reason: reasonProperty,
 			},
-			required: ['path', 'content'],
+			required: ['path', 'content', 'reason'],
 			additionalProperties: false,
 		},
 	},
@@ -206,8 +216,9 @@ const notebookTools: ToolDefinition[] = [
 				after_cell: { type: 'integer', description: 'The number of the cell it comes after, from read_file. 0 puts it at the top.' },
 				kind: { type: 'string', description: '"code" or "markdown".' },
 				content: { type: 'string', description: 'The text of the cell.' },
+				reason: reasonProperty,
 			},
-			required: ['path', 'after_cell', 'kind', 'content'],
+			required: ['path', 'after_cell', 'kind', 'content', 'reason'],
 			additionalProperties: false,
 		},
 	},
@@ -220,8 +231,9 @@ const notebookTools: ToolDefinition[] = [
 				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
 				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
 				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
+				reason: reasonProperty,
 			},
-			required: ['path', 'cell', 'first_line'],
+			required: ['path', 'cell', 'first_line', 'reason'],
 			additionalProperties: false,
 		},
 	},
@@ -357,6 +369,12 @@ const importantTool: ToolDefinition = {
 		additionalProperties: false,
 	},
 };
+
+/** The reason of an edit, in one line. An edit without one is made all the same. */
+function reasonOf(input: ToolInput): string | undefined {
+	const reason = typeof input.reason === 'string' ? input.reason.replace(/\s+/g, ' ').trim() : '';
+	return reason || undefined;
+}
 
 /** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
@@ -747,7 +765,7 @@ export class WorkspaceTools {
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		const result = await this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by));
+		const result = await this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -771,7 +789,7 @@ export class WorkspaceTools {
 			}
 			content = notebook.text;
 		}
-		const result = await this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by));
+		const result = await this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -789,7 +807,7 @@ export class WorkspaceTools {
 		if (after < 0 || after > notebook.cellCount) {
 			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
 		}
-		const result = await this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by));
+		const result = await this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by, reasonOf(input)));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}
@@ -813,7 +831,7 @@ export class WorkspaceTools {
 			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
 		}
 		const before = notebook.cellCount;
-		const result = await this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by));
+		const result = await this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by, reasonOf(input)));
 		if (!result.ok) {
 			return { ok: false, text: result.message };
 		}

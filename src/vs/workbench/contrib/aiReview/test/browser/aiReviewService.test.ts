@@ -195,6 +195,43 @@ suite('AiReviewService', () => {
 		assert.strictEqual((await read()).toString(), text.replace('one', 'zero\none').replace('five', 'five, pulled'));
 	});
 
+	test('the reasons of changes, and which were closed, come back in the next session and with a snapshot', async () => {
+		const { write, read, inWindow } = setup();
+		await write(text);
+		const reasons = (service: AiReviewService) => {
+			const file = service.getFile(uri);
+			return file?.hunks.get().map(hunk => file.reasonOf(hunk) ?? 'none');
+		};
+		const change = (service: AiReviewService, line: number, oldText: string, newText: string, reason: string) =>
+			service.applyEdit(uri, { range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: oldText.length + 1 }, oldText, newText, by: 'AI', reason });
+		const outcome: object = {};
+		await inWindow(async service => {
+			await change(service, 2, 'two', 'TWO', 'second');
+			await change(service, 4, 'four', 'FOUR', 'fourth');
+			const file = service.getFile(uri)!;
+			file.dismissReason(file.hunks.get()[0]);
+		});
+		await inWindow(async service => {
+			const restarted = reasons(service);
+			const snapshot = await service.snapshot(uri);
+			await service.acceptFile(uri);
+			await service.restore(uri, snapshot);
+			await service.getFile(uri)!.settled();
+			Object.assign(outcome, { restarted, back: reasons(service) });
+		});
+		// The lines are other ones now.
+		await write((await read()).toString().replace('one', 'zero\none'));
+		await inWindow(async service => {
+			Object.assign(outcome, { changed: reasons(service) });
+			await service.rejectAll();
+			await service.createFile(URI.joinPath(uri, '../new.txt'), 'a\nb\n', 'AI', 'missing');
+			const file = service.getFile(URI.joinPath(uri, '../new.txt'))!;
+			Object.assign(outcome, { created: file.hunks.get().map(hunk => file.reasonOf(hunk)) });
+			await service.rejectAll();
+		});
+		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'none'], created: ['missing'] });
+	});
+
 	test('a change is stored for review before the file is saved', async () => {
 		const { write, files, storage, inWindow } = setup();
 		await write(text);

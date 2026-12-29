@@ -293,7 +293,8 @@ export function checkInput(definition: ToolDefinition, input: unknown): string |
 	}
 	const values = input as Record<string, unknown>;
 	for (const name of definition.input_schema.required) {
-		if (values[name] === undefined || values[name] === null) {
+		// The model would have to write the whole edit again only to say why it made it.
+		if ((values[name] === undefined || values[name] === null) && name !== 'reason') {
 			return `missing "${name}"`;
 		}
 	}

@@ -42,15 +42,23 @@ export class ReviewButtons {
 		this._setUp(button, store, commandId, label);
 	}
 
-	private _setUp(button: HTMLButtonElement, store: DisposableStore, commandId: string, label: string, run?: () => void): void {
+	/** A button that is not there as a command as well. */
+	iconFor(container: HTMLElement, store: DisposableStore, icon: ThemeIcon, label: string, run: () => void): void {
+		const button = append(container, $<HTMLButtonElement>('button.icon'));
+		button.setAttribute('aria-label', label);
+		button.append(renderIcon(icon));
+		this._setUp(button, store, undefined, label, run);
+	}
+
+	private _setUp(button: HTMLButtonElement, store: DisposableStore, commandId: string | undefined, label: string, run?: () => void): void {
 		button.type = 'button';
-		store.add(this._hoverService.setupDelayedHover(button, () => ({ content: this._keybindingService.appendKeybinding(label, commandId) })));
+		store.add(this._hoverService.setupDelayedHover(button, () => ({ content: commandId ? this._keybindingService.appendKeybinding(label, commandId) : label })));
 		store.add(addDisposableListener(button, EventType.MOUSE_DOWN, event => event.preventDefault()));
 		store.add(addDisposableListener(button, EventType.CLICK, event => {
 			event.stopPropagation();
 			if (run) {
 				run();
-			} else {
+			} else if (commandId) {
 				this._focus();
 				this._commandService.executeCommand(commandId);
 			}

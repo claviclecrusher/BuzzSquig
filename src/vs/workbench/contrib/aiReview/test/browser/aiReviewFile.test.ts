@@ -38,11 +38,11 @@ suite('AiReviewFile', () => {
 	}
 
 	/** Replaces the only occurrence of `find`, as the AI does. */
-	async function aiEdit(file: AiReviewFile, find: string, replace: string) {
+	async function aiEdit(file: AiReviewFile, find: string, replace: string, reason?: string) {
 		const offset = file.modified.getValue().indexOf(find);
 		assert.ok(offset >= 0, find);
 		const range = Range.fromPositions(file.modified.getPositionAt(offset), file.modified.getPositionAt(offset + find.length));
-		file.applyAiEdit(range, replace, 'AI');
+		file.applyAiEdit(range, replace, 'AI', reason);
 		await file.settled();
 	}
 
@@ -69,6 +69,57 @@ suite('AiReviewFile', () => {
 		return file.hunks.get().map(hunk =>
 			`${hunk.original.mapToLineArray(line => file.original.getLineContent(line)).join('|')} -> ${hunk.modified.mapToLineArray(line => file.modified.getLineContent(line)).join('|')}`);
 	}
+
+	/** The waiting changes with why the AI made them. */
+	function reasons(file: AiReviewFile) {
+		return changes(file).map((change, index) => `${change}: ${file.reasonOf(file.hunks.get()[index]) ?? 'none'}`);
+	}
+
+	test('each change has the reason of its edit until it is decided or the reason is closed', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO', 'second');
+		// The line before is only there to say where the change is.
+		await aiEdit(file, 'TWO\nthree\nfour\n', 'TWO\nthree\n', 'fourth');
+		await aiEdit(file, 'six\nseven', 'SIX\nseven\nSEVEN AND A HALF', 'last');
+		const all = reasons(file);
+		await type(file, 1, 1, 'mine\n');
+		file.dismissReason(file.hunks.get()[2]);
+		const closed = reasons(file);
+		file.acceptHunk(file.hunks.get()[0]);
+		await file.settled();
+		file.rejectHunk(file.hunks.get()[0]);
+		await file.settled();
+		const decided = reasons(file);
+		await undo(file);
+		assert.deepStrictEqual({ all, closed, decided, undone: reasons(file) }, {
+			all: ['two -> TWO: second', 'four -> : fourth', 'six -> SIX: last', ' -> SEVEN AND A HALF: last'],
+			closed: ['two -> TWO: second', 'four -> : fourth', 'six -> SIX: none', ' -> SEVEN AND A HALF: last'],
+			decided: ['six -> SIX: none', ' -> SEVEN AND A HALF: last'],
+			undone: ['four -> : fourth', 'six -> SIX: none', ' -> SEVEN AND A HALF: last'],
+		});
+	});
+
+	test('an edit of a change that waits brings its own reason', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO', 'first');
+		file.dismissReason(file.hunks.get()[0]);
+		await aiEdit(file, 'TWO', 'Two', 'second');
+		const again = reasons(file);
+		await aiEdit(file, 'three', 'THREE', 'third');
+		const joined = reasons(file);
+		await aiEdit(file, 'THREE', 'Three');
+		assert.deepStrictEqual({ again, joined, without: reasons(file) }, {
+			again: ['two -> Two: second'],
+			joined: ['two|three -> Two|THREE: third'],
+			without: ['two|three -> Two|Three: none'],
+		});
+	});
+
+	test('a change among equal lines has its reason wherever the diff sees it', async () => {
+		const { file } = create('a\nsame\nsame\nsame\nb');
+		await aiEdit(file, 'a\nsame\nsame\n', 'a\nsame\n', 'one is enough');
+		assert.deepStrictEqual(file.hunks.get().map(hunk => file.reasonOf(hunk)), ['one is enough']);
+	});
 
 	test('an edit that spans many lines becomes one change for each place that differs', async () => {
 		const { file } = create();
