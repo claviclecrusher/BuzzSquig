@@ -809,10 +809,12 @@ export class CoreViewPane extends EditorPane {
 		store.clear();
 		reset(this._toolbar);
 
-		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
+		// These wrap on their own, so that the buttons for the review stay under the pointer.
+		const tools = append(this._toolbar, $('.core-view-tools'));
+		renderViewSwitch(tools, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
 
 		if (this._structure.containers.size) {
-			const depth = append(this._toolbar, $('.core-view-group'));
+			const depth = append(tools, $('.core-view-group'));
 			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._choose(undefined, new Set()), store, this._hoverService).disabled = !this._open.size;
 			iconButton(depth, Codicon.expandAll, localize('unfoldAll', "Unfold All"), () => this._choose(undefined, new Set(this._structure.containers.keys())), store, this._hoverService)
 				.disabled = this._open.size >= this._structure.containers.size;
@@ -830,7 +832,7 @@ export class CoreViewPane extends EditorPane {
 					this._schedule();
 				}, store, this._hoverService);
 			}
-			const relations = addButton(append(this._toolbar, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
+			const relations = addButton(append(tools, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
 				this._showsRelations = !this._showsRelations;
 				this._storageService.store(relationsKey, this._showsRelations, StorageScope.PROFILE, StorageTarget.USER);
 				this._schedule();
@@ -838,13 +840,13 @@ export class CoreViewPane extends EditorPane {
 			relations.setAttribute('aria-pressed', String(this._showsRelations));
 		}
 
-		const zoom = append(this._toolbar, $('.core-view-group'));
+		const zoom = append(tools, $('.core-view-group'));
 		iconButton(zoom, Codicon.zoomOut, localize('zoomOut', "Zoom Out"), () => this._setZoom(this._zoom.get() / 1.2), store, this._hoverService);
 		addButton(zoom, 'text', `${Math.round(this._zoom.get() * 100)}%`, localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
 		iconButton(zoom, Codicon.zoomIn, localize('zoomIn', "Zoom In"), () => this._setZoom(this._zoom.get() * 1.2), store, this._hoverService);
 		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._fit(), store, this._hoverService);
 		if (this._regions?.notShown) {
-			append(this._toolbar, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
+			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
 		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
 		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
