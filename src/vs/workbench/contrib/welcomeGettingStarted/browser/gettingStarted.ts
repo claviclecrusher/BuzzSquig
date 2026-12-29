@@ -72,6 +72,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { GettingStartedIndexList } from './gettingStartedList.js';
+import { GettingStartedServers } from './gettingStartedServers.js';
 import { createAgentsBanner } from '../../chat/browser/agentSessions/agentSessionsBanner.js';
 import { AgentsWindowGraphic, AgentsWindowGraphicDesign } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
 import { WelcomeSignInCard } from '../../chat/browser/agentSessions/welcomeSignInCard.js';
@@ -184,6 +185,7 @@ export class GettingStartedPage extends EditorPane {
 
 	private readonly categoriesSlideDisposables: DisposableStore;
 	private readonly focusOutline: GettingStartedFocusOutline;
+	private readonly servers: GettingStartedServers;
 	private readonly categoriesSlideShown = observableValue<boolean>(this, false);
 	private layoutAgentsWindowGraphic: (() => void) | undefined;
 	private showFeaturedWalkthrough = true;
@@ -233,6 +235,16 @@ export class GettingStartedPage extends EditorPane {
 				'aria-label': localize('welcomeAriaLabel', "Overview of how to get up to speed with your editor.")
 			});
 		this.focusOutline = this._register(new GettingStartedFocusOutline(this.container, sizeService, themeService));
+		this.servers = this._register(this.instantiationService.createInstance(GettingStartedServers));
+		this._register(this.servers.onDidChange(() => {
+			this.layoutAgentsWindowGraphic?.();
+			this.categoriesPageScrollbar?.scanDomNode();
+		}));
+		this._register(this.hostService.onDidChangeFocus(focused => {
+			if (focused && this.isVisible()) {
+				this.servers.refresh();
+			}
+		}));
 		this.stepMediaComponent = $('.getting-started-media');
 		this.stepMediaComponent.id = generateUuid();
 
@@ -376,6 +388,13 @@ export class GettingStartedPage extends EditorPane {
 			stepsComplete: activeSteps.filter(s => s.done).length,
 			stepsTotal: activeSteps.length,
 		};
+	}
+
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+		if (visible) {
+			this.servers.refresh();
+		}
 	}
 
 	override async setInput(newInput: GettingStartedInput, options: GettingStartedEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken) {
@@ -1008,7 +1027,7 @@ export class GettingStartedPage extends EditorPane {
 		));
 
 		const footer = $('.footer', {}, ...footerChildren);
-		const categoriesContainer = $('.gettingStartedCategoriesContainer', {}, header, leftColumn, rightColumn, footer,);
+		const categoriesContainer = $('.gettingStartedCategoriesContainer', {}, header, this.servers.element, leftColumn, rightColumn, footer,);
 		const graphic = derived(reader => agentsBanner.visible.read(reader) ? agentsWindowGraphic.shownDesign.read(reader) : undefined);
 		const cardSurface = observableFromEvent(this,
 			this.configurationService.onDidChangeConfiguration,
@@ -1057,7 +1076,7 @@ export class GettingStartedPage extends EditorPane {
 			const parent = shownGraphic === AgentsWindowGraphicVariant.Banner ? categoriesContainer : footer;
 			if (agentsBanner.element.parentElement !== parent) {
 				const focused = isAncestorOfActiveElement(agentsBanner.element) ? getActiveElement() : undefined;
-				parent.insertBefore(agentsBanner.element, parent === footer ? footer.firstChild : leftColumn);
+				parent.insertBefore(agentsBanner.element, parent === footer ? footer.firstChild : this.servers.element);
 				if (isHTMLElement(focused)) {
 					focused.focus();
 				}

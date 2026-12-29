@@ -19,6 +19,14 @@ export async function promptOpenRemoteSSHWindow(recentHosts: RecentHosts, reuseW
     openRemoteSSHWindow(sshDest.toEncodedString(), reuseWindow);
 }
 
+/** Connects to a host of the SSH configuration without opening a folder. */
+export async function connectToConfiguredHost(recentHosts: RecentHosts, host: string, reuseWindow: boolean) {
+    const sshDest = new SSHDestination(host);
+    // An earlier attempt with "Connect to Server..." may still be waiting to offer the folders.
+    await recentHosts.takePickFolder(sshDest.toString());
+    openRemoteSSHWindow(sshDest.toEncodedString(), reuseWindow);
+}
+
 /**
  * Asks for a server: one of the SSH configuration, one that was used before, or any address. Whatever is
  * typed is offered as the first item, so typing an address and pressing enter works.

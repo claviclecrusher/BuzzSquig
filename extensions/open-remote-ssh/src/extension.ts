@@ -2,9 +2,10 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import { Log } from './common/logger';
 import { RemoteSSHResolver, REMOTE_SSH_AUTHORITY } from './authResolver';
-import { openSSHConfigFile, promptOpenRemoteSSHWindow } from './commands';
+import { connectToConfiguredHost, openSSHConfigFile, promptOpenRemoteSSHWindow } from './commands';
 import { HostTreeDataProvider } from './hostTreeView';
 import { getRemoteWorkspaceLocationData, RecentHosts, RemoteLocationHistory } from './remoteLocationHistory';
+import SSHConfiguration from './ssh/sshConfig';
 
 export async function activate(context: vscode.ExtensionContext) {
     const extensionId = context.extension.id;
@@ -34,6 +35,10 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('openremotessh.openEmptyWindowInCurrentWindow', () => promptOpenRemoteSSHWindow(recentHosts, true)));
     context.subscriptions.push(vscode.commands.registerCommand('openremotessh.openConfigFile', () => openSSHConfigFile()));
     context.subscriptions.push(vscode.commands.registerCommand('openremotessh.showLog', () => logger.show()));
+
+    // For the Welcome page
+    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServers', async () => (await SSHConfiguration.loadFromFS()).getServers()));
+    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.connect', (host: string, newWindow: boolean) => connectToConfiguredHost(recentHosts, host, !newWindow)));
 }
 
 export function deactivate() {
