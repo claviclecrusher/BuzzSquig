@@ -198,6 +198,51 @@ suite('AiReviewFile', () => {
 		assert.deepStrictEqual(results, ['a mine', 'a', 'a', 'a\nmine']);
 	});
 
+	test('what the user types next to removed lines is no part of the removal', async () => {
+		const results: string[] = [];
+		for (const [text, find, line, column, typed] of [
+			['a\nOLD\nb', 'OLD\n', 2, 1, '# '], ['a\nOLD\nb', 'OLD\n', 2, 1, 'mine\n'], ['a\nOLD\n\nb', 'OLD\n', 2, 1, 'mine'], ['OLD\nb', 'OLD\n', 1, 1, 'mine '],
+			['a\nOLD', '\nOLD', 1, 2, ' mine'], ['a\nOLD', '\nOLD', 1, 2, '\nmine'], ['a\r\nOLD\r\nb', 'OLD\r\n', 2, 1, '# '],
+		] as const) {
+			const { file, model } = create(text);
+			await aiEdit(file, find, '');
+			await type(file, line, column, typed);
+			file.rejectAll();
+			await file.settled();
+			results.push(model.getValue());
+		}
+		assert.deepStrictEqual(results, ['a\nOLD\n# b', 'a\nOLD\nmine\nb', 'a\nOLD\nmine\nb', 'OLD\nmine b', 'a mine\nOLD', 'a\nmine\nOLD', 'a\r\nOLD\r\n# b']);
+	});
+
+	test('what the user types in an empty line of a change is not joined with a line of the original', async () => {
+		const results: string[] = [];
+		for (const [replace, line] of [['new\n', 3], ['\nnew', 2]] as const) {
+			const { file, model } = create('a\nOLD');
+			await aiEdit(file, 'OLD', replace);
+			await type(file, line, 1, 'mine');
+			const waiting = changes(file);
+			file.rejectAll();
+			await file.settled();
+			results.push(...waiting, model.getValue());
+		}
+		assert.deepStrictEqual(results, ['OLD -> new|mine', 'a\nOLD', 'OLD -> mine|new', 'a\nOLD']);
+	});
+
+	test('a change that the user edited and then took away waits again after undo', async () => {
+		const { file, model } = create();
+		await aiEdit(file, 'two\n', 'two\nnew\n');
+		await type(file, 3, 4, ' mine');
+		model.pushStackElement();
+		model.pushEditOperations(null, [EditOperation.delete(new Range(3, 1, 4, 1))], () => null);
+		model.pushStackElement();
+		await file.settled();
+		const without = changes(file);
+		await undo(file);
+		const undone = changes(file);
+		await redo(file);
+		assert.deepStrictEqual({ without, undone, redone: changes(file) }, { without: [], undone: [' -> new mine'], redone: [] });
+	});
+
 	test('the user can type before the diff of an edit is known', async () => {
 		const { file, model } = create();
 		file.applyAiEdit(new Range(4, 1, 4, 5), 'FOUR', 'AI');
