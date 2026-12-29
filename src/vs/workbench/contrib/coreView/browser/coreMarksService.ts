@@ -28,7 +28,7 @@ import { ITextFileService } from '../../../services/textfile/common/textfiles.js
 import { anchorOf, coreMarksPath, findMark, ICoreMark, ILines, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
-import { moveFromAgentFolder } from './agentFolder.js';
+import { moveFromAgentFolder, moveMarks } from './agentFolder.js';
 
 export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the structure view."));
 
@@ -226,6 +226,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		await Promise.all(folders.map(folder => this._queue.queue(async () => {
 			if (this._trustService.isWorkspaceTrusted()) {
 				await moveFromAgentFolder(folder.uri, this._fileService).catch(error => this._logService.warn('[coreView] could not move the files of .agent', error));
+				await moveMarks(folder.uri, this._fileService).catch(error => this._logService.warn('[coreView] could not move the marks', error));
 			}
 			await this._tryRead(folder);
 		})));

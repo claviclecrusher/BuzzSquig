@@ -77,7 +77,7 @@ const maxListed = 500;
 const maxHits = 200;
 const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
-const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**', '**/.nazar/symbols/**'];
+const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**', '**/.nazar/symbols/**', '**/.nazar/view/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
 
 /** Longest output of a background command in one look. */

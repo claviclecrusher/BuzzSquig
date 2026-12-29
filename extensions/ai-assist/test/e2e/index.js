@@ -217,8 +217,8 @@ async function symbolMap() {
 		folder: (await vscode.workspace.fs.readDirectory(file('.nazar'))).map(([name]) => name).sort(),
 		// Nothing of it is offered for a commit, but what else is put there is.
 		status: git('status', '--porcelain', '--untracked-files=all').includes('.nazar'),
-		core: (await write('.nazar/core.json', '{}'), git('status', '--porcelain', '--untracked-files=all').includes('.nazar/core.json')),
-	}, { folder: ['.gitignore', 'symbols'], status: false, core: true });
+		core: (await write('.nazar/view/algorithm.json', '{}'), git('status', '--porcelain', '--untracked-files=all').includes('.nazar/view/algorithm.json')),
+	}, { folder: ['.gitignore', 'symbols', 'view'], status: false, core: true });
 
 	/** @type {any[]} */
 	const told = [];

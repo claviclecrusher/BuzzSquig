@@ -250,12 +250,12 @@ const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
 
 const steps: Record<string, () => Promise<void>> = {
 	async 'take over the mark in .agent'() {
-		await editor.until('the mark is in .nazar', async () => read('.nazar/core.json')?.includes('Old mark') === true, 2 * soon);
+		await editor.until('the mark is in .nazar', async () => read('.nazar/view/algorithm.json')?.includes('Old mark') === true, 2 * soon);
 		check([read('.agent/core.json'), read('.agent/rules/style.md')], [undefined, 'of another tool'], 'only what belongs to the editor was moved');
 		await open('data.py');
 		await editor.until('and shown', async () => await page.locator('.core-view-mark-line').count() === 1, soon);
 		await page.keyboard.press('Control+KeyW');
-		write('.nazar/core.json', JSON.stringify({ version: 1, marks: [] }));
+		write('.nazar/view/algorithm.json', JSON.stringify({ version: 1, marks: [] }));
 		await sleep(1500);
 	},
 	async 'switch to the structure view and back'() {
@@ -328,7 +328,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Shift+ArrowDown');
 		await page.keyboard.press('Shift+End');
 		await runCommand(page, 'Mark as Important Code');
-		await editor.until('the mark is saved', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 1, soon);
+		await editor.until('the mark is saved', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks[0].endLine === attention + 1, soon);
 		await editor.until('and shown in the editor', async () => await page.locator('.core-view-mark-line').count() === 2, soon);
 		await page.keyboard.press('Alt+KeyQ');
 		await shows(everything);
@@ -351,7 +351,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('it is shown as not saved', () => region.evaluate(node => node.classList.contains('is-dirty')), soon);
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('saved', async () => read('model.py')!.includes('att.softmax(dim=-1)\n        att = att + 1\n'), soon);
-		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 2, soon);
+		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks[0].endLine === attention + 2, soon);
 		await editor.until('it counts as uncommitted', async () => await region.locator('.tag.own').count() === 1, 2 * soon);
 		await picture('4-edited');
 	},
@@ -367,6 +367,8 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await core.locator('.ai-review-bar').count(), 0, 'no bar in the blocks');
 		await block('MLP').locator('.ai-review-hunk-buttons button', { hasText: 'Accept' }).click();
 		await editor.until('an accepted change disappears', async () => await block('MLP').locator('.core-region').count() === 0, 2 * soon);
+		await editor.until('what was accepted is kept in .nazar/view', async () => read('.nazar/view/structure.json')?.includes('self.act = nn.SiLU()') === true, soon);
+		check(git('status', '--porcelain', '-uall').includes('structure.json'), false, 'and not offered to git');
 		check(read('model.py')!.includes('nn.SiLU()'), true, 'and stays in the file');
 		await core.getByRole('button', { name: 'Next AI Change' }).click();
 		await functionsOf('train.py').locator('.core-region').waitFor();
@@ -412,7 +414,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await question.getByRole('button', { name: 'Mark', exact: true }).click();
 		await editor.until('the second place is asked for', async () => (await (await chatOf(page)).locator('.step.waiting').innerText()).includes('Imports'), 2 * soon);
 		await question.getByRole('button', { name: 'Skip' }).click();
-		await editor.until('only the first is marked', async () => JSON.stringify(JSON.parse(read('.nazar/core.json')!).marks.map((mark: { note?: string }) => mark.note)) === '["Attention score"]', soon);
+		await editor.until('only the first is marked', async () => JSON.stringify(JSON.parse(read('.nazar/view/algorithm.json')!).marks.map((mark: { note?: string }) => mark.note)) === '["Attention score"]', soon);
 		await block('CausalSelfAttention').locator('.core-region-header .note', { hasText: 'Attention score' }).waitFor();
 	},
 	async 'the own changes go with the commit'() {
@@ -436,14 +438,14 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
-		await editor.until('nothing is marked', async () => JSON.parse(read('.nazar/core.json')!).marks.length === 0, soon);
+		await editor.until('nothing is marked', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.length === 0, soon);
 		await block('GPT').locator('.core-block-header .name').dblclick();
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('at the class', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class GPT')}`), soon);
 	},
 	async 'add and exclude important code in the editor'() {
 		const bar = page.locator('.core-marks-bar');
-		const marks = () => JSON.parse(read('.nazar/core.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
+		const marks = () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
 		const are = (what: string, expected: string[]) => editor.until(what, async () => JSON.stringify(marks()) === JSON.stringify(expected), soon);
 		await page.locator('.editor-actions .codicon-star-empty').click();
 		await bar.waitFor();
@@ -498,7 +500,7 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'change the order in the algorithm view'() {
 		const regions = algorithms.locator('.core-region');
 		const places = async () => (await regions.locator('.place').allInnerTexts()).join();
-		const orders = () => JSON.parse(read('.nazar/core.json')!).marks.map((mark: { order?: number }) => mark.order);
+		const orders = () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.map((mark: { order?: number }) => mark.order);
 		const before = await places();
 		const [first, second, third] = before.split(',');
 		check([await regions.first().getByRole('button', { name: 'Move Up' }).isDisabled(), await regions.last().getByRole('button', { name: 'Move Down' }).isDisabled()], [true, true], 'the first and the last stay in the list');

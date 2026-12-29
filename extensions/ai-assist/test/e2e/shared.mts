@@ -46,7 +46,7 @@ export interface ProjectFolder {
 	/** What is on the disk, or undefined without a file. */
 	read(relative: string): string | undefined;
 	/** Runs git in the folder. */
-	git(...args: string[]): void;
+	git(...args: string[]): string;
 }
 
 const gitIdentity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
@@ -59,7 +59,7 @@ export function projectFolder(root: string, ssh?: Ssh): ProjectFolder {
 			const text = ssh(`if [ -e '${root}/${relative}' ]; then echo -n x; cat '${root}/${relative}'; fi`);
 			return text ? text.slice(1) : undefined;
 		},
-		git: (...args) => { ssh(`cd '${root}' && git ${[...gitIdentity, ...args].map(arg => `'${arg}'`).join(' ')}`); },
+		git: (...args) => ssh(`cd '${root}' && git ${[...gitIdentity, ...args].map(arg => `'${arg}'`).join(' ')}`) ?? '',
 	} : {
 		write: (relative, text) => {
 			const file = path.join(root, relative);
@@ -70,7 +70,7 @@ export function projectFolder(root: string, ssh?: Ssh): ProjectFolder {
 			const file = path.join(root, relative);
 			return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
 		},
-		git: (...args) => { execFileSync('git', [...gitIdentity, ...args], { cwd: root }); },
+		git: (...args) => execFileSync('git', [...gitIdentity, ...args], { cwd: root, encoding: 'utf8' }),
 	};
 }
 
