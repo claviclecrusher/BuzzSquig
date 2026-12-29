@@ -44,7 +44,8 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 ## Setup
 
 1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
-2. Adjust the model lists in Settings under **AI Assist**:
+2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
+3. Adjust the model lists in Settings under **AI Assist**:
 
 | Setting | Meaning |
 |---|---|
@@ -95,7 +96,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 ## How it works
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
-- `src/apiKey.ts` asks for a key and tries it out. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
+- `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `find_symbols`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. In Edit and Read mode, `mark_important` marks code for the core view. Paths outside the workspace are refused.
 - `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The core view itself is in the workbench (`src/vs/workbench/contrib/coreView`).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).

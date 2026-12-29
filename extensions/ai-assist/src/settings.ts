@@ -35,7 +35,7 @@ export interface ModelPick extends ModelChoice {
 	readonly effort: Effort;
 }
 
-const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
+export const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
 const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
 
 /** The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, else the provider and the id. */
