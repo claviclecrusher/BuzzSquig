@@ -18,6 +18,7 @@ import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
 import { Settings } from './settings';
+import { SymbolMap } from './symbolMap';
 import { Marks, Mode, WorkspaceTools } from './tools';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -44,14 +45,18 @@ function start(context: vscode.ExtensionContext): void {
 	const pending = new PendingEdits();
 	const marks = new Marks();
 	const background = new BackgroundCommands(context);
-	const tools = new WorkspaceTools(pending, marks, background);
-	const chat = new ChatView(context, settings, tools, pending, marks, background);
+	const symbols = new SymbolMap(context, {
+		files: (patterns, max, token) => tools.files(patterns, max, token),
+		display: uri => tools.display(uri),
+	});
+	const tools = new WorkspaceTools(pending, marks, background, (query, within) => symbols.find(query, within));
+	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols);
 
 	const completion = new Completion(settings);
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, chat, completion, keys,
+		pending, marks, background, symbols, chat, completion, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
@@ -66,6 +71,7 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.runWaitingCommand', () => chat.answerCommand('run')),
 		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
+		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
 		vscode.commands.registerCommand('_aiAssist.restore', (index: number) => chat.restore(index, true)),
 		vscode.commands.registerCommand('aiAssist.fixProblems', async (uri: vscode.Uri, problems: { line: number; message: string }[]) => {
 			await chat.show();

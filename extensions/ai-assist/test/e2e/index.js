@@ -99,7 +99,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -175,6 +175,65 @@ async function lookingAround() {
 		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', '.vscode/settings.json', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
 		'Tool failed: The path is outside the workspace.',
 	]);
+}
+
+/** The map of classes: with the message, by the tool, in `.agent` and for the core view. */
+async function symbolMap() {
+	const write = (/** @type {string} */ relative, /** @type {string} */ content) => vscode.workspace.fs.writeFile(file(relative), new TextEncoder().encode(content));
+	const git = (/** @type {string[]} */ ...args) => execFileSync('git', args, { cwd: file('').fsPath, encoding: 'utf8' });
+	await write('shapes/base.py', 'class Shape:\n    def area(self): pass\n');
+	await write('shapes/round.py', 'from .base import Shape\nclass Circle(Shape):\n    def __init__(self):\n        self.inner = Shape()\n');
+	await write('generated/made.py', 'class Made: pass\n');
+	// The watcher of files takes a moment to tell.
+	await new Promise(resolve => setTimeout(resolve, 2000));
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Use the map', 'read', 'claude:claude-opus-5-6');
+	const requests = await log('/log/claude');
+	const map = /<symbol_map>[\s\S]*<\/symbol_map>/.exec(requests[requests.length - 1].system[1].text)?.[0] ?? '';
+	assert.deepStrictEqual({ map: map.split('\n').filter(line => /^(?:### shapes|- class)/.test(line)), results: lastResults(requests) }, {
+		map: ['### shapes/base.py', '- class **Shape** :1-2', '### shapes/round.py', '- class **Circle** extends Shape (shapes/base.py), has inner: Shape (shapes/base.py) :2-4'],
+		results: [
+			'shapes/base.py:1-2 class **Shape**\n  extended by: Circle (shapes/round.py:2)\n  held by: Circle (shapes/round.py:2)\nshapes/base.py:2 `Shape.area(self)`',
+			'shapes/base.py:1-2 class **Shape**\nshapes/base.py:2 `Shape.area(self)`\nshapes/round.py:2-4 class **Circle** extends Shape (shapes/base.py), has inner: Shape (shapes/base.py)\nshapes/round.py:3-4 `Circle.__init__(self)`',
+			'Give a query, a path or both.',
+		],
+	});
+
+	await until(() => exists(file('.agent/symbols/shapes.md')).then(async found => found && (await onDisk('.agent/symbols/shapes.md')).includes('c0 <|-- c1')));
+	assert.deepStrictEqual({
+		folder: (await vscode.workspace.fs.readDirectory(file('.agent'))).map(([name]) => name).sort(),
+		// Nothing of it is offered for a commit, but what else is put there is.
+		status: git('status', '--porcelain', '--untracked-files=all').includes('.agent'),
+		core: (await write('.agent/core.json', '{}'), git('status', '--porcelain', '--untracked-files=all').includes('.agent/core.json')),
+	}, { folder: ['.gitignore', 'symbols'], status: false, core: true });
+
+	/** @type {any[]} */
+	const told = [];
+	const view = vscode.commands.registerCommand('_coreView.symbolMapChanged', entries => { told.push(...entries); });
+	try {
+		const all = /** @type {any} */ (await vscode.commands.executeCommand('_aiAssist.symbolMap'));
+		const round = all.files.find((/** @type {any} */ entry) => entry.uri.path.endsWith('/shapes/round.py'));
+		assert.deepStrictEqual({ circle: round.symbols[0], ignored: all.files.some((/** @type {any} */ entry) => entry.uri.path.includes('/generated/')) }, {
+			circle: {
+				id: 'shapes/round.py#Circle', name: 'Circle', kind: 'class', startLine: 2, endLine: 4,
+				bases: [{ name: 'Shape', target: 'shapes/base.py#Shape' }],
+				has: [{ attribute: 'inner', name: 'Shape', target: 'shapes/base.py#Shape' }],
+			},
+			ignored: false,
+		});
+		// The file that names the class is told, too.
+		await write('shapes/base.py', 'class Form:\n    pass\n');
+		await until(async () => told.length >= 2);
+		assert.deepStrictEqual(told.map(({ uri, symbols }) => `${vscode.workspace.asRelativePath(uri)} ${symbols[0].name} ${symbols[0].bases?.[0].target}`).sort(), ['shapes/base.py Form undefined', 'shapes/round.py Circle undefined']);
+		await until(async () => (await onDisk('.agent/symbols/shapes.md')).includes('**Form**'));
+		told.length = 0;
+		await vscode.workspace.fs.delete(file('shapes'), { recursive: true });
+		await until(async () => told.length >= 2 && !await exists(file('.agent/symbols/shapes.md')));
+		assert.deepStrictEqual(told.map(({ symbols }) => symbols), [undefined, undefined]);
+	} finally {
+		view.dispose();
+		await vscode.workspace.fs.delete(file('.agent'), { recursive: true });
+	}
 }
 
 /** Answers the next command that asks for approval. @param {'run' | 'skip'} answer */
@@ -518,7 +577,7 @@ async function localSearch() {
 		results,
 	}, {
 		rounds: 3,
-		tools: ['list_files', 'read_file', 'search', 'get_problems', 'mark'],
+		tools: ['list_files', 'read_file', 'search', 'find_symbols', 'get_problems', 'mark'],
 		system: 'system',
 		userTurn: true,
 		results: [
@@ -624,7 +683,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, inlineEdit, commitMessage };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, inlineEdit, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

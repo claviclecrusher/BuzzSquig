@@ -1,0 +1,300 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { RawFile, RawSymbol, SymbolKind } from './symbolExtract';
+
+// The symbol map of the workspace: which class a name means, and the map as text.
+
+export interface Relation {
+	/** As written, such as `nn.Module`. */
+	readonly name: string;
+	/** The id of the class of the project it means. Missing when that is another library's or not clear. */
+	readonly target?: string;
+}
+
+/** The form in which the core view gets it, too. */
+export interface MapSymbol {
+	/** Path, `#` and qualified name, such as `model.py#GPT.forward`; repeated names get `~2`, `~3`. */
+	readonly id: string;
+	readonly name: string;
+	readonly kind: SymbolKind;
+	/** Lines count from 1; the end is inclusive. */
+	readonly startLine: number;
+	readonly endLine: number;
+	readonly signature?: string;
+	/** The id of the class around it. */
+	readonly parent?: string;
+	readonly bases?: readonly Relation[];
+	readonly has?: readonly (Relation & { readonly attribute: string })[];
+}
+
+const lastPart = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+const outerPart = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf('.')));
+
+/** The ids of the symbols of a file, in their order. */
+function idsOf(path: string, file: RawFile): string[] {
+	const seen = new Map<string, number>();
+	return file.symbols.map(({ name }) => {
+		const count = (seen.get(name) ?? 0) + 1;
+		seen.set(name, count);
+		return `${path}#${name}${count > 1 ? `~${count}` : ''}`;
+	});
+}
+
+interface ClassEntry {
+	readonly id: string;
+	readonly path: string;
+	readonly name: string;
+}
+
+/** What `imports` says about a name. */
+type Origin = { readonly kind: 'unknown' | 'external' } | { readonly kind: 'project'; readonly paths: readonly string[]; /** Without an alias. */ readonly name: string };
+
+export class SymbolModel {
+	private readonly raw = new Map<string /* path */, RawFile>();
+	private readonly resolved = new Map<string /* path */, readonly MapSymbol[]>();
+	private readonly classes = new Map<string /* last part of the name */, ClassEntry[]>();
+	/** Python modules by their last part, for `import`. */
+	private readonly modules = new Map<string, Set<string /* path */>>();
+	private readonly moduleFiles = new Map<string, readonly string[]>();
+	/** Rust: the traits that types implement, which can be written in another file. */
+	private readonly traits = new Map<string /* type */, { readonly path: string; readonly trait: string }[]>();
+
+	get files(): ReadonlyMap<string, readonly MapSymbol[]> {
+		return this.resolved;
+	}
+
+	/** Takes over changed files (undefined: gone) and returns the paths whose symbols are different now, also because a name means something else. */
+	update(changes: ReadonlyMap<string, RawFile | undefined>): string[] {
+		const dirty = new Set<string>();
+		let modulesChanged = false;
+		for (const [path, file] of changes) {
+			const before = this.raw.get(path);
+			const namesBefore = this.namesOf(path, before);
+			const namesAfter = this.namesOf(path, file);
+			this.removeNames(path, namesBefore.keys());
+			if (file) {
+				this.raw.set(path, file);
+				this.addNames(path, file);
+			} else {
+				this.raw.delete(path);
+			}
+			for (const name of [...namesBefore.keys(), ...namesAfter.keys()]) {
+				if (namesBefore.get(name) !== namesAfter.get(name)) {
+					dirty.add(name);
+				}
+			}
+			modulesChanged ||= !before !== !file && isPython(path);
+		}
+		if (modulesChanged) {
+			this.indexModules();
+		}
+		const changed: string[] = [];
+		for (const [path, file] of this.raw) {
+			if (!changes.has(path) && !(modulesChanged && file.imports) && !usesAny(file, dirty)) {
+				continue;
+			}
+			const symbols = this.resolve(path, file);
+			if (JSON.stringify(symbols) !== JSON.stringify(this.resolved.get(path))) {
+				this.resolved.set(path, symbols);
+				changed.push(path);
+			}
+		}
+		for (const [path, file] of changes) {
+			if (!file && this.resolved.delete(path)) {
+				changed.push(path);
+			}
+		}
+		return changed;
+	}
+
+	/** The names of the classes of a file, each with what others can see of it. */
+	private namesOf(path: string, file: RawFile | undefined): Map<string, string> {
+		const names = new Map<string, string>();
+		const ids = file ? idsOf(path, file) : [];
+		for (const [index, { kind, name }] of (file?.symbols ?? []).entries()) {
+			if (kind === 'class') {
+				names.set(lastPart(name), `${names.get(lastPart(name)) ?? ''} ${ids[index]}`);
+			}
+		}
+		for (const { type, trait } of file?.implemented ?? []) {
+			names.set(type, `${names.get(type) ?? ''} ${trait}`);
+		}
+		return names;
+	}
+
+	private addNames(path: string, file: RawFile): void {
+		const ids = idsOf(path, file);
+		for (const [index, { kind, name }] of file.symbols.entries()) {
+			if (kind === 'class') {
+				append(this.classes, lastPart(name), { id: ids[index], path, name });
+			}
+		}
+		for (const { type, trait } of file.implemented ?? []) {
+			append(this.traits, type, { path, trait });
+		}
+	}
+
+	private removeNames(path: string, names: Iterable<string>): void {
+		for (const name of names) {
+			for (const map of [this.classes, this.traits] as Map<string, { readonly path: string }[]>[]) {
+				const rest = map.get(name)?.filter(entry => entry.path !== path);
+				if (rest?.length) {
+					map.set(name, rest);
+				} else {
+					map.delete(name);
+				}
+			}
+		}
+	}
+
+	private indexModules(): void {
+		this.modules.clear();
+		this.moduleFiles.clear();
+		for (const path of this.raw.keys()) {
+			if (isPython(path)) {
+				const parts = path.replace(/(?:\/__init__)?\.pyi?$/, '').split('/');
+				for (const part of new Set(parts)) {
+					const paths = this.modules.get(part) ?? new Set();
+					this.modules.set(part, paths);
+					paths.add(path);
+				}
+			}
+		}
+	}
+
+	/** The files of the module `name`, or of the one that `name` is in. */
+	private filesOfModule(name: string, from: string): readonly string[] {
+		if (name.startsWith('.')) {
+			const [, dots, rest] = /^(\.+)(.*)$/.exec(name)!;
+			const folder = from.split('/').slice(0, -dots.length);
+			const full = [...folder, ...rest.split('.').filter(Boolean)].join('/');
+			return this.filesAt(full, true);
+		}
+		return this.filesAt(name.replaceAll('.', '/'), false);
+	}
+
+	/** `isWhole`: `module` is the path from the workspace, not only the end of it. */
+	private filesAt(module: string, isWhole: boolean): readonly string[] {
+		const key = `${isWhole} ${module}`;
+		const found = this.moduleFiles.get(key) ?? this.findFilesAt(module, isWhole);
+		this.moduleFiles.set(key, found);
+		return found;
+	}
+
+	private findFilesAt(module: string, isWhole: boolean): string[] {
+		const parts = module.split('/');
+		// The last part can be the class itself.
+		for (const length of [parts.length, parts.length - 1]) {
+			const wanted = parts.slice(0, length).join('/');
+			const found = [...this.modules.get(parts[length - 1]) ?? []].filter(path => {
+				const own = path.replace(/(?:\/__init__)?\.pyi?$/, '');
+				return isWhole ? own === wanted : own === wanted || own.endsWith(`/${wanted}`);
+			});
+			if (found.length) {
+				return found;
+			}
+			// A folder without __init__.py, or a package that is used by its name alone.
+			const within = [...this.modules.get(parts[length - 1]) ?? []].filter(path => isWhole ? path.startsWith(`${wanted}/`) : `/${path}`.includes(`/${wanted}/`));
+			if (within.length) {
+				return within;
+			}
+		}
+		return [];
+	}
+
+	private origin(name: string, path: string, file: RawFile): Origin {
+		if (!isPython(path)) {
+			return { kind: 'unknown' };
+		}
+		const [first, ...rest] = name.split('.');
+		const imported = file.imports && Object.hasOwn(file.imports, first) ? file.imports[first] : undefined;
+		if (imported === undefined) {
+			return { kind: 'unknown' };
+		}
+		const full = [imported, ...rest].join('.');
+		const paths = this.filesOfModule(full, path);
+		return paths.length || imported.startsWith('.') ? { kind: 'project', paths, name: full } : { kind: 'external' };
+	}
+
+	/** The one class of the project that `name` means in the file at `path`. */
+	private find(name: string, path: string, file: RawFile, self?: string): string | undefined {
+		const origin = this.origin(name, path, file);
+		if (origin.kind === 'external') {
+			return undefined;
+		}
+		const all = (this.classes.get(lastPart(origin.kind === 'project' ? origin.name : name)) ?? []).filter(entry => entry.id !== self);
+		const outer = outerPart(name);
+		const narrower = [
+			// A name with the class around it.
+			outer ? all.filter(entry => entry.name === name) : [],
+			origin.kind === 'project' ? all.filter(entry => origin.paths.includes(entry.path)) : all.filter(entry => entry.path === path && !outer),
+			all,
+		].find(entries => entries.length) ?? [];
+		return narrower.length === 1 ? narrower[0].id : undefined;
+	}
+
+	private resolve(path: string, file: RawFile): MapSymbol[] {
+		const ids = idsOf(path, file);
+		const relation = (name: string, self?: string): Relation => {
+			const target = this.find(name, path, file, self);
+			return { name, ...(target ? { target } : {}) };
+		};
+		return file.symbols.map((symbol, index): MapSymbol => {
+			const { name, kind, startLine, endLine, signature } = symbol;
+			const bases = [...(symbol.bases ?? []), ...(path.endsWith('.rs') && kind === 'class' ? this.traitsOf(name, path) : [])]
+				.map(base => relation(base, ids[index]));
+			const has = (symbol.has ?? []).map(({ attribute, name }) => ({ attribute, ...relation(name) }))
+				// In Python a call can be to a function; classes of others are told by their capital letter.
+				.filter(entry => entry.target || !isPython(path) || /^[A-Z]/.test(lastPart(entry.name)) || this.classes.has(lastPart(entry.name)));
+			const outer = outerPart(name);
+			const parent = outer ? this.parentOf(outer, path, file, ids) : undefined;
+			return {
+				id: ids[index], name, kind, startLine, endLine,
+				...(signature ? { signature } : {}),
+				...(parent ? { parent } : {}),
+				...(bases.length ? { bases } : {}),
+				...(has.length ? { has } : {}),
+			};
+		});
+	}
+
+	private traitsOf(type: string, path: string): string[] {
+		const isOnly = this.classes.get(type)?.length === 1;
+		return [...new Set((this.traits.get(type) ?? []).filter(entry => isOnly || entry.path === path).map(entry => entry.trait))];
+	}
+
+	/** Methods of C++, Go and Rust can stand in another file than their class. */
+	private parentOf(outer: string, path: string, file: RawFile, ids: readonly string[]): string | undefined {
+		const index = file.symbols.findIndex(symbol => symbol.kind === 'class' && symbol.name === outer);
+		if (index >= 0) {
+			return ids[index];
+		}
+		const others = (this.classes.get(lastPart(outer)) ?? []).filter(entry => entry.name === outer || lastPart(entry.name) === outer);
+		const folder = path.slice(0, path.lastIndexOf('/') + 1);
+		const near = others.filter(entry => entry.path.slice(0, entry.path.lastIndexOf('/') + 1) === folder);
+		const found = near.length ? near : others;
+		return found.length === 1 ? found[0].id : undefined;
+	}
+}
+
+function append<T>(map: Map<string, T[]>, key: string, value: T): void {
+	const values = map.get(key);
+	if (values) {
+		values.push(value);
+	} else {
+		map.set(key, [value]);
+	}
+}
+
+const isPython = (path: string) => /\.pyi?$/.test(path);
+
+function usesAny(file: RawFile, names: ReadonlySet<string>): boolean {
+	return names.size > 0 && (Object.values(file.imports ?? {}).some(imported => names.has(lastPart(imported))) || file.symbols.some((symbol: RawSymbol) =>
+		(symbol.kind === 'class' && names.has(lastPart(symbol.name)))
+		|| symbol.bases?.some(base => names.has(lastPart(base)))
+		|| symbol.has?.some(entry => names.has(lastPart(entry.name)))
+		|| (symbol.name.includes('.') && names.has(lastPart(outerPart(symbol.name))))));
+}

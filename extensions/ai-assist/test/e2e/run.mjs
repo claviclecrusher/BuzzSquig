@@ -112,6 +112,10 @@ const claudeScripts = {
 		[{ tool: 'propose_edit', input: { path: 'README.md', find: 'Scratch', replace: 'Scratch' } }],
 		[{ text: 'Nothing.' }],
 	],
+	'Use the map': [
+		[{ tool: 'find_symbols', input: { query: 'Shape' } }, { tool: 'find_symbols', input: { path: 'shapes' } }, { tool: 'find_symbols', input: {} }],
+		[{ text: 'Found.' }],
+	],
 	'Look around': [
 		[
 			{ tool: 'search', input: { query: 'greet' } },

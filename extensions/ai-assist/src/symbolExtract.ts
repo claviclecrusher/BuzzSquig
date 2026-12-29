@@ -1,0 +1,475 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Finds the classes and functions of a source file, and how its classes relate to others, in the syntax
+// tree of tree-sitter. Runs in a worker (`symbolWorker.ts`), so nothing of `vscode` is used here.
+
+/** The part of a tree-sitter node that is used. */
+export interface SyntaxNode {
+	readonly type: string;
+	readonly text: string;
+	readonly startIndex: number;
+	readonly startPosition: { readonly row: number };
+	readonly endPosition: { readonly row: number };
+	readonly parent: SyntaxNode | null;
+	readonly namedChildren: readonly (SyntaxNode | null)[];
+	childForFieldName(name: string): SyntaxNode | null;
+	descendantsOfType(types: string | string[]): (SyntaxNode | null)[];
+}
+
+export type SymbolKind = 'class' | 'method' | 'function';
+
+/** A symbol as its file alone tells it: other classes are only names. */
+export interface RawSymbol {
+	/** With the names of the classes around it, such as `GPT.forward`. */
+	readonly name: string;
+	readonly kind: SymbolKind;
+	/** Lines count from 1; the end is inclusive. */
+	readonly startLine: number;
+	readonly endLine: number;
+	/** What follows the name of a function: parameters and the type of the result. */
+	readonly signature?: string;
+	/** The classes it extends or implements, as written. */
+	readonly bases?: readonly string[];
+	/** The classes its fields hold, as written. */
+	readonly has?: readonly { readonly attribute: string; readonly name: string }[];
+}
+
+export interface RawFile {
+	readonly symbols: readonly RawSymbol[];
+	/** Python: what an imported name stands for, as a module path (`nn`: `torch.nn`). */
+	readonly imports?: Readonly<Record<string, string>>;
+	/** Rust: traits that a type of possibly another file implements. */
+	readonly implemented?: readonly { readonly type: string; readonly trait: string }[];
+}
+
+export type Language = 'python' | 'javascript' | 'typescript' | 'tsx' | 'cpp' | 'java' | 'go' | 'rust';
+
+const languages: Readonly<Record<string, Language>> = {
+	py: 'python', pyi: 'python',
+	js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+	ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx',
+	c: 'cpp', h: 'cpp', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp', cu: 'cpp', cuh: 'cpp',
+	java: 'java', go: 'go', rs: 'rust',
+};
+
+export const sourceExtensions = Object.keys(languages);
+
+export function languageOf(path: string): Language | undefined {
+	const extension = /\.(?<extension>\w+)$/.exec(path)?.groups?.extension.toLowerCase();
+	return extension && Object.hasOwn(languages, extension) && !/\.min\.\w+$/.test(path) ? languages[extension] : undefined;
+}
+
+const maxSignature = 160;
+
+function children(node: SyntaxNode | null | undefined): SyntaxNode[] {
+	return (node?.namedChildren ?? []).filter(child => child !== null);
+}
+
+function descendants(node: SyntaxNode | null | undefined, ...types: string[]): SyntaxNode[] {
+	return (node?.descendantsOfType(types) ?? []).filter(child => child !== null);
+}
+
+/** A name as written, without type arguments: `ns::C<T>` is `ns.C`. */
+function plainName(node: SyntaxNode): string {
+	return node.text.replace(/<[\s\S]*$/, '').replace(/\[[\s\S]*$/, '').replace(/::|->/g, '.').replace(/[\s*&]/g, '');
+}
+
+class Collector {
+	readonly symbols: RawSymbol[] = [];
+	readonly imports: Record<string, string> = Object.create(null);
+	readonly implemented: { type: string; trait: string }[] = [];
+
+	/** `range` is the node with what belongs to the symbol, such as decorators. */
+	add(kind: SymbolKind, name: string, range: SyntaxNode, more: Partial<RawSymbol> = {}): void {
+		this.symbols.push({
+			name, kind,
+			startLine: range.startPosition.row + 1,
+			endLine: range.endPosition.row + 1,
+			...(more.signature ? { signature: more.signature } : {}),
+			...(more.bases?.length ? { bases: [...new Set(more.bases)] } : {}),
+			...(more.has?.length ? { has: [...new Map(more.has.map(entry => [`${entry.attribute} ${entry.name}`, entry])).values()] } : {}),
+		});
+	}
+}
+
+/** What stands between the name of a function and its body. */
+function signature(node: SyntaxNode, name: SyntaxNode): string {
+	return signatureFrom(node, name.startIndex + name.text.length);
+}
+
+function signatureFrom(node: SyntaxNode, start: number): string {
+	// C++ puts the initial values of a constructor before its body.
+	const end = children(node).find(child => child.startIndex >= start && child.type === 'field_initializer_list') ?? node.childForFieldName('body');
+	let text = '';
+	let from = start;
+	for (const comment of descendants(node, 'comment', 'line_comment', 'block_comment')) {
+		if (comment.startIndex >= from && (!end || comment.startIndex < end.startIndex)) {
+			text += node.text.slice(from - node.startIndex, comment.startIndex - node.startIndex);
+			from = comment.startIndex + comment.text.length;
+		}
+	}
+	text += node.text.slice(from - node.startIndex, end ? end.startIndex - node.startIndex : undefined);
+	const line = text.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/,? \)/g, ')').replace(/\s*(?::|=>|;)?\s*$/, '').trim();
+	return line.length > maxSignature ? `${line.slice(0, maxSignature)}…` : line;
+}
+
+const inside = (scope: string, name: string) => scope ? `${scope}.${name}` : name;
+
+type Has = { attribute: string; name: string }[];
+/** The classes in the type or the value of a field. */
+const holds = (attribute: string | undefined, names: readonly string[]): Has => attribute ? names.map(name => ({ attribute, name })) : [];
+
+// --- Python
+
+function pythonBlock(block: SyntaxNode | null, scope: string, out: Collector): void {
+	for (const child of children(block)) {
+		const node = child.type === 'decorated_definition' ? child.childForFieldName('definition')! : child;
+		const name = node.childForFieldName('name');
+		if (node.type === 'function_definition' && name) {
+			out.add(scope ? 'method' : 'function', inside(scope, name.text), child, { signature: signature(node, name) });
+		} else if (node.type === 'class_definition' && name) {
+			const body = node.childForFieldName('body');
+			out.add('class', inside(scope, name.text), child, {
+				bases: children(node.childForFieldName('superclasses')).filter(base => ['identifier', 'attribute', 'subscript'].includes(base.type)).map(plainName),
+				has: pythonFields(body),
+			});
+			pythonBlock(body, inside(scope, name.text), out);
+		} else if (['if_statement', 'elif_clause', 'else_clause', 'try_statement', 'except_clause', 'finally_clause', 'with_statement', 'block'].includes(node.type)) {
+			pythonBlock(node, scope, out);
+		}
+	}
+}
+
+/** `self.x = Class()` anywhere in the class, and `x: Class` or `x = Class()` directly in it. */
+function pythonFields(body: SyntaxNode | null): Has {
+	const has: Has = [];
+	const names = (node: SyntaxNode | null) => descendants(node, 'call').map(call => call.childForFieldName('function')!)
+		.filter(called => called.type === 'identifier' || /^[\w.]+$/.test(called.text)).map(plainName).filter(name => !/^(?:self|cls|super)\b/.test(name));
+	for (const assignment of descendants(body, 'assignment')) {
+		const left = assignment.childForFieldName('left');
+		const isDirect = assignment.parent?.parent?.startIndex === body!.startIndex && assignment.parent.parent.type === 'block';
+		const attribute = left && (/^self\.(?<name>\w+)$/.exec(left.text)?.groups?.name ?? (isDirect && left.type === 'identifier' ? left.text : undefined));
+		if (!attribute || classAround(assignment, 'class_definition')?.childForFieldName('body')?.startIndex !== body!.startIndex) {
+			continue;
+		}
+		const type = assignment.childForFieldName('type');
+		has.push(...holds(attribute, [
+			...names(assignment.childForFieldName('right')),
+			...descendants(type, 'identifier', 'attribute').filter(node => node.parent?.type !== 'attribute').map(plainName),
+		]));
+	}
+	return has;
+}
+
+function classAround(node: SyntaxNode, ...types: string[]): SyntaxNode | undefined {
+	for (let parent = node.parent; parent; parent = parent.parent) {
+		if (types.includes(parent.type)) {
+			return parent;
+		}
+	}
+	return undefined;
+}
+
+function pythonImports(root: SyntaxNode, out: Collector): void {
+	for (const statement of descendants(root, 'import_statement', 'import_from_statement')) {
+		const module = statement.childForFieldName('module_name');
+		for (const child of children(statement)) {
+			if (child.startIndex === module?.startIndex || (child.type !== 'dotted_name' && child.type !== 'aliased_import')) {
+				continue;
+			}
+			const name = child.type === 'aliased_import' ? child.childForFieldName('name')!.text : child.text;
+			const alias = child.childForFieldName('alias')?.text;
+			if (module) {
+				out.imports[alias ?? name] = `${module.text}${module.text.endsWith('.') ? '' : '.'}${name}`;
+			} else {
+				// `import a.b` makes `a` known.
+				out.imports[alias ?? name.split('.')[0]] = alias ? name : name.split('.')[0];
+			}
+		}
+	}
+}
+
+// --- JavaScript and TypeScript
+
+const scriptClasses = ['class_declaration', 'abstract_class_declaration', 'interface_declaration', 'enum_declaration', 'class'];
+const typeNames = (node: SyntaxNode | null | undefined) => descendants(node, 'type_identifier', 'nested_type_identifier')
+	.filter(name => name.parent?.type !== 'nested_type_identifier').map(plainName);
+const created = (node: SyntaxNode | null | undefined) => descendants(node, 'new_expression').map(call => plainName(call.childForFieldName('constructor')!));
+
+function scriptBlock(block: SyntaxNode | null, scope: string, out: Collector): void {
+	for (const node of children(block)) {
+		const name = node.childForFieldName('name') ?? node.childForFieldName('property');
+		if (node.type === 'export_statement') {
+			scriptBlock(node, scope, out);
+		} else if (node.type === 'ambient_declaration' || node.type === 'expression_statement') {
+			scriptBlock(node, scope, out);
+		} else if (scriptClasses.includes(node.type)) {
+			scriptClass(node, name?.text ?? 'default', node, scope, out);
+		} else if ((node.type === 'internal_module' || node.type === 'module') && name) {
+			scriptBlock(node.childForFieldName('body'), inside(scope, name.text), out);
+		} else if (['function_declaration', 'generator_function_declaration', 'function_signature'].includes(node.type) && name) {
+			out.add('function', inside(scope, name.text), node, { signature: signature(node, name) });
+		} else if (node.type === 'lexical_declaration' || node.type === 'variable_declaration') {
+			for (const declarator of children(node)) {
+				const value = declarator.childForFieldName('value');
+				const variable = declarator.childForFieldName('name');
+				if (value?.type === 'class' && variable) {
+					scriptClass(value, variable.text, node, scope, out);
+				} else if (value && variable && ['arrow_function', 'function_expression', 'generator_function'].includes(value.type)) {
+					out.add('function', inside(scope, variable.text), node, { signature: functionValue(value) });
+				}
+			}
+		}
+	}
+}
+
+function functionValue(value: SyntaxNode): string {
+	const parameters = value.childForFieldName('parameters') ?? value.childForFieldName('parameter');
+	return parameters ? signatureFrom(value, parameters.startIndex) : '';
+}
+
+function scriptClass(node: SyntaxNode, name: string, range: SyntaxNode, scope: string, out: Collector): void {
+	const qualified = inside(scope, name);
+	const body = node.childForFieldName('body');
+	const bases: string[] = [];
+	for (const heritage of children(node).filter(child => child.type === 'class_heritage' || child.type === 'extends_type_clause')) {
+		const clauses = children(heritage).some(child => child.type.endsWith('_clause')) ? children(heritage) : [heritage];
+		for (const clause of clauses) {
+			bases.push(...children(clause).filter(base => ['identifier', 'member_expression', 'type_identifier', 'nested_type_identifier', 'generic_type'].includes(base.type)).map(plainName));
+		}
+	}
+	const has: Has = [];
+	const methods: { name: string; node: SyntaxNode; signature: string }[] = [];
+	for (const member of children(body)) {
+		const memberName = member.childForFieldName('name') ?? member.childForFieldName('property');
+		const value = member.childForFieldName('value');
+		if (!memberName) {
+			continue;
+		}
+		if (['method_definition', 'method_signature', 'abstract_method_signature'].includes(member.type)) {
+			methods.push({ name: memberName.text, node: member, signature: signature(member, memberName) });
+			if (memberName.text === 'constructor') {
+				for (const parameter of children(member.childForFieldName('parameters')).filter(p => children(p).some(child => child.type === 'accessibility_modifier') || /^readonly\b/.test(p.text))) {
+					has.push(...holds(parameter.childForFieldName('pattern')?.text, typeNames(parameter.childForFieldName('type'))));
+				}
+			}
+		} else if (value?.type === 'arrow_function' || value?.type === 'function_expression') {
+			methods.push({ name: memberName.text, node: member, signature: functionValue(value) });
+		} else {
+			has.push(...holds(memberName.text, [...typeNames(member.childForFieldName('type')), ...created(value)]));
+		}
+	}
+	for (const assignment of descendants(body, 'assignment_expression')) {
+		const attribute = /^this\.(?<name>#?\w+)$/.exec(assignment.childForFieldName('left')?.text ?? '')?.groups?.name;
+		if (attribute && classAround(assignment, 'class_declaration', 'abstract_class_declaration', 'class')?.startIndex === node.startIndex) {
+			has.push(...holds(attribute, created(assignment.childForFieldName('right'))));
+		}
+	}
+	out.add('class', qualified, range, { bases, has });
+	for (const method of methods) {
+		out.add('method', inside(qualified, method.name), method.node, { signature: method.signature });
+	}
+}
+
+// --- C and C++
+
+function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out: Collector): void {
+	for (const child of children(block)) {
+		let node = child;
+		while (node.type === 'template_declaration') {
+			node = children(node).at(-1)!;
+		}
+		if (node.type === 'namespace_definition') {
+			// Left out of the names: a class is known by its own name elsewhere.
+			cppBlock(node.childForFieldName('body'), scope, false, out);
+		} else if (node.type === 'linkage_specification' || node.type.startsWith('preproc_if') || node.type.startsWith('preproc_el') || node.type === 'declaration_list') {
+			cppBlock(node.type === 'linkage_specification' ? node.childForFieldName('body') : node, scope, inClass, out);
+		} else if (node.type === 'function_definition' || (inClass && (node.type === 'declaration' || node.type === 'field_declaration'))) {
+			const declarator = cppFunction(node.childForFieldName('declarator'));
+			const name = declarator?.childForFieldName('declarator');
+			if (declarator && name) {
+				const isMember = inClass || name.type === 'qualified_identifier';
+				out.add(isMember ? 'method' : 'function', inside(scope, cppName(name)), child, { signature: signature(node, name) });
+			}
+			cppClass(node.childForFieldName('type'), child, scope, out);
+		} else if (node.type === 'declaration' || node.type === 'type_definition' || node.type === 'field_declaration') {
+			const alias = node.type === 'type_definition' ? node.childForFieldName('declarator')?.text : undefined;
+			cppClass(node.childForFieldName('type'), child, scope, out, alias);
+		} else {
+			cppClass(node, child, scope, out);
+		}
+	}
+}
+
+/** The function in a declarator: `*f(int)` is a pointer to the result of one. */
+function cppFunction(node: SyntaxNode | null): SyntaxNode | undefined {
+	while (node && ['pointer_declarator', 'reference_declarator'].includes(node.type)) {
+		node = node.childForFieldName('declarator') ?? children(node)[0] ?? null;
+	}
+	// A parenthesis means a pointer to a function: that is a field.
+	return node?.type === 'function_declarator' && node.childForFieldName('declarator')?.type !== 'parenthesized_declarator' ? node : undefined;
+}
+
+/** `ns::A::f` is the member `A.f`; with one more name in front that is a namespace or a class around it. */
+const cppName = (node: SyntaxNode) => node.type === 'qualified_identifier' ? plainNames(node.text).slice(-2).join('.') : node.text;
+const plainNames = (text: string) => text.replace(/<[^<>]*>/g, '').split('::').map(part => part.trim()).filter(Boolean);
+
+function cppClass(node: SyntaxNode | null, range: SyntaxNode, scope: string, out: Collector, alias?: string): void {
+	const body = node?.childForFieldName('body');
+	if (!node || !body || !['class_specifier', 'struct_specifier', 'union_specifier', 'enum_specifier'].includes(node.type)) {
+		return;
+	}
+	const own = node.childForFieldName('name')?.text ?? alias;
+	if (!own) {
+		return;
+	}
+	const name = inside(scope, own.replace(/<[\s\S]*$/, '').replace(/::/g, '.'));
+	const has: Has = [];
+	for (const field of children(body).filter(child => child.type === 'field_declaration' && !cppFunction(child.childForFieldName('declarator')))) {
+		const attribute = descendants(field, 'field_identifier')[0]?.text;
+		const type = field.childForFieldName('type');
+		has.push(...holds(attribute, descendants(type, 'type_identifier').map(used => used.text)));
+	}
+	const bases = children(children(node).find(child => child.type === 'base_class_clause')).filter(base => ['type_identifier', 'qualified_identifier', 'template_type'].includes(base.type)).map(plainName);
+	out.add('class', name, range, { bases, has });
+	if (node.type !== 'enum_specifier') {
+		cppBlock(body, name, true, out);
+	}
+}
+
+// --- Java
+
+function javaBlock(block: SyntaxNode | null, scope: string, out: Collector): void {
+	for (const node of children(block)) {
+		const name = node.childForFieldName('name');
+		if (node.type === 'enum_body_declarations') {
+			javaBlock(node, scope, out);
+		} else if (['class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration'].includes(node.type) && name) {
+			const body = node.childForFieldName('body');
+			const has: Has = [];
+			for (const field of children(body).filter(child => child.type === 'field_declaration')) {
+				has.push(...holds(field.childForFieldName('declarator')?.childForFieldName('name')?.text, typeNames(field.childForFieldName('type'))));
+			}
+			for (const component of node.type === 'record_declaration' ? children(node.childForFieldName('parameters')) : []) {
+				has.push(...holds(component.childForFieldName('name')?.text, typeNames(component.childForFieldName('type'))));
+			}
+			const bases = children(node).filter(child => ['superclass', 'super_interfaces', 'extends_interfaces'].includes(child.type))
+				.flatMap(clause => clause.type === 'superclass' ? children(clause) : children(children(clause)[0])).map(plainName);
+			out.add('class', inside(scope, name.text), node, { bases, has });
+			javaBlock(body, inside(scope, name.text), out);
+		} else if (['method_declaration', 'constructor_declaration'].includes(node.type) && name) {
+			out.add('method', inside(scope, name.text), node, { signature: signature(node, name) });
+		}
+	}
+}
+
+// --- Go
+
+function goFile(root: SyntaxNode, out: Collector): void {
+	for (const node of children(root)) {
+		const name = node.childForFieldName('name');
+		if (node.type === 'function_declaration' && name) {
+			out.add('function', name.text, node, { signature: signature(node, name) });
+		} else if (node.type === 'method_declaration' && name) {
+			const type = descendants(node.childForFieldName('receiver'), 'type_identifier')[0]?.text;
+			if (type) {
+				out.add('method', inside(type, name.text), node, { signature: signature(node, name) });
+			}
+		} else if (node.type === 'type_declaration') {
+			for (const spec of children(node)) {
+				goType(spec, children(node).length === 1 ? node : spec, out);
+			}
+		}
+	}
+}
+
+function goType(spec: SyntaxNode, range: SyntaxNode, out: Collector): void {
+	const name = spec.childForFieldName('name')?.text;
+	const type = spec.childForFieldName('type');
+	if (!name || !type) {
+		return;
+	}
+	const used = (node: SyntaxNode | null) => descendants(node, 'type_identifier', 'qualified_type').filter(child => child.parent?.type !== 'qualified_type').map(plainName);
+	const bases: string[] = [];
+	const has: Has = [];
+	const methods: SyntaxNode[] = [];
+	for (const member of children(type.type === 'struct_type' ? children(type)[0] : type.type === 'interface_type' ? type : undefined)) {
+		if (member.type === 'field_declaration' && !member.childForFieldName('name')) {
+			bases.push(...used(member.childForFieldName('type')).slice(0, 1));
+		} else if (member.type === 'field_declaration') {
+			has.push(...holds(member.childForFieldName('name')!.text, used(member.childForFieldName('type'))));
+		} else if (member.type === 'type_elem') {
+			bases.push(...used(member));
+		} else if (member.type === 'method_elem') {
+			methods.push(member);
+		}
+	}
+	out.add('class', name, range, { bases, has });
+	for (const method of methods) {
+		const own = method.childForFieldName('name')!;
+		out.add('method', inside(name, own.text), method, { signature: signature(method, own) });
+	}
+}
+
+// --- Rust
+
+function rustBlock(block: SyntaxNode | null, scope: string, isType: boolean, out: Collector): void {
+	for (const node of children(block)) {
+		const name = node.childForFieldName('name');
+		const body = node.childForFieldName('body');
+		if ((node.type === 'function_item' || node.type === 'function_signature_item') && name) {
+			out.add(isType ? 'method' : 'function', inside(scope, name.text), node, { signature: signature(node, name) });
+		} else if (['struct_item', 'enum_item', 'union_item', 'trait_item'].includes(node.type) && name) {
+			const has: Has = node.type === 'trait_item' ? [] : children(body).flatMap((field, index) => {
+				const type = field.type === 'field_declaration' ? field.childForFieldName('type') : field;
+				const attribute = field.childForFieldName('name')?.text ?? String(index);
+				return field.type === 'visibility_modifier' ? [] : holds(attribute, type?.type === 'type_identifier' ? [type.text] : typeNames(type));
+			});
+			const bases = children(node.childForFieldName('bounds')).filter(bound => bound.type !== 'lifetime').map(plainName);
+			out.add('class', name.text, node, { bases, has });
+			if (node.type === 'trait_item') {
+				rustBlock(body, name.text, true, out);
+			}
+		} else if (node.type === 'impl_item') {
+			const type = node.childForFieldName('type');
+			const owner = type && plainName(type).split('.').at(-1)!;
+			const trait = node.childForFieldName('trait');
+			if (owner && /^\w+$/.test(owner)) {
+				if (trait) {
+					out.implemented.push({ type: owner, trait: plainName(trait) });
+				}
+				rustBlock(body, owner, true, out);
+			}
+		} else if (node.type === 'mod_item' && body) {
+			// Modules are left out of the names, like the namespaces of C++.
+			rustBlock(body, scope, false, out);
+		}
+	}
+}
+
+export function extract(root: SyntaxNode, language: Language): RawFile {
+	const out = new Collector();
+	switch (language) {
+		case 'python':
+			pythonBlock(root, '', out);
+			pythonImports(root, out);
+			break;
+		case 'javascript':
+		case 'typescript':
+		case 'tsx':
+			scriptBlock(root, '', out);
+			break;
+		case 'cpp': cppBlock(root, '', false, out); break;
+		case 'java': javaBlock(root, '', out); break;
+		case 'go': goFile(root, out); break;
+		case 'rust': rustBlock(root, '', false, out); break;
+	}
+	return {
+		symbols: out.symbols,
+		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
+		...(out.implemented.length ? { implemented: out.implemented } : {}),
+	};
+}
