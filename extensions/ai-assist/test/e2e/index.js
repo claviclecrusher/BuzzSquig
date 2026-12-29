@@ -42,7 +42,19 @@ async function exists(uri) {
 
 /** @param {string} relative */
 async function onDisk(relative) {
-	return new TextDecoder().decode(await vscode.workspace.fs.readFile(file(relative)));
+	/** @type {Uint8Array | undefined} */
+	let bytes;
+	// On Windows a file cannot be read at the moment in which a command writes it.
+	await until(async () => {
+		bytes = await vscode.workspace.fs.readFile(file(relative)).then(undefined, error => {
+			if (!/EBUSY/.test(String(error))) {
+				throw error;
+			}
+			return undefined;
+		});
+		return !!bytes;
+	});
+	return new TextDecoder().decode(bytes);
 }
 
 /** What waits for review, one line for each file. */
@@ -53,7 +65,7 @@ async function pending() {
 
 /** @param {() => Thenable<boolean | undefined>} condition */
 async function until(condition) {
-	for (let tries = 0; tries < 100; tries++) {
+	for (const end = Date.now() + 30_000; Date.now() < end;) {
 		if (await condition()) {
 			return;
 		}

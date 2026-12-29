@@ -22,7 +22,7 @@ import { parseArgs } from 'node:util';
 import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import { Relay, sleep, startDownloads, until } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
-import { chatOf, sshTo } from './shared.mts';
+import { chatOf, runCommand, sshTo } from './shared.mts';
 
 const { _electron }: typeof import('playwright-core') = createRequire(import.meta.url)('playwright-core');
 
@@ -128,14 +128,6 @@ const files = () => page.locator('.explorer-folders-view .monaco-list-row');
 async function answer(field: Locator, text: string): Promise<void> {
 	await field.fill(text);
 	await sleep(300);
-	await page.keyboard.press('Enter');
-}
-
-async function command(name: string): Promise<void> {
-	await page.keyboard.press('F1');
-	await input().waitFor();
-	await input().fill(`>${name}`);
-	await row(name).waitFor();
 	await page.keyboard.press('Enter');
 }
 
@@ -268,7 +260,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await picture('on-this-computer');
 	},
 	async 'back to the start'() {
-		await command('Close Remote Connection');
+		await runCommand(page, 'Close Remote Connection');
 		await page.locator('.gettingStartedContainer').getByText('Connect to Server...').waitFor({ timeout: 40_000 });
 		await picture('recent', 3000);
 		await page.locator('.gettingStartedContainer').getByText('Connect to Server...').click();

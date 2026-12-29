@@ -23,7 +23,7 @@ runs:
         SETUP: ${{ inputs.setup }}
       run: |
         $release = '${{ inputs.ubuntu }}' -replace '\.\d+$'
-        curl.exe -fsSL -o rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/$release/release/ubuntu-base-${{ inputs.ubuntu }}-base-amd64.tar.gz
+        curl.exe -fsSL --retry 5 --retry-all-errors -o rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/$release/release/ubuntu-base-${{ inputs.ubuntu }}-base-amd64.tar.gz
         if ($LASTEXITCODE -ne 0) { throw "download failed" }
         wsl.exe --import ssh-host "$env:RUNNER_TEMP\ssh-host" rootfs.tar.gz --version 1
         if ($LASTEXITCODE -ne 0) { throw "wsl --import failed" }
@@ -34,6 +34,7 @@ runs:
         $script = @'
         set -e
         export DEBIAN_FRONTEND=noninteractive
+        echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
         apt-get update -q > /dev/null
         apt-get install -yq openssh-server wget ${{ inputs.packages }} > /dev/null
         useradd -m -s /bin/bash tester

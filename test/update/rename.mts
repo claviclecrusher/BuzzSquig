@@ -23,7 +23,7 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const { _electron }: typeof import('playwright-core') = createRequire(import.meta.url)('playwright-core');
 
@@ -111,11 +111,7 @@ try {
 
 	await waitFor('Nazar is in place', 180, () => readProduct().commit === values.commit && readProduct().nameShort === 'Nazar');
 	await waitFor('Nazar is open', 120, () => !!powershell(`Get-Process | Where-Object { $_.Path -eq '${path.join(editor, 'Nazar.exe')}' -and $_.MainWindowTitle } | ForEach-Object { $_.Id }`));
-	await sleep(5000);
-	stopEditors();
-	await sleep(3000);
-
-	const left = {
+	const find = () => ({
 		editor: fs.readdirSync(editor).filter(name => /buzzsquig/i.test(name)),
 		bin: fs.readdirSync(path.join(editor, 'bin')).sort(),
 		desktop: fs.readdirSync(desktop).filter(name => name.endsWith('.lnk') && /buzzsquig|nazar/i.test(name)),
@@ -124,9 +120,8 @@ try {
 		home: fs.readdirSync(os.homedir()).filter(name => /buzzsquig|nazar/i.test(name)).sort(),
 		settings: fs.readFileSync(path.join(roaming, 'Nazar', 'User', 'settings.json'), 'utf8'),
 		extension: fs.readFileSync(path.join(os.homedir(), '.nazar', 'extensions', 'of-the-user.txt'), 'utf8'),
-	};
-	console.log(left);
-	assert.deepStrictEqual(left, {
+	});
+	const expected = {
 		editor: [],
 		bin: ['nazar', 'nazar.cmd'],
 		desktop: ['Nazar.lnk'],
@@ -135,7 +130,15 @@ try {
 		home: ['.nazar', '.nazar-shared'],
 		settings,
 		extension: 'kept',
-	});
+	};
+	// Nazar takes the data over while it starts. Without an end to that the comparison below says what is different.
+	await waitFor('Nazar has taken over the data', 60, () => isDeepStrictEqual(find(), expected)).catch(error => console.error(error));
+	await sleep(2000);
+	stopEditors();
+	await sleep(3000);
+	const left = find();
+	console.log(left);
+	assert.deepStrictEqual(left, expected);
 
 	const after = await launch('Nazar.exe');
 	const window = await after.firstWindow();
