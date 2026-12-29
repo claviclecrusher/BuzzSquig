@@ -94,8 +94,16 @@
 				out.append(el('em', {}, [inline(token.slice(1, -1))]));
 			} else {
 				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\(([^)]+)\)$/));
-				const safe = /^https?:\/\//.test(parts[2]);
-				out.append(safe ? el('a', { href: parts[2], title: parts[2] }, [parts[1]]) : parts[1]);
+				const label = parts[1].replace(/^`(.+)`$/, '$1');
+				// A file of the project: path, path:12-14 or path#L12-L14
+				const place = parts[2].match(/^(?!#|[a-z][a-z+.-]+:(?!\d))([^#?]+?)(?:(?::|#L)(\d+)(?:-L?(\d+))?)?$/i);
+				if (/^https?:\/\//.test(parts[2])) {
+					out.append(el('a', { href: parts[2], title: parts[2] }, [label]));
+				} else if (place) {
+					out.append(fileLink(place[1].replace(/%20/g, ' '), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
+				} else {
+					out.append(label);
+				}
 			}
 			last = match.index + token.length;
 		}
@@ -234,10 +242,10 @@
 
 	// -------------------------------------------------------------------- render ---
 
-	/** @param {string} path @param {number} [line] @param {number} [endLine] */
-	function fileLink(path, line, endLine) {
-		const label = line ? `${path}:${line}${endLine && endLine !== line ? `-${endLine}` : ''}` : path;
-		const link = el('button', { class: 'file', title: 'Open' }, [label]);
+	/** @param {string} path @param {number} [line] @param {number} [endLine] @param {string} [label] instead of the path and the lines */
+	function fileLink(path, line, endLine, label) {
+		const place = line ? `${path}:${line}${endLine && endLine !== line ? `-${endLine}` : ''}` : path;
+		const link = el('button', { class: 'file', title: label ? `Open ${place}` : 'Open' }, [label ?? place]);
 		link.addEventListener('click', () => vscode.postMessage({ type: 'open', path, line, endLine }));
 		return link;
 	}
