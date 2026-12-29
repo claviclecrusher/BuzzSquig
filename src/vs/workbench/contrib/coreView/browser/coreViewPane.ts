@@ -816,20 +816,20 @@ export class CoreViewPane extends EditorPane {
 			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._choose(undefined, new Set()), store, this._hoverService).disabled = !this._open.size;
 			iconButton(depth, Codicon.expandAll, localize('unfoldAll', "Unfold All"), () => this._choose(undefined, new Set(this._structure.containers.keys())), store, this._hoverService)
 				.disabled = this._open.size >= this._structure.containers.size;
-			if (this._from) {
-				const name = fileName(this._from.file);
-				addButton(depth, 'text', localize('only', "Only {0}", name), localize('onlyTip', "Unfold only {0}", name), () => {
-					this._isChosen = false;
-					this._reveal = this._blockOfOrigin();
-					this._schedule();
-				}, store, this._hoverService).disabled = !this._isChosen;
-			}
 			const isDown = this._direction === 'down';
 			iconButton(depth, isDown ? Codicon.arrowDown : Codicon.arrowRight, isDown ? localize('goRight', "Arrange from Left to Right") : localize('goDown', "Arrange from Top to Bottom"), () => {
 				this._direction = isDown ? 'right' : 'down';
 				this._storageService.store(directionKey, this._direction, StorageScope.PROFILE, StorageTarget.USER);
 				this._schedule();
 			}, store, this._hoverService);
+			if (this._from && this._isChosen) {
+				const name = fileName(this._from.file);
+				addButton(depth, 'text', localize('only', "Only {0}", name), localize('onlyTip', "Unfold only {0}", name), () => {
+					this._isChosen = false;
+					this._reveal = this._blockOfOrigin();
+					this._schedule();
+				}, store, this._hoverService);
+			}
 			const relations = addButton(append(this._toolbar, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
 				this._showsRelations = !this._showsRelations;
 				this._storageService.store(relationsKey, this._showsRelations, StorageScope.PROFILE, StorageTarget.USER);

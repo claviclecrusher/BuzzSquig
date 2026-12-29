@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { commonPrefixLength, commonSuffixLength } from '../../../../base/common/strings.js';
+import { commonPrefixLength, commonSuffixLength, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -144,7 +144,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this.by = by;
 		this._removal.set(false, undefined);
 		const oldText = this.modified.getValueInRange(range);
-		const newRange = this._applyToModified([{ range, text: newText }])[0];
+		const start = this.modified.getOffsetAt(Range.getStartPosition(range));
+		const text = newText.replace(/\r\n|\r|\n/g, this.modified.getEOL());
+		this._applyToModified([{ range, text }]);
+		const newRange = Range.fromPositions(this.modified.getPositionAt(start), this.modified.getPositionAt(start + text.length));
 		this._newEdits.push({ decorationIds: this._trackEdit(oldText, newRange), reason });
 		return newRange;
 	}
@@ -416,22 +419,29 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		}
 	}
 
-	private _applyToModified(edits: { range: IRange; text: string }[]): IRange[] {
-		let ranges: IRange[] = [];
+	private _applyToModified(edits: { range: IRange; text: string }[]): void {
 		this._storeState();
 		this.modified.pushStackElement();
 		this._isOwnChange = true;
 		try {
-			this.modified.pushEditOperations(null, edits, inverse => {
-				ranges = inverse.map(operation => operation.range);
-				return null;
-			}, undefined, EditSources.unknown({ name: 'aiReview' }));
+			this.modified.pushEditOperations(null, edits.map(edit => this._withoutEqualEnds(edit)), () => null, undefined, EditSources.unknown({ name: 'aiReview' }));
 		} finally {
 			this._isOwnChange = false;
 		}
 		this.modified.pushStackElement();
 		this._storeState();
-		return ranges;
+	}
+
+	/** Only what is different, so that the cursor and the marks of others at the start and the end stay in place. */
+	private _withoutEqualEnds({ range, text }: { range: IRange; text: string }): { range: IRange; text: string } {
+		const oldText = this.modified.getValueInRange(range);
+		const start = this.modified.getOffsetAt(Range.getStartPosition(range));
+		let prefix = commonPrefixLength(oldText, text);
+		let suffix = Math.min(commonSuffixLength(oldText, text), Math.min(oldText.length, text.length) - prefix);
+		// Characters of two code units, such as emoji, stay whole.
+		prefix -= prefix && isHighSurrogate(text.charCodeAt(prefix - 1)) ? 1 : 0;
+		suffix -= suffix && isLowSurrogate(text.charCodeAt(text.length - suffix)) ? 1 : 0;
+		return { range: Range.fromPositions(this.modified.getPositionAt(start + prefix), this.modified.getPositionAt(start + oldText.length - suffix)), text: text.substring(prefix, text.length - suffix) };
 	}
 
 	// --- changes by the user

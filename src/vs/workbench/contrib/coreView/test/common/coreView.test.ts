@@ -180,6 +180,14 @@ suite('Structure view', () => {
 			assert.strictEqual(overlaps(layout.nodes.values()), false);
 		});
 
+		test('puts blocks in the same places whatever the order of the lines', () => {
+			const nodes = ['lib', 'infer', 'train', 'data', 'utils'].map(id => ({ id, width: 260, height: 60 }));
+			const edges = [['train', 'lib'], ['infer', 'lib'], ['lib', 'utils'], ['utils', 'lib'], ['train', 'data'], ['data', 'utils']].map(([from, to]) => ({ from, to }));
+			const places = (lines: typeof edges) => [...layoutBlocks(nodes, lines, 1000).nodes.values()].map(({ id, x, y }) => `${id} ${x} ${y}`).sort();
+			const expected = places(edges);
+			assert.deepStrictEqual(edges.map((_, index) => places([...edges.slice(index), ...edges.slice(0, index)].reverse())), edges.map(() => expected));
+		});
+
 		test('puts blocks into blocks and callers above what they call', () => {
 			const children: Record<string, string[]> = { folder: ['a', 'file'], file: ['b', 'c'] };
 			const { nodes } = layoutNested(['folder', 'top'], id => children[id], () => ({ width: 100, height: 50 }), [{ from: 'top', to: 'c' }, { from: 'b', to: 'a' }, { from: 'b', to: 'c' }], 1000);

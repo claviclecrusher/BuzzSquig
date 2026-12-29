@@ -75,9 +75,15 @@ function layoutDown(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[]
 			up.get(to)!.push(from);
 		}
 	}
+	// The order of the lines depends on which file was read last. The places must not.
+	const position = new Map(nodes.map((node, index) => [node.id, index]));
+	for (const ids of [...down.values(), ...up.values()]) {
+		ids.sort((a, b) => position.get(a)! - position.get(b)!);
+	}
 
 	const placed = new Map<string, IPlacedNode>();
-	const groups = connectedGroups(nodes, down, up).map(group => layoutGroup(group, down, up, layerGap));
+	const groups = connectedGroups(nodes, down, up)
+		.map(group => layoutGroup(group.sort((a, b) => position.get(a.id)! - position.get(b.id)!), down, up, layerGap));
 	// Groups with connections first; what stands alone fills the rows after them.
 	const ordered = [...groups.filter(group => group.boxes.length > 1), ...groups.filter(group => group.boxes.length === 1)];
 	const area = ordered.reduce((sum, group) => sum + (group.width + groupGap) * (group.height + groupGap), 0);
