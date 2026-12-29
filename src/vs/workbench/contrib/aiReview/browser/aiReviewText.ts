@@ -23,16 +23,27 @@ export interface IReviewedText {
 /**
  * Applies a change of the user to `original` as well, unless it is inside a waiting change: then it becomes
  * part of that. A waiting change consists of whole lines, so what the user types at the start or the end of
- * one of its lines is inside, and new lines of the user before or after it are not.
+ * one of its lines is inside, and new lines of the user before or after it are not. Lines that a change only
+ * removed are not in the text, so nothing next to their place is inside.
  */
 export function applyUserEdit({ original, edit }: { original: string; edit: StringEdit }, change: StringReplacement): { original: string; edit: StringEdit; onOriginal: StringEdit } {
 	const newRanges = edit.getNewRanges();
+	const removal = change.replaceRange.isEmpty ? edit.replacements.findIndex(({ newText }, index) => !newText && newRanges[index].start === change.replaceRange.start) : -1;
+	const place = removal < 0 ? undefined : placeNextToRemoval(original, edit.replacements[removal].replaceRange);
+	if (place !== undefined) {
+		const onOriginal = StringEdit.insert(place, change.newText);
+		return {
+			original: onOriginal.apply(original),
+			edit: new StringEdit(edit.replacements.map(replacement => replacement.replaceRange.start >= place ? replacement.delta(change.newText.length) : replacement)),
+			onOriginal,
+		};
+	}
 	const userChange = afterLastLine(edit, newRanges, change);
 	const userEdit = StringEdit.single(userChange);
 	const { start, endExclusive } = userChange.replaceRange;
 	const isAtEdge = edit.replacements.some(({ replaceRange, newText }, index) => newText && (
-		endExclusive === newRanges[index].start && !userChange.newText.endsWith('\n') && isLineStart(original, replaceRange.start) && (!newText.startsWith('\n') || newText.endsWith('\n'))
-		|| start === newRanges[index].endExclusive && !newText.endsWith('\n') && !/^\r?\n/.test(userChange.newText)));
+		endExclusive === newRanges[index].start && !userChange.newText.endsWith('\n') && isLineStart(original, replaceRange.start) && (!/^\r?\n/.test(newText) || newText.endsWith('\n') || !replaceRange.isEmpty)
+		|| start === newRanges[index].endExclusive && (!newText.endsWith('\n') || hasNewLastLine(original, replaceRange)) && !/^\r?\n/.test(userChange.newText)));
 	const onOriginal = isAtEdge ? undefined : userEdit.tryRebase(edit.inverse(original));
 	if (!onOriginal) {
 		return { original, edit: edit.compose(userEdit), onOriginal: StringEdit.empty };
@@ -48,6 +59,21 @@ export function applyUserEdit({ original, edit }: { original: string; edit: Stri
 
 function isLineStart(text: string, offset: number): boolean {
 	return offset === 0 || text[offset - 1] === '\n';
+}
+
+/** Where text goes in the original that the user inserts at the place of removed lines. Undefined when they are not whole lines. */
+function placeNextToRemoval(original: string, { start, endExclusive }: OffsetRange): number | undefined {
+	if (isLineStart(original, start) && original[endExclusive - 1] === '\n') {
+		// It is at the start of the line below them.
+		return endExclusive;
+	}
+	// At the end of the file the line break before them went with them: it is at the end of the line above them.
+	return endExclusive === original.length && /^\r?\n/.test(original.substring(start, start + 2)) ? start : undefined;
+}
+
+/** Whether the empty line after a line break at the end of a change belongs to the change: the original ended without one. */
+function hasNewLastLine(original: string, { endExclusive }: OffsetRange): boolean {
+	return endExclusive === original.length && !isLineStart(original, endExclusive);
 }
 
 /** A line break typed at the end of the last line of a waiting change, as the same text one line break later: there it is outside. */

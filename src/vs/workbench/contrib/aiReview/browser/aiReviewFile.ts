@@ -40,6 +40,8 @@ interface IStoredState {
 }
 
 const maxStoredStates = 200;
+/** The user changes text with every key, so a state with more changed text than this is not stored each time. */
+const maxUserStateLength = 100_000;
 
 /** Why the AI made the change at a place of the file. */
 interface IReason {
@@ -83,6 +85,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _isOwnChange = false;
 
 	private readonly _storedStates = new Map<number /* alternative version id */, IStoredState>();
+	/** The same for what the user changed since the last decision to accept something. */
+	private readonly _userStates = new Map<number, IStoredState>();
 
 	/** The version of the modified text that `_edit` belongs to. */
 	private _version: number;
@@ -398,6 +402,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 * everything else that waited there must. Where the two cannot be told apart it waits.
 	 */
 	private _forgetAccepted(acceptedRange: OffsetRange): void {
+		this._userStates.clear();
 		const originalVersion = this.original.getVersionId();
 		const accepted = this._differences().filter(({ originalRange }) => acceptedRange.containsRange(originalRange));
 		const acceptedLines = accepted.map(({ originalRange }) => {
@@ -457,8 +462,13 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return;
 		}
 
+		if (!this._isNew.get() && !this._edit.isEmpty() && !this._storedStates.has(previousVersion)) {
+			this._storeUserState(previousVersion);
+		}
+
 		if (event.isUndoing || event.isRedoing) {
-			const stored = this._storedStates.get(this.modified.getAlternativeVersionId());
+			const own = this._storedStates.get(this._version);
+			const stored = own ?? this._userStates.get(this._version);
 			if (stored) {
 				const modified = this.modified.getValue();
 				const toOriginal = new StringEdit(stored.differences.map(({ modifiedRange, originalText }) => new StringReplacement(modifiedRange, originalText)));
@@ -466,7 +476,9 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 				this._isNew.set(stored.isNew, undefined);
 				this._isEdited = stored.isEdited;
 				this._edit = toOriginal.inverse(modified);
-				this._storeState();
+				if (own) {
+					this._storeState();
+				}
 				this._updateDiff();
 				return;
 			}
@@ -533,10 +545,20 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	private _storeState(version = this.modified.getAlternativeVersionId()): void {
-		this._storedStates.delete(version);
-		this._storedStates.set(version, { differences: this._differences(), originalVersion: this.original.getVersionId(), isNew: this._isNew.get(), isEdited: this._isEdited });
-		if (this._storedStates.size > maxStoredStates) {
-			this._storedStates.delete(this._storedStates.keys().next().value!);
+		this._storeIn(this._storedStates, version);
+	}
+
+	private _storeUserState(version: number): void {
+		if (this._edit.replacements.reduce((sum, { replaceRange, newText }) => sum + replaceRange.length + newText.length, 0) <= maxUserStateLength) {
+			this._storeIn(this._userStates, version);
+		}
+	}
+
+	private _storeIn(states: Map<number, IStoredState>, version: number): void {
+		states.delete(version);
+		states.set(version, { differences: this._differences(), originalVersion: this.original.getVersionId(), isNew: this._isNew.get(), isEdited: this._isEdited });
+		if (states.size > maxStoredStates) {
+			states.delete(states.keys().next().value!);
 		}
 	}
 
