@@ -515,7 +515,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}) ?? false;
 	}
 
-	async rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean> {
+	async rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping, onDidReject?: () => void): Promise<boolean> {
 		if (file.isNew.get()) {
 			if (!await this._confirmDeletion([file.uri])) {
 				return false;
@@ -523,7 +523,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			await this._rejectFile(file.uri);
 			return true;
 		}
-		return await this._decide(file.uri, tracked => this._keepingSaved(file.uri, () => tracked.rejectHunk(hunk))) ?? false;
+		return await this._decide(file.uri, tracked => this._keepingSaved(file.uri, () => tracked.rejectHunk(hunk), async done => {
+			if (done && onDidReject) {
+				tracked.settled().then(onDidReject);
+			}
+		})) ?? false;
 	}
 
 	async acceptFile(uri: URI): Promise<void> {

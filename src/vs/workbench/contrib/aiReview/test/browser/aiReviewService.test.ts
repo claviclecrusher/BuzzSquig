@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -41,6 +41,8 @@ import { AiReviewService } from '../../browser/aiReviewService.js';
 class RemoteFiles extends InMemoryFileSystemProvider {
 	isDown = false;
 	onWrite: (() => void) | undefined;
+	/** What a write waits for. */
+	beforeWrite: Promise<void> | undefined;
 
 	private _check(): void {
 		if (this.isDown) {
@@ -65,6 +67,7 @@ class RemoteFiles extends InMemoryFileSystemProvider {
 
 	override async writeFile(...args: Parameters<InMemoryFileSystemProvider['writeFile']>): Promise<void> {
 		this.onWrite?.();
+		await this.beforeWrite;
 		return super.writeFile(...args);
 	}
 }
@@ -242,6 +245,27 @@ suite('AiReviewService', () => {
 			files.onWrite = undefined;
 		});
 		assert.deepStrictEqual(stored, [1]);
+	});
+
+	test('a rejected change is gone before the file is saved', async () => {
+		const { write, files, inWindow, instantiationService } = setup();
+		await write(text);
+		const textFileService = instantiationService.get(ITextFileService);
+		await inWindow(async service => {
+			await edit(service, 2, 'two', 'TWO');
+			await edit(service, 4, 'four', 'FOUR');
+			const file = service.getFile(uri)!;
+			const state = () => ({ line: file.modified.getLineContent(2), waiting: file.hunks.get().length, isDirty: textFileService.isDirty(uri) });
+			const connection = new DeferredPromise<void>();
+			files.beforeWrite = connection.p;
+			const states: ReturnType<typeof state>[] = [];
+			const rejected = await service.rejectHunk(file, file.hunks.get()[0], () => {
+				states.push(state());
+				connection.complete();
+			});
+			states.push(state());
+			assert.deepStrictEqual({ rejected, states }, { rejected: true, states: [{ line: 'two', waiting: 1, isDirty: true }, { line: 'two', waiting: 1, isDirty: false }] });
+		});
 	});
 
 	test('closing the window waits for a file that is being saved', async () => {
