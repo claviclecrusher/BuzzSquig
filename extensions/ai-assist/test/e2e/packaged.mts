@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import type { Frame } from 'playwright-core';
+import type { Frame, Locator } from 'playwright-core';
 import { Editor, Relay, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
 
@@ -163,7 +163,9 @@ const claude: Record<string, object[][]> = {
 		],
 	} : {}),
 };
-const mock = await startMockServer({ claude, inlineEdit: '\treturn \'Hi \' + name;', commitMessage: [{ text: 'Add a readme\n\nIt has a title.' }] });
+const tabbed = 'if (a) {\n\tb();\n}\n';
+const openai = [[{ text: 'Writing. ' }, { tool: 'create_file', input: { path: 'src/tabs.js', content: tabbed } }], [{ text: 'Written by the Connector.' }]];
+const mock = await startMockServer({ claude, openai, inlineEdit: '\treturn \'Hi \' + name;', commitMessage: [{ text: 'Add a readme\n\nIt has a title.' }] });
 
 interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[] }
 
@@ -245,7 +247,7 @@ class Assistant {
 
 	async setKey(key: string): Promise<void> {
 		await this.command('AI Assist: Set API Key');
-		await this.editor.page.locator('.quick-input-list .monaco-list-row', { hasText: 'Claude' }).click();
+		await this.editor.page.locator('.quick-input-list .monaco-list-row', { hasText: 'API key of the Claude Platform' }).click();
 		const input = this.editor.page.locator('.quick-input-widget input[type=password]');
 		await input.fill(key);
 		await input.press('Enter');
@@ -607,6 +609,63 @@ const steps: Record<string, () => Promise<void>> = {
 		await shows('the key is gone', /No key[^]*Add Key/);
 		await assistant.setKey('mock-key-from-the-user');
 		await shows('a key set elsewhere shows up', /••••user/);
+	},
+	async 'the Connector'() {
+		const tab = async () => {
+			let card: Locator | undefined;
+			await editor.until('the tab', async () => {
+				for (const frame of editor.page.frames()) {
+					if (await frame.locator('#keys .card').count().catch(() => 0)) {
+						card = frame.locator('.card[data-provider=connector]');
+					}
+				}
+				return !!card;
+			}, 20_000);
+			return card!;
+		};
+		const shows = (what: string, text: RegExp) => editor.until(what, async () => text.test(await (await tab()).innerText()), 20_000);
+		// By its title: the list of commands may still be open, and it has such an input too.
+		const address = editor.page.locator('.quick-input-widget', { hasText: 'Connector Address' }).locator('input[type=text]');
+		const key = editor.page.locator('.quick-input-widget input[type=password]');
+		await assistant.command('AI Assist: Manage API Keys');
+		await shows('no key yet', /No key/);
+		await (await tab()).getByRole('button', { name: 'Add Key' }).click();
+		await address.fill(mock.url);
+		await address.press('Enter');
+		await key.fill('wrong-key');
+		await key.press('Enter');
+		await editor.page.locator('.quick-input-widget', { hasText: 'does not accept this key' }).waitFor({ timeout: 20_000 });
+		await key.fill('connector-key');
+		await key.press('Enter');
+		await shows('the address, with the path it was given without', new RegExp(`${mock.url}/v1`));
+		await (await tab()).getByRole('button', { name: 'Check' }).click();
+		await shows('the key is tried out', /The key works/);
+		await assistant.picture('connector-key');
+
+		await assistant.command('AI Assist: New Chat');
+		const model = (await assistant.chat()).locator('.select.model select');
+		await editor.until('the chat uses its Opus model', async () => await model.inputValue() === 'connector:connector-opus', 20_000);
+		await assistant.send('Write with tabs');
+		await assistant.answered('Written by the Connector.');
+		check(read('src/tabs.js'), tabbed, 'the tab is on the disk');
+		const log = await (await fetch(`${mock.url}/log/openai`)).json() as { apiKey: string; allowTabs: string; reasoning_effort: string; messages: { role: string; content: string }[] }[];
+		const { apiKey, allowTabs, reasoning_effort, messages } = log.at(-1)!;
+		check(JSON.stringify([apiKey, allowTabs, reasoning_effort]), JSON.stringify(['connector-key', '1', 'medium']), 'key, tabs and effort of the request');
+		check(messages.find(message => message.role === 'assistant')?.content, 'Writing.', 'the answer goes back as the Connector keeps it');
+		await assistant.picture('connector-chat');
+
+		// Nothing answers there. The models stay: the chat must not go on with one that costs money.
+		await assistant.command('AI Assist: Manage API Keys');
+		await (await tab()).getByRole('button', { name: 'Change' }).click();
+		await address.fill('http://127.0.0.1:9/v1');
+		await address.press('Enter');
+		await key.waitFor();
+		await key.press('Enter');
+		await shows('the new address with the stored key', /127\.0\.0\.1:9/);
+		const paid = (await requests()).length;
+		await assistant.send('Are you there');
+		await editor.until('the error', async () => (await (await assistant.chat()).locator('.message.assistant').last().innerText()).includes('The Connector does not answer'), 60_000);
+		check((await requests()).length, paid, 'Claude is not asked instead');
 	},
 	async 'terminal'() {
 		await editor.page.keyboard.press('Control+Shift+Backquote');

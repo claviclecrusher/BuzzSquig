@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { describeProblem, listProviderModels } from './model';
+import { runsOnServer } from './place';
 import { Provider, providerNames, providers, Settings } from './settings';
 
 const keyPages: Partial<Record<Provider, string>> = {
@@ -17,6 +18,7 @@ async function pickProvider(): Promise<Provider | undefined> {
 		claude: vscode.l10n.t("API key of the Claude Platform"),
 		openai: vscode.l10n.t("API key of the OpenAI Platform"),
 		local: vscode.l10n.t("Ollama, LM Studio, llama.cpp; most need no key"),
+		connector: vscode.l10n.t("Claude Code on your own server, through its subscription"),
 	};
 	const picked = await vscode.window.showQuickPick(
 		providers.map(provider => ({ label: providerNames[provider], description: details[provider], provider })),
@@ -35,15 +37,24 @@ export async function setApiKey(settings: Settings, provider?: Provider): Promis
 		return undefined;
 	}
 	const has = !!(await settings.key(provider));
-	const result = await askForKey(settings, provider, has);
+	const baseUrl = provider === 'connector' ? await askForAddress(settings.connectorBaseUrl) : settings.baseUrl(provider);
+	if (provider === 'connector' && !baseUrl) {
+		return undefined;
+	}
+	const result = await askForKey(settings, provider, has, baseUrl);
 	if (!result) {
 		return undefined;
+	}
+	if (provider === 'connector' && baseUrl && baseUrl !== settings.connectorBaseUrl) {
+		await settings.setConnectorBaseUrl(baseUrl);
 	}
 	await settings.setKey(provider, result.key);
 	if (result.unchecked) {
 		vscode.window.showWarningMessage(vscode.l10n.t("The key is stored, but could not be tried out. {0}", result.unchecked));
 	} else if (provider === 'openai' && result.key) {
 		await pickOpenAiModels(settings, result.models);
+	} else if (provider === 'connector' && !has && result.models.length) {
+		await settings.remember('chat', `connector:${result.models.find(model => /opus/.test(model)) ?? result.models[0]}`);
 	}
 	return provider;
 }
@@ -56,14 +67,44 @@ interface KeyResult {
 	readonly unchecked?: string;
 }
 
-function askForKey(settings: Settings, provider: Provider, has: boolean): Promise<KeyResult | undefined> {
+/** Asks where the Connector is. Its paths start with /v1, which an address without a path gets by itself. */
+async function askForAddress(current: string): Promise<string | undefined> {
+	const parse = (value: string) => {
+		const url = URL.parse(value.trim());
+		return url && /^https?:$/.test(url.protocol) ? url : undefined;
+	};
+	const value = await vscode.window.showInputBox({
+		title: vscode.l10n.t("Connector Address"),
+		prompt: runsOnServer()
+			? vscode.l10n.t("AI Assist runs on the SSH server, so that server has to reach this address.")
+			: vscode.l10n.t("Where the Connector runs."),
+		placeHolder: 'http://localhost:8787/v1',
+		value: current,
+		ignoreFocusOut: true,
+		validateInput: value => parse(value) ? undefined : vscode.l10n.t("Enter an address that starts with http:// or https://."),
+	});
+	const url = value === undefined ? undefined : parse(value);
+	if (!url) {
+		return undefined;
+	}
+	if (url.pathname === '/') {
+		url.pathname = '/v1';
+	}
+	return url.href.replace(/\/+$/, '');
+}
+
+function askForKey(settings: Settings, provider: Provider, has: boolean, baseUrl: string | undefined): Promise<KeyResult | undefined> {
 	const name = providerNames[provider];
 	const page = keyPages[provider];
 	const getKey: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('link-external'), tooltip: vscode.l10n.t("Get a Key in the Browser") };
 	const input = vscode.window.createInputBox();
 	input.title = vscode.l10n.t("{0} API Key", name);
 	input.placeholder = vscode.l10n.t("Paste the key");
-	input.prompt = has
+	// Its address can change without the key; the key is removed in the tab.
+	const keeps = has && provider === 'connector';
+	input.prompt = keeps
+		? vscode.l10n.t("A key is stored. Enter a new one, or leave empty to keep it.")
+		: has
 		? vscode.l10n.t("A key is stored. Enter a new one, or leave empty to remove it.")
 		: vscode.l10n.t("The key is stored encrypted on your computer and is only sent to {0}.", name);
 	input.password = true;
@@ -73,10 +114,10 @@ function askForKey(settings: Settings, provider: Provider, has: boolean): Promis
 		input.onDidTriggerButton(() => page && vscode.env.openExternal(vscode.Uri.parse(page)));
 		input.onDidChangeValue(() => input.validationMessage = undefined);
 		input.onDidAccept(async () => {
-			const key = input.value.trim();
 			if (input.busy) {
 				return;
 			}
+			const key = input.value.trim() || (keeps ? await settings.key(provider) : '') || '';
 			if (!key) {
 				if (has || provider === 'local') {
 					resolve({ key, models: [] });
@@ -87,7 +128,7 @@ function askForKey(settings: Settings, provider: Provider, has: boolean): Promis
 			input.busy = true;
 			input.enabled = false;
 			try {
-				resolve({ key, models: await listProviderModels(provider, key, settings.localBaseUrl) });
+				resolve({ key, models: await listProviderModels(provider, key, baseUrl) });
 				input.hide();
 			} catch (error) {
 				const problem = describeProblem(error, provider);

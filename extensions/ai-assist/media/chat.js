@@ -19,7 +19,7 @@
 
 	const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 	/** @type {Record<string, string>} */
-	const providerNames = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
+	const providerNames = { claude: 'Claude', openai: 'OpenAI', local: 'Local', connector: 'Connector' };
 	/** @type {Record<string, string>} */
 	const modeNames = { ask: 'Ask', plan: 'Plan', edit: 'Edit', run: 'Run', auto: 'Auto' };
 	/** @type {Record<string, string>} */
@@ -415,7 +415,8 @@
 			case 'noKey': return actionButton(`Add ${providerNames[problem.provider]} API Key…`, { type: 'setKey', provider: problem.provider }, 'primary');
 			case 'badKey': return actionButton('Change API Key…', { type: 'setKey', provider: problem.provider }, 'primary');
 			case 'noModel': return actionButton('Open Settings', { type: 'command', command: 'aiAssist.openSettings' });
-			case 'unreachable': return problem.provider === 'local' ? actionButton('Open Settings', { type: 'command', command: 'aiAssist.openSettings' })
+			case 'unreachable': return problem.provider === 'connector' ? actionButton('Manage API Keys…', { type: 'command', command: 'aiAssist.manageApiKeys' })
+				: problem.provider === 'local' ? actionButton('Open Settings', { type: 'command', command: 'aiAssist.openSettings' })
 				: state.onServer ? actionButton('Run on This Computer…', { type: 'choosePlace' }) : undefined;
 		}
 		return undefined;
@@ -764,7 +765,7 @@
 					el('p', {}, ['AI Assist talks to the model with your own key. The provider bills you for what you use.']),
 					el('div', { class: 'actions' }, [
 						actionButton('Add Claude API Key…', { type: 'setKey', provider: 'claude' }, 'primary'),
-						actionButton('Use OpenAI or a Local Model…', { type: 'command', command: 'aiAssist.setApiKey' }, 'quiet'),
+						actionButton('Use OpenAI, a Local Model or the Connector…', { type: 'command', command: 'aiAssist.setApiKey' }, 'quiet'),
 					]),
 				);
 			} else {

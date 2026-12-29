@@ -6,11 +6,11 @@
 import * as vscode from 'vscode';
 
 /** The connections a model can come from. */
-export type Provider = 'claude' | 'openai' | 'local';
+export type Provider = 'claude' | 'openai' | 'local' | 'connector';
 
-export const providers: readonly Provider[] = ['claude', 'openai', 'local'];
+export const providers: readonly Provider[] = ['claude', 'openai', 'local', 'connector'];
 
-export const providerNames: Record<Provider, string> = { claude: 'Claude', openai: 'OpenAI', local: 'Local' };
+export const providerNames: Record<Provider, string> = { claude: 'Claude', openai: 'OpenAI', local: 'Local', connector: 'Connector' };
 
 /** What a model is picked for. The choice is remembered per purpose. */
 export type Purpose = 'chat' | 'edit' | 'completion';
@@ -30,12 +30,13 @@ export interface ModelChoice {
 export interface ModelPick extends ModelChoice {
 	/** The stored API key, if any. */
 	readonly key: string | undefined;
-	/** Base address, for the local connection. */
+	/** Base address, for the local connection and the Connector. */
 	readonly baseUrl: string | undefined;
 	readonly effort: Effort;
 }
 
 export const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
+const connectorModelsName = 'aiAssist.connector.models';
 const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
 
 /** The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, else the provider and the id. */
@@ -51,11 +52,13 @@ function modelLabel(provider: Provider, model: string): string {
 /** Settings, stored API keys and the list of models on offer. */
 export class Settings {
 
+	/** What the Connector offers, asked for at most once a minute. */
+	private connectorModels: { readonly at: number; readonly baseUrl: string; readonly models: Promise<string[]> } | undefined;
 	private localModels: { readonly at: number; readonly baseUrl: string; readonly models: string[] } | undefined;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
-		private readonly listLocalModels: (baseUrl: string, key: string | undefined) => Promise<string[]>,
+		private readonly listServerModels: (baseUrl: string, key: string | undefined) => Promise<string[]>,
 		private readonly hasClaudeCredentials: () => Promise<boolean>,
 	) { }
 
@@ -81,6 +84,19 @@ export class Settings {
 
 	get localBaseUrl(): string {
 		return this.config.get<string>('local.baseUrl', 'http://localhost:11434/v1').trim();
+	}
+
+	get connectorBaseUrl(): string {
+		return this.config.get<string>('connector.baseUrl', 'http://localhost:8787/v1').trim();
+	}
+
+	setConnectorBaseUrl(baseUrl: string): Thenable<void> {
+		return this.config.update('connector.baseUrl', baseUrl, vscode.ConfigurationTarget.Global);
+	}
+
+	/** The address of `provider`, for those that do not have a fixed one. */
+	baseUrl(provider: Provider): string | undefined {
+		return provider === 'local' ? this.localBaseUrl : provider === 'connector' ? this.connectorBaseUrl : undefined;
 	}
 
 	key(provider: Provider): Thenable<string | undefined> {
@@ -131,12 +147,36 @@ export class Settings {
 		}
 		let models: string[] = [];
 		try {
-			models = await this.listLocalModels(baseUrl, await this.key('local'));
+			models = await this.listServerModels(baseUrl, await this.key('local'));
 		} catch {
 			// No local server running: it offers no models.
 		}
 		this.localModels = { at: Date.now(), baseUrl, models };
 		return models;
+	}
+
+	/**
+	 * Models the Connector reports. While it does not answer, the ones it reported last stay on offer: without
+	 * them the chat would go on with a model that costs money.
+	 */
+	private async connector(): Promise<string[]> {
+		const baseUrl = this.connectorBaseUrl;
+		const key = await this.key('connector');
+		if (!baseUrl || !key) {
+			return [];
+		}
+		if (this.connectorModels?.baseUrl !== baseUrl || Date.now() - this.connectorModels.at >= 60_000) {
+			const known = this.context.globalState.get<string[]>(connectorModelsName, []);
+			this.connectorModels = {
+				at: Date.now(),
+				baseUrl,
+				models: this.listServerModels(baseUrl, key).then(async models => {
+					await this.context.globalState.update(connectorModelsName, models);
+					return models;
+				}, () => known),
+			};
+		}
+		return this.connectorModels.models;
 	}
 
 	/** Every model of every connection that can be used. */
@@ -151,7 +191,9 @@ export class Settings {
 		if (await this.key('openai')) {
 			add('openai', this.configured('openai'));
 		}
-		add('local', await this.local());
+		const [local, connector] = await Promise.all([this.local(), this.connector()]);
+		add('local', local);
+		add('connector', connector);
 		return out;
 	}
 
@@ -165,7 +207,7 @@ export class Settings {
 		return {
 			...choice,
 			key: await this.key(choice.provider),
-			baseUrl: choice.provider === 'local' ? this.localBaseUrl : undefined,
+			baseUrl: this.baseUrl(choice.provider),
 			effort: this.effort,
 		};
 	}
@@ -188,8 +230,9 @@ export class Settings {
 		return this.context.globalState.update(rememberedName(purpose), choiceId);
 	}
 
-	/** Forgets the cached model list of the local server. */
+	/** Forgets the cached model lists of the local server and the Connector. */
 	refresh(): void {
+		this.connectorModels = undefined;
 		this.localModels = undefined;
 	}
 }

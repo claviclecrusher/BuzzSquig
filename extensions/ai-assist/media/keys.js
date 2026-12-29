@@ -50,7 +50,7 @@
 			result.textContent = row.check?.text ?? '';
 			result.className = `result ${row.check?.state ?? ''}`;
 			set.textContent = row.stored ? 'Change…' : 'Add Key…';
-			set.classList.toggle('primary', !row.stored && provider !== 'local');
+			set.classList.toggle('primary', !row.stored && provider !== 'local' && provider !== 'connector');
 			tryOut.textContent = 'Check';
 			tryOut.hidden = !row.canCheck;
 			remove.textContent = 'Remove…';

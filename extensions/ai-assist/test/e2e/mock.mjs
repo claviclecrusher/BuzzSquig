@@ -5,7 +5,7 @@
 
 // A mock model server: the Anthropic Messages API and OpenAI chat completions, both streamed. It
 // answers from scripts, by the message of the user and how many tool results came after it. The Claude key
-// `wrong-key` is rejected.
+// `wrong-key` is rejected, and `connector-key` gets the models of the Connector.
 
 import * as http from 'node:http';
 
@@ -102,7 +102,8 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 			response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
 		} else if (request.method === 'GET' && url.pathname === '/v1/models') {
 			response.writeHead(200, { 'content-type': 'application/json' });
-			response.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-local', object: 'model', created: 0, owned_by: 'mock' }] }));
+			const models = apiKey === 'connector-key' ? ['connector-opus', 'connector-sonnet', 'connector-haiku'] : ['mock-local'];
+			response.end(JSON.stringify({ object: 'list', data: models.map(id => ({ id, object: 'model', created: 0, owned_by: 'mock' })) }));
 		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
 			const body = JSON.parse(await readBody(request));
 			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey });
@@ -119,7 +120,7 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 			claudeStream(response, body);
 		} else if (request.method === 'POST' && url.pathname === '/v1/chat/completions') {
 			const body = JSON.parse(await readBody(request));
-			logs.openai.push(body);
+			logs.openai.push({ ...body, apiKey, allowTabs: request.headers['x-connector-allow-tabs'] });
 			openaiStream(response, body);
 		} else {
 			response.writeHead(404);

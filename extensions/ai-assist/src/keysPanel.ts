@@ -54,6 +54,9 @@ export class KeysPanel implements vscode.Disposable {
 				if (event.affectsConfiguration('aiAssist.local.baseUrl')) {
 					this.forgetChecks(['local']);
 				}
+				if (event.affectsConfiguration('aiAssist.connector.baseUrl')) {
+					this.forgetChecks(['connector']);
+				}
 			}),
 		);
 	}
@@ -116,7 +119,7 @@ export class KeysPanel implements vscode.Disposable {
 		const remove = vscode.l10n.t("Remove");
 		const answer = await vscode.window.showWarningMessage(
 			vscode.l10n.t("Remove the {0} API key?", providerNames[provider]),
-			{ modal: true, detail: provider === 'local' ? undefined : vscode.l10n.t("It is deleted from this computer only. To make it invalid, delete it on the {0} Platform.", providerNames[provider]) },
+			{ modal: true, detail: this.settings.baseUrl(provider) !== undefined ? undefined : vscode.l10n.t("It is deleted from this computer only. To make it invalid, delete it on the {0} Platform.", providerNames[provider]) },
 			remove,
 		);
 		if (answer === remove) {
@@ -136,7 +139,7 @@ export class KeysPanel implements vscode.Disposable {
 		let result: Check;
 		try {
 			const key = await this.settings.key(provider);
-			await listProviderModels(provider, key, this.settings.localBaseUrl);
+			await listProviderModels(provider, key, this.settings.baseUrl(provider));
 			result = { state: 'ok', text: provider === 'local' ? vscode.l10n.t("The server answers") : !key ? vscode.l10n.t("The credentials work") : vscode.l10n.t("The key works") };
 		} catch (error) {
 			result = { state: 'failed', text: describeProblem(error, provider).message };
@@ -163,7 +166,7 @@ export class KeysPanel implements vscode.Disposable {
 			return { ...row, canCheck: !!address, key: key ? masked(key) : vscode.l10n.t("No key. Most local servers need none."), note: address };
 		}
 		if (key) {
-			return { ...row, canCheck: true, key: masked(key), note: '' };
+			return { ...row, canCheck: true, key: masked(key), note: provider === 'connector' ? this.settings.connectorBaseUrl : '' };
 		}
 		if (provider === 'claude' && await hasClaudeCredentials()) {
 			return {
@@ -173,7 +176,7 @@ export class KeysPanel implements vscode.Disposable {
 					: vscode.l10n.t("In use: the credentials found on this computer (ANTHROPIC_API_KEY or ant auth login). A key added here goes first."),
 			};
 		}
-		return { ...row, canCheck: false, key: vscode.l10n.t("No key"), note: '' };
+		return { ...row, canCheck: false, key: vscode.l10n.t("No key"), note: provider === 'connector' ? vscode.l10n.t("Claude Code on your own server, through its subscription.") : '' };
 	}
 
 	private async update(): Promise<void> {
