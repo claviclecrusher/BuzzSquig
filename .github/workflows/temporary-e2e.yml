@@ -1,0 +1,45 @@
+# Temporary: finds out why the plan step of the AI Assist test failed once on Windows. Removed before the merge.
+name: Temporary AI Assist test
+on:
+  push:
+    branches: [claude/project-thread-m1un5b]
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install and loop
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download build-03356b895a88316a32f26bf370937d73984ba8b6 -R $env:GITHUB_REPOSITORY -p '*.exe' -D packages
+          $setup = (Get-ChildItem packages/*.exe)[0].FullName
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor"
+          $exe = (Get-ChildItem editor/*.exe | Where-Object Name -NotMatch 'unins')[0].FullName
+          Write-Output $exe
+          @"
+          const channel = require('diagnostics_channel');
+          for (const name of ['undici:request:create', 'undici:request:error', 'undici:client:connectError']) {
+            channel.subscribe(name, m => console.log('[http]', new Date().toISOString(), name, m.request?.path ?? '', m.error?.message ?? ''));
+          }
+          "@ | Out-File trace.cjs -Encoding utf8
+          $index = 'extensions/ai-assist/test/e2e/index.js'
+          $text = (Get-Content $index -Raw).Replace("tries < 100", "tries < 800").Replace("const assert = require('assert');", "const assert = require('assert'); require('$($PWD.Path.Replace('\', '/'))/trace.cjs');")
+          $text = $text.Replace("	const before = (await log('/log/claude')).length;", "	const before = (await log('/log/claude')).length; const asked = Date.now(); console.log('[send]', new Date().toISOString(), text);")
+          $text = $text.Replace("	return { done };", "	console.log('[arrived]', text, Date.now() - asked, 'ms'); return { done };")
+          Set-Content $index $text -Encoding utf8
+          foreach ($i in 1..5) {
+            Write-Output "=== run $i"
+            node extensions/ai-assist/test/e2e/run.mjs --app $exe 2>&1 | Select-String -Pattern '^\[(e2e|send|arrived|http|ai-assist)|AssertionError|e2e:' | ForEach-Object { $_.Line }
+          }
