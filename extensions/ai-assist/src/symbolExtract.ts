@@ -158,11 +158,12 @@ function pythonFields(body: SyntaxNode | null): Has {
 	const has: Has = [];
 	const names = (node: SyntaxNode | null) => descendants(node, 'call').map(call => call.childForFieldName('function')!)
 		.filter(called => called.type === 'identifier' || /^[\w.]+$/.test(called.text)).map(plainName).filter(name => !/^(?:self|cls|super)\b/.test(name));
+	const inner = descendants(body, 'class_definition');
 	for (const assignment of descendants(body, 'assignment')) {
 		const left = assignment.childForFieldName('left');
 		const isDirect = assignment.parent?.parent?.startIndex === body!.startIndex && assignment.parent.parent.type === 'block';
 		const attribute = left && (/^self\.(?<name>\w+)$/.exec(left.text)?.groups?.name ?? (isDirect && left.type === 'identifier' ? left.text : undefined));
-		if (!attribute || classAround(assignment, 'class_definition')?.childForFieldName('body')?.startIndex !== body!.startIndex) {
+		if (!attribute || inner.some(other => isInside(assignment, other))) {
 			continue;
 		}
 		const type = assignment.childForFieldName('type');
@@ -174,13 +175,9 @@ function pythonFields(body: SyntaxNode | null): Has {
 	return has;
 }
 
-function classAround(node: SyntaxNode, ...types: string[]): SyntaxNode | undefined {
-	for (let parent = node.parent; parent; parent = parent.parent) {
-		if (types.includes(parent.type)) {
-			return parent;
-		}
-	}
-	return undefined;
+/** Whether `node` is inside of `other`. To go up by `parent` takes minutes in code with thousands of levels, such as a long sum. */
+function isInside(node: SyntaxNode, other: SyntaxNode): boolean {
+	return other.startIndex <= node.startIndex && node.endIndex <= other.endIndex && node.endIndex - node.startIndex < other.endIndex - other.startIndex;
 }
 
 function pythonImports(root: SyntaxNode, out: Collector): void {
@@ -290,9 +287,10 @@ function scriptClass(node: SyntaxNode, name: string, range: SyntaxNode, scope: s
 			has.push(...holds(memberName.text, [...typeNames(member.childForFieldName('type')), ...created(value)]));
 		}
 	}
+	const inner = descendants(body, 'class_declaration', 'abstract_class_declaration', 'class');
 	for (const assignment of descendants(body, 'assignment_expression')) {
 		const attribute = /^this\.(?<name>#?\w+)$/.exec(assignment.childForFieldName('left')?.text ?? '')?.groups?.name;
-		if (attribute && classAround(assignment, 'class_declaration', 'abstract_class_declaration', 'class')?.startIndex === node.startIndex) {
+		if (attribute && !inner.some(other => isInside(assignment, other))) {
 			has.push(...holds(attribute, created(assignment.childForFieldName('right'))));
 		}
 	}
@@ -529,9 +527,9 @@ function calledName(node: SyntaxNode): string | undefined {
 
 const functionTypes = ['function_definition', 'lambda', 'function_declaration', 'function_expression', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition'];
 
-/** The parameters and variables of the functions around `node`: such a name does not mean what the file calls so. */
-function isLocal(name: string, node: SyntaxNode, known: Map<number, ReadonlySet<string>>): boolean {
-	for (let around = classAround(node, ...functionTypes); around; around = classAround(around, ...functionTypes)) {
+/** Whether it is a parameter or variable of one of `functions`, which are around a call: such a name does not mean what the file calls so. */
+function isLocal(name: string, functions: readonly SyntaxNode[], known: Map<number, ReadonlySet<string>>): boolean {
+	for (const around of functions) {
 		let locals = known.get(around.startIndex);
 		if (!locals) {
 			const parameters = around.childForFieldName('parameters') ?? around.childForFieldName('parameter');
@@ -540,9 +538,9 @@ function isLocal(name: string, node: SyntaxNode, known: Map<number, ReadonlySet<
 				...descendants(around, 'variable_declarator').map(one => one.childForFieldName('name')),
 				...descendants(around, 'as_pattern_target'),
 			].filter(pattern => pattern && !/[.[]/.test(pattern.text.replace(/^[[({]/, '')));
-			const functions = descendants(around, ...functionTypes).filter(inner => inner.startIndex !== around!.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
+			const named = descendants(around, ...functionTypes).filter(inner => inner.startIndex !== around.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
 			const type = parameters?.type === 'identifier' ? [parameters] : descendants(parameters, 'identifier', 'shorthand_property_identifier_pattern').filter(one => !isInType(one, parameters!));
-			locals = new Set([...type, ...patterns.flatMap(pattern => pattern!.type === 'identifier' ? [pattern!] : descendants(pattern, 'identifier', 'shorthand_property_identifier_pattern'))].map(one => one.text).concat(functions));
+			locals = new Set([...type, ...patterns.flatMap(pattern => pattern!.type === 'identifier' ? [pattern!] : descendants(pattern, 'identifier', 'shorthand_property_identifier_pattern'))].map(one => one.text).concat(named));
 			known.set(around.startIndex, locals);
 		}
 		if (locals.has(name)) {
@@ -573,6 +571,9 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 	const hasLocals = ['python', 'javascript', 'typescript', 'tsx'].includes(language);
 	const around: typeof order = [];
 	let next = 0;
+	const functions = hasLocals ? descendants(root, ...functionTypes) : [];
+	const functionsAround: SyntaxNode[] = [];
+	let nextFunction = 0;
 	for (const node of descendants(root, ...callTypes[language])) {
 		while (next < order.length && order[next].start <= node.startIndex) {
 			around.push(order[next++]);
@@ -580,11 +581,17 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 		while (around.length && around[around.length - 1].end <= node.startIndex) {
 			around.pop();
 		}
+		while (nextFunction < functions.length && functions[nextFunction].startIndex <= node.startIndex) {
+			functionsAround.push(functions[nextFunction++]);
+		}
+		while (functionsAround.length && functionsAround[functionsAround.length - 1].endIndex <= node.startIndex) {
+			functionsAround.pop();
+		}
 		const symbol = around.at(-1);
 		let name = calledName(node);
 		const first = name?.split('.', 1)[0];
 		// `super` in Python only names the class; what is called follows.
-		if (!name || !first || (language === 'python' && name === 'super') || (hasLocals && first !== 'self' && first !== 'super' && isLocal(first, node, locals))) {
+		if (!name || !first || (language === 'python' && name === 'super') || (hasLocals && first !== 'self' && first !== 'super' && isLocal(first, functionsAround.filter(one => isInside(node, one)), locals))) {
 			continue;
 		}
 		if (symbol?.self && first === symbol.self) {

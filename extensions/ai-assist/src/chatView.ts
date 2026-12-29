@@ -7,7 +7,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { setApiKey } from './apiKey';
 import { Attachments, Reference, referenceText } from './attachments';
-import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, newAnswer, Step } from './chatMessages';
+import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, newAnswer, splitDrafts, Step } from './chatMessages';
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
@@ -390,7 +390,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				if (run && drafts.length) {
 					run.source.cancel();
 					await run.end;
-					await this.start(joinDrafts(drafts));
+					await this.startFirst(drafts);
 				}
 				break;
 			}
@@ -619,18 +619,22 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	/** Goes on after an answer that ended early. */
-	private async continue(): Promise<void> {
+	async continue(): Promise<void> {
 		const last = this.history[this.history.length - 1];
 		if (this.running || last?.role !== 'assistant') {
 			return;
 		}
 		const question = this.history[this.history.length - 2];
+		const asked = question?.role === 'user' ? toMode(question.mode) : this.mode;
+		// Whoever went from Auto to another mode wants to be asked again.
+		const mode = asked === 'auto' ? this.mode : asked;
 		if (!last.content.trim() && !last.parts?.length && question?.role === 'user') {
 			// Nothing came of it: the same again.
-			this.history.pop();
-			await this.run(question);
+			const again = { ...question, mode };
+			this.history.splice(-2, 2, again);
+			await this.run(again);
 		} else {
-			await this.start({ text: vscode.l10n.t("Continue from where you stopped."), references: [], mode: question?.role === 'user' ? toMode(question.mode) : this.mode });
+			await this.start({ text: vscode.l10n.t("Continue from where you stopped."), references: [], mode });
 		}
 	}
 
@@ -646,7 +650,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return [...(editor ? [editor] : []), ...(commands.length ? [`<background_commands>\n${commands.join('\n')}\n</background_commands>`] : [])].join('\n') || undefined;
 	}
 
-	private async start(draft: Draft): Promise<void> {
+	/** Sends the first of the messages that were written meanwhile, and lines up those for another mode after it. */
+	private startFirst(drafts: readonly Draft[]): Promise<void> {
+		const { next, rest } = splitDrafts(drafts);
+		return this.start(next, rest);
+	}
+
+	private async start(draft: Draft, after: readonly Draft[] = []): Promise<void> {
 		const chat = this.chat;
 		const message = await this.userMessage(draft);
 		if (this.chat !== chat) {
@@ -654,16 +664,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}
 		if (this.running) {
 			// Another message was faster.
-			this.running.queue.push(draft);
+			this.running.queue.push(draft, ...after);
 			this.postQueue();
 			return;
 		}
 		this.history.push(message);
-		await this.run(message);
+		await this.run(message, after);
 	}
 
 	/** Has the model answer `question`, the last message of the conversation. */
-	private async run(question: ChatMessage): Promise<void> {
+	private async run(question: ChatMessage, after: readonly Draft[] = []): Promise<void> {
 		const run: Run = {
 			source: new vscode.CancellationTokenSource(),
 			history: this.history,
@@ -672,7 +682,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			messageId: question.id ?? '',
 			answer: newAnswer(),
 			log: newLog(),
-			queue: [],
+			queue: [...after],
 			questions: new Map(),
 			choices: new Map(),
 		};
@@ -682,13 +692,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		// Written after the model asked for messages for the last time. After a stop it goes back to the
 		// input: a stop is not a reason to start again.
 		if (this.chat === run.chat && !this.running && run.queue.length) {
-			const draft = joinDrafts(run.queue);
 			if (run.answer.unfinished) {
+				const draft = joinDrafts(run.queue);
 				this.references = [...draft.references, ...this.references];
 				this.post({ type: 'references', references: this.references });
 				this.post({ type: 'draft', text: draft.text });
 			} else {
-				await this.start(draft);
+				await this.startFirst(run.queue);
 			}
 		}
 	}

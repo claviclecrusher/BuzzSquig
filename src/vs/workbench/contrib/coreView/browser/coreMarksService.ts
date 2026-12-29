@@ -10,9 +10,11 @@ import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../ba
 import { themeColorFromId } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { Range } from '../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { ITextModel, MinimapPosition, OverviewRulerLane, TrackedRangeStickiness } from '../../../../editor/common/model.js';
+import { IModelContentChange } from '../../../../editor/common/model/mirrorTextModel.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
+import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { localize } from '../../../../nls.js';
@@ -23,7 +25,7 @@ import { registerColor } from '../../../../platform/theme/common/colorRegistry.j
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
+import { anchorOf, coreMarksPath, findMark, ICoreMark, ILines, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
 import { moveFromAgentFolder } from './agentFolder.js';
@@ -78,7 +80,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		this._register(this._fileService.onDidFilesChange(event => {
 			for (const folder of this._workspaceService.getWorkspace().folders) {
 				if (event.contains(this._fileOf(folder))) {
-					this._queue.queue(() => this._read(folder));
+					this._queue.queue(() => this._tryRead(folder));
 				}
 			}
 		}));
@@ -93,7 +95,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		this._register(this._textFileService.files.onDidSave(({ model }) => {
 			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
 			if (folder && this._marks.get().some(mark => isEqual(mark.uri, model.resource))) {
-				this._queue.queue(() => this._write(folder));
+				this._queue.queue(() => this._tryWrite(folder));
 			}
 		}));
 	}
@@ -115,23 +117,25 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			const model = reference.object.textEditorModel;
 			const start = Math.max(1, Math.min(startLine, model.getLineCount()));
 			const end = Math.max(start, Math.min(endLine, model.getLineCount()));
-			// Marks that touch the new one become part of it.
-			const joined = this._marks.get().filter(mark => isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= end && mark.endLine >= start);
-			const from = Math.min(start, ...joined.map(mark => mark.startLine));
-			const to = Math.max(end, ...joined.map(mark => mark.endLine));
-			const mark: IPlacedMark = {
-				id: generateUuid(),
-				uri,
-				path,
-				startLine: from,
-				endLine: to,
-				firstLine: anchorOf(model.getLineContent(from)),
-				lastLine: anchorOf(model.getLineContent(to)),
-				note: note ?? joined.find(mark => mark.note)?.note,
-				order: joined.find(mark => mark.order !== undefined)?.order,
-				isLost: false,
-			};
-			return await this._change(folder, marks => [...marks.filter(other => !joined.includes(other)), mark]);
+			return await this._change(folder, marks => {
+				// Marks that touch the new one become part of it.
+				const joined = marks.filter(mark => isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= end && mark.endLine >= start);
+				const from = Math.min(start, ...joined.map(mark => mark.startLine));
+				const to = Math.max(end, ...joined.map(mark => mark.endLine));
+				const mark: IPlacedMark = {
+					id: generateUuid(),
+					uri,
+					path,
+					startLine: from,
+					endLine: to,
+					firstLine: anchorOf(model.getLineContent(from)),
+					lastLine: anchorOf(model.getLineContent(to)),
+					note: note ?? joined.find(mark => mark.note)?.note,
+					order: joined.find(mark => mark.order !== undefined)?.order,
+					isLost: false,
+				};
+				return [...marks.filter(other => !joined.includes(other)), mark];
+			});
 		} finally {
 			reference.dispose();
 		}
@@ -189,13 +193,17 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 	/** Changes the marks and saves them. When that fails they are as before. */
 	private async _change(folder: IWorkspaceFolder, change: (marks: readonly IPlacedMark[]) => readonly IPlacedMark[]): Promise<boolean> {
 		return this._queue.queue(async () => {
-			const before = this._marks.get();
-			this._set(change(before));
+			let before: readonly IPlacedMark[] | undefined;
 			try {
-				await this._write(folder, true);
+				await this._read(folder);
+				before = this._marks.get();
+				this._set(change(before));
+				await this._write(folder);
 				return true;
 			} catch (error) {
-				this._set(before);
+				if (before) {
+					this._set(before);
+				}
 				this._notificationService.error(localize('notSaved', "The important code could not be saved: {0}", error instanceof Error ? error.message : String(error)));
 				return false;
 			}
@@ -219,8 +227,13 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			if (this._trustService.isWorkspaceTrusted()) {
 				await moveFromAgentFolder(folder.uri, this._fileService).catch(error => this._logService.warn('[coreView] could not move the files of .agent', error));
 			}
-			await this._read(folder);
+			await this._tryRead(folder);
 		})));
+	}
+
+	/** Without a connection, for example, what is known stays. */
+	private async _tryRead(folder: IWorkspaceFolder): Promise<void> {
+		await this._read(folder).catch(error => this._logService.warn('[coreView] could not read the marks', error));
 	}
 
 	private async _read(folder: IWorkspaceFolder): Promise<void> {
@@ -230,9 +243,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			text = (await this._fileService.readFile(this._fileOf(folder))).value.toString();
 		} catch (error) {
 			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
-				// For example a lost connection: what is known stays.
-				this._logService.warn('[coreView] could not read the marks', error);
-				return;
+				throw error;
 			}
 		}
 		const state = this._folders.get(key);
@@ -251,31 +262,39 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		}
 		this._folders.set(key, { text, isBroken });
 		const others = this._marks.get().filter(mark => !isEqualOrParent(mark.uri, folder.uri));
-		this._set([...others, ...marks.map(mark => ({ ...mark, uri: joinPath(folder.uri, mark.path), isLost: false }))]);
+		const known = new Map(this._marks.get().filter(mark => !others.includes(mark)).map(mark => [serializeMarks([mark]), mark.id]));
+		this._set([...others, ...marks.map(mark => {
+			// The same mark keeps its id, so that what is under way for it still finds it.
+			const key = serializeMarks([mark]);
+			const id = known.get(key) ?? mark.id;
+			known.delete(key);
+			return { ...mark, id, uri: joinPath(folder.uri, mark.path), isLost: false };
+		})]);
 	}
 
-	private async _write(folder: IWorkspaceFolder, mustSucceed = false): Promise<void> {
+	/** Saves what moved. When that fails it is saved with the next change. */
+	private async _tryWrite(folder: IWorkspaceFolder): Promise<void> {
+		try {
+			await this._read(folder);
+			if (!this._folders.get(folder.uri.toString())?.isBroken) {
+				await this._write(folder);
+			}
+		} catch (error) {
+			this._logService.warn('[coreView] could not save the marks', error);
+		}
+	}
+
+	/** Goes after `_read`: a git pull, for example, changes the file as well, and not every change of a file is told. */
+	private async _write(folder: IWorkspaceFolder): Promise<void> {
 		const key = folder.uri.toString();
 		const state = this._folders.get(key);
 		if (state?.isBroken) {
-			if (mustSucceed) {
-				throw new Error(localize('broken', "{0} is damaged. Repair or delete it first.", coreMarksPath));
-			}
-			return;
+			throw new Error(localize('broken', "{0} is damaged. Repair or delete it first.", coreMarksPath));
 		}
-		this._readDecorations();
 		const text = serializeMarks(this._marks.get().filter(mark => this._workspaceService.getWorkspaceFolder(mark.uri)?.uri.toString() === key));
-		if (text === state?.text) {
-			return;
-		}
-		try {
+		if (text !== state?.text) {
 			await this._fileService.writeFile(this._fileOf(folder), VSBuffer.fromString(text));
 			this._folders.set(key, { text, isBroken: false });
-		} catch (error) {
-			if (mustSucceed) {
-				throw error;
-			}
-			this._logService.warn('[coreView] could not save the marks', error);
 		}
 	}
 
@@ -291,7 +310,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			return path ? { ...mark, uri, path } : mark;
 		}));
 		for (const folder of this._workspaceService.getWorkspace().folders) {
-			this._queue.queue(() => this._write(folder));
+			this._queue.queue(() => this._tryWrite(folder));
 		}
 	}
 
@@ -319,25 +338,13 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 	/** Finds the marks of a loaded file in its text and lets them move with it. */
 	private _watch(model: ITextModel): void {
 		const key = model.uri.toString();
-		const missing = this._marks.get().filter(mark => mark.uri.toString() === key && !mark.isLost && !this._decorations.has(mark.id));
-		if (!missing.length) {
+		if (!this._marks.get().some(mark => mark.uri.toString() === key)) {
 			return;
 		}
-		const lines = model.getLinesContent();
-		const found = new Map(missing.map(mark => [mark.id, findMark(mark, lines)]));
-		for (const [id, range] of found) {
-			if (range) {
-				const [decoration] = model.deltaDecorations([], [{ range: new Range(range.startLine, 1, range.endLine, model.getLineMaxColumn(range.endLine)), options: markDecoration }]);
-				this._decorations.set(id, { model, id: decoration });
-			}
-		}
-		this._marks.set(this._marks.get().map(mark => {
-			const range = found.get(mark.id);
-			return range ? { ...mark, ...range } : found.has(mark.id) ? { ...mark, isLost: true } : mark;
-		}), undefined);
+		this._find(model);
 		if (!this._models.has(key)) {
 			const store = new DisposableStore();
-			store.add(model.onDidChangeContent(() => this._readDecorations()));
+			store.add(model.onDidChangeContent(event => this._onDidChangeContent(model, event)));
 			store.add(toDisposable(() => {
 				for (const [id, decoration] of [...this._decorations]) {
 					if (decoration.model === model) {
@@ -346,6 +353,54 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 				}
 			}));
 			this._models.set(key, store);
+		}
+	}
+
+	/** Finds the marks that have no place in the text yet, or lost it. */
+	private _find(model: ITextModel): void {
+		const key = model.uri.toString();
+		const missing = this._marks.get().filter(mark => mark.uri.toString() === key && !this._decorations.has(mark.id));
+		if (!missing.length) {
+			return;
+		}
+		const lines = model.getLinesContent();
+		const found = new Map(missing.map(mark => [mark.id, findMark(mark, lines)]));
+		for (const [id, range] of found) {
+			if (range) {
+				this._place(model, id, range);
+			}
+		}
+		if (missing.some(mark => !mark.isLost || found.get(mark.id))) {
+			this._marks.set(this._marks.get().map(mark => found.has(mark.id) ? { ...mark, ...found.get(mark.id), isLost: !found.get(mark.id) } : mark), undefined);
+		}
+	}
+
+	private _place(model: ITextModel, id: string, { startLine, endLine }: ILines): void {
+		const old = this._decorations.get(id);
+		const [decoration] = model.deltaDecorations(old ? [old.id] : [], [{ range: new Range(startLine, 1, endLine, model.getLineMaxColumn(endLine)), options: markDecoration }]);
+		this._decorations.set(id, { model, id: decoration });
+	}
+
+	private _onDidChangeContent(model: ITextModel, { changes }: IModelContentChangedEvent): void {
+		for (const mark of this._marks.get()) {
+			const decoration = this._decorations.get(mark.id);
+			const change = decoration?.model === model ? changes.find(({ range }) => isAround(range, mark)) : undefined;
+			if (!decoration || !change) {
+				continue;
+			}
+			// The decoration cannot tell where the code is in a text that replaced more than it, or that it is gone.
+			const start = changes.reduce((offset, other) => other.rangeOffset < change.rangeOffset ? offset + other.text.length - other.rangeLength : offset, change.rangeOffset);
+			const place = findMark(mark, model.getLinesContent()) ?? replacedLines(mark, change, model.getPositionAt(start).lineNumber, model.getPositionAt(start + change.text.length).lineNumber);
+			if (place) {
+				this._place(model, mark.id, place);
+			} else {
+				model.deltaDecorations([decoration.id], []);
+				this._decorations.delete(mark.id);
+			}
+		}
+		this._readDecorations();
+		if (changes.some(({ range, text }) => range.startLineNumber !== range.endLineNumber || text.includes('\n'))) {
+			this._find(model);
 		}
 	}
 
@@ -370,4 +425,19 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			this._marks.set(marks, undefined);
 		}
 	}
+}
+
+/** Whether a change took away all lines of a mark and more. */
+function isAround(range: IRange, { startLine, endLine }: ILines): boolean {
+	return range.startLineNumber < startLine && range.endLineNumber >= endLine || range.startLineNumber === startLine && range.startColumn === 1 && range.endLineNumber > endLine;
+}
+
+/** The new lines of a change that replaced the lines of a mark and none around them. `first` and `last` are where its text starts and ends. */
+function replacedLines({ startLine, endLine }: ILines, { range, text }: IModelContentChange, first: number, last: number): ILines | undefined {
+	const isAfterBreak = range.startLineNumber === startLine - 1 && /^\r?\n/.test(text);
+	const isBeforeBreak = range.endLineNumber === endLine + 1 && range.endColumn === 1 && text.endsWith('\n');
+	if (!text.trim() || !isAfterBreak && range.startLineNumber !== startLine || !isBeforeBreak && range.endLineNumber !== endLine) {
+		return undefined;
+	}
+	return { startLine: isAfterBreak ? first + 1 : first, endLine: isBeforeBreak ? last - 1 : last };
 }

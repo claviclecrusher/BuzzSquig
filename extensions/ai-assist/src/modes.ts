@@ -34,6 +34,8 @@ const riskyUses: readonly RegExp[] = [
 	/\bgit\b.*\s(?:push|clean|restore|rebase|filter-branch|filter-repo|gc|prune|update-ref)\b/,
 	/\bgit\b.*\sreset\b.*\s--(?:hard|merge|keep)\b/,
 	/\bgit\b.*\s(?:checkout|switch)\b.*\s(?:--(?:\s|$)|\.(?:\s|$)|-f\b|--force\b|--discard-changes\b)/,
+	// `git checkout a.py` and `git checkout HEAD src` throw away what is not committed, unlike `git checkout main`.
+	/\bgit\b[^;&|]*\scheckout\b(?![^;&|]*\s(?:-[bBt]|--orphan|--track)\b)(?:\s+-[-\w=]+)*\s+(?!-)(?:[^\s;&|]+\s+(?!\d?>)[^\s;&|<-]|[^\s;&|]*(?:\/|\.(?!\d)\w+)(?:[\s;&|"']|$))/,
 	/\bgit\b.*\s(?:branch|tag)\b.*\s(?:-[a-zA-Z]*[dD]\b|--delete\b)/,
 	/\bgit\b.*\sstash\s+(?:drop|clear)\b/,
 	/\bgit\b.*\sworktree\s+remove\b/,
@@ -44,8 +46,18 @@ const riskyUses: readonly RegExp[] = [
 	/\bterraform\b.*\s(?:apply|destroy)\b/,
 	/\bgh\b.*\s(?:api|merge|create|delete|close|edit)\b/,
 	/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|/i,
+	// The same without a pipe, or by way of a file.
+	/(?:\b(?:bash|sh|zsh|eval|source|python\d?|node|iex)\b|(?:^|\s)\.\s).*[<$]\(\s*(?:curl|wget)\b/,
+	/\b(?:curl|wget)\b.*?([\w.-]+\.(?:sh|py|js|ps1))\b.*[;&|].*\b(?:bash|sh|zsh|source|python\d?|node|chmod)\b[^;&|]*\1/,
+	// Ends what the user left running, such as a training
+	/\btmux\b.*\skill-/,
+	/\bscreen\b.*\s-X\s+(?:quit|kill)\b/,
+	/\bfuser\b.*\s-\w*k/,
+	/\b(?:conda|mamba|micromamba)\b.*\s(?:env\s+remove\b|remove\b.*\s--all\b)/,
+	/\b(?:hf|huggingface-cli)\b.*\s(?:upload|upload-large-folder|delete)\b/,
+	/\b(?:aws|gcloud|gsutil|az)\b.*[\s-]delete\b/,
 	/\b(?:drop|truncate)\s+(?:table|database|schema)\b/i,
-	/\b(?:rmtree|rmSync|unlinkSync|rmdirSync)\b|\bos\.(?:remove|unlink|rmdir|removedirs)\b/,
+	/\b(?:rmtree|rmSync|unlinkSync|rmdirSync)\b|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\.(?:rm|unlink|rmdir)\s*\(|(?:::|\.)Delete\(/,
 ];
 
 /**

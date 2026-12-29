@@ -15,6 +15,8 @@ export const providerNames: Record<Provider, string> = { claude: 'Claude', opena
 /** What a model is picked for. The choice is remembered per purpose. */
 export type Purpose = 'chat' | 'edit' | 'completion';
 
+const purposes: readonly Purpose[] = ['chat', 'edit', 'completion'];
+
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** A model the user can pick: one model of one connection. */
@@ -149,7 +151,9 @@ export class Settings {
 		try {
 			models = await this.listServerModels(baseUrl, await this.key('local'));
 		} catch {
-			// No local server running: it offers no models.
+			// No local server running: it offers no models. Those in use stay, or the chat would send the code to another provider.
+			const inUse = purposes.map(purpose => this.context.globalState.get<string>(rememberedName(purpose), ''));
+			models = [...new Set(inUse.filter(id => id.startsWith('local:')).map(id => id.slice('local:'.length)))];
 		}
 		this.localModels = { at: Date.now(), baseUrl, models };
 		return models;
