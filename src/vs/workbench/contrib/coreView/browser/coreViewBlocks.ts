@@ -24,7 +24,7 @@ import { ITextFileService } from '../../../services/textfile/common/textfiles.js
 import { lineAddDecoration, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
 import { IContainer } from '../common/structure.js';
-import { fileName, ICoreNode, ISymbolEntry } from '../common/symbolMap.js';
+import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
 import { CoreViewCodeEditor } from './coreViewCodeEditor.js';
 
@@ -47,6 +47,10 @@ export interface IBlock {
 	readonly node: ICoreNode;
 	readonly regions: readonly ICoreRegion[];
 	readonly notes: readonly ICoreNote[];
+	/** What changes of the AI that wait for review add and remove, by the ids of classes and functions. */
+	readonly changes: ReadonlyMap<string, StructureChange>;
+	/** The ids of those that only have other content. */
+	readonly edited: ReadonlySet<string>;
 	readonly showsAllMembers: boolean;
 	/** The ids of what is selected or connected to that: members, or the block itself. */
 	readonly selected: string | undefined;
@@ -70,6 +74,8 @@ export interface IRegionHost {
 export interface IBlockHost extends IRegionHost {
 	/** Shows the calls of a class or, with `member`, of one of its functions. */
 	select(id: string, member?: string): void;
+	/** Opens the change that removes the code. The line is the one from before. */
+	openRemoved(uri: URI, line: number): void;
 	toggleMembers(id: string): void;
 	/** The height of the code of a region, as far as it is known. */
 	editorHeight(region: ICoreRegion): number;
@@ -79,11 +85,17 @@ export interface IBlockHost extends IRegionHost {
 const headHeight = ({ node }: IBlock) => node.kind === 'class' ? headerHeight + (node.otherBases.length ? subtitleHeight : 0) : padding;
 
 function membersOf(block: IBlock): readonly ISymbolEntry[] {
-	return block.showsAllMembers ? block.node.members : block.node.members.slice(0, maxMembers);
+	const { node, changes, edited, showsAllMembers } = block;
+	return showsAllMembers ? node.members : node.members.filter(({ id }, index) => index < maxMembers || !node.change && (changes.has(id) || edited.has(id)));
+}
+
+/** Whether there is a row to show more or fewer. */
+function hasMore(block: IBlock): boolean {
+	return block.showsAllMembers ? block.node.members.length > maxMembers : membersOf(block).length < block.node.members.length;
 }
 
 export function sizeOf(block: IBlock, host: IBlockHost): { width: number; height: number } {
-	const more = block.node.members.length > maxMembers ? 1 : 0;
+	const more = hasMore(block) ? 1 : 0;
 	return {
 		width: block.regions.length ? codeWidth : plainWidth,
 		height: headHeight(block) + (membersOf(block).length + more + block.notes.length) * rowHeight + padding
@@ -93,8 +105,12 @@ export function sizeOf(block: IBlock, host: IBlockHost): { width: number; height
 
 /** How far below the top of the block a member is; the name of the class without one. */
 export function rowOf(block: IBlock, member: string | undefined): number {
-	const index = block.node.members.findIndex(({ id }) => id === member);
-	return index < 0 ? headerHeight / 2 + 2 : headHeight(block) + (Math.min(index, membersOf(block).length) + 0.5) * rowHeight;
+	if (!block.node.members.some(({ id }) => id === member)) {
+		return headerHeight / 2 + 2;
+	}
+	const shown = membersOf(block);
+	const index = shown.findIndex(({ id }) => id === member);
+	return headHeight(block) + ((index < 0 ? shown.length : index) + 0.5) * rowHeight;
 }
 
 /** The height the code of a region needs before its editor is there to tell. */
@@ -150,11 +166,13 @@ export class BlockView extends Disposable {
 		this.domNode.setAttribute('aria-label', node.kind === 'class' ? node.name : localize('functionsOf', "Functions of {0}", node.name));
 		this.domNode.classList.toggle('is-file', node.kind === 'file');
 		this.domNode.classList.toggle('has-code', !!block.regions.length);
+		setChange(this.domNode, node.change ?? (block.edited.has(node.id) ? 'edited' : undefined));
+		const openCode = (line: number, change: StructureChange | undefined) => change === 'removed' ? this._host.openRemoved(uri, line) : this._host.openCode(uri, line);
 
 		if (node.kind === 'class') {
 			const header = append(this._top, $('.core-block-header'));
-			this._selectButton(header, 'name', node.name, this.domNode, localize('selectClass', "Show what {0} calls and what calls it", node.name), undefined, uri, node.startLine);
-			this._openButton(header, node.name, uri, node.startLine);
+			this._selectButton(header, 'name', node.name, this.domNode, withChange(localize('selectClass', "Show what {0} calls and what calls it", node.name), node.change), undefined, () => openCode(node.startLine, node.change));
+			this._openButton(header, node.name, () => openCode(node.startLine, node.change));
 			if (node.otherBases.length) {
 				append(this._top, $('.core-block-subtitle')).textContent = node.otherBases.join(' · ');
 			}
@@ -162,17 +180,19 @@ export class BlockView extends Disposable {
 
 		for (const member of membersOf(block)) {
 			const row = append(this._top, $('.core-block-row'));
+			const change = node.change ?? block.changes.get(member.id);
+			setChange(row, node.change ? undefined : change ?? (block.edited.has(member.id) ? 'edited' : undefined));
 			const name = member.name.slice(member.name.lastIndexOf('.') + 1);
 			const label = name || localize('outerCode', "Code outside of functions");
-			this._selectButton(row, name ? 'member' : 'member.outer', label, row, localize('selectMember', "Show what {0} calls and what calls it", label), member.id, uri, member.startLine);
-			this._openButton(row, label, uri, member.startLine);
-			if (name) {
+			this._selectButton(row, name ? 'member' : 'member.outer', label, row, withChange(localize('selectMember', "Show what {0} calls and what calls it", label), change), member.id, () => openCode(member.startLine, change));
+			this._openButton(row, label, () => openCode(member.startLine, change));
+			if (name && change !== 'removed') {
 				const mark = this._button(row, 'mark', '', localize('markMember', "Mark {0} as important code", member.name), () => this._marksService.add(uri, member.startLine, member.endLine));
 				mark.append(renderIcon(Codicon.starEmpty));
 			}
 		}
-		if (node.members.length > maxMembers) {
-			const label = block.showsAllMembers ? localize('fewer', "Show fewer") : localize('more', "{0} more", node.members.length - maxMembers);
+		if (hasMore(block)) {
+			const label = block.showsAllMembers ? localize('fewer', "Show fewer") : localize('more', "{0} more", node.members.length - membersOf(block).length);
 			this._button(append(this._top, $('.core-block-row')), 'more', label, undefined, () => this._host.toggleMembers(node.id));
 		}
 		for (const note of block.notes) {
@@ -214,15 +234,15 @@ export class BlockView extends Disposable {
 	}
 
 	/** A click selects, a double click opens the code. */
-	private _selectButton(parent: HTMLElement, kind: string, label: string, node: HTMLElement, tip: string, member: string | undefined, uri: URI, line: number): void {
+	private _selectButton(parent: HTMLElement, kind: string, label: string, node: HTMLElement, tip: string, member: string | undefined, openCode: () => void): void {
 		const id = this._block!.node.id;
 		const button = this._button(parent, kind, label, tip, () => this._host.select(id, member));
 		this._selectable.push({ id: member ?? id, node, button });
-		this._content.add(addDisposableListener(button, EventType.DBLCLICK, () => this._host.openCode(uri, line)));
+		this._content.add(addDisposableListener(button, EventType.DBLCLICK, openCode));
 	}
 
-	private _openButton(parent: HTMLElement, name: string, uri: URI, line: number): void {
-		this._button(parent, 'open', '', localize('openInEditor', "Open {0} in the editor view", name), () => this._host.openCode(uri, line)).append(renderIcon(Codicon.goToFile));
+	private _openButton(parent: HTMLElement, name: string, openCode: () => void): void {
+		this._button(parent, 'open', '', localize('openInEditor', "Open {0} in the editor view", name), openCode).append(renderIcon(Codicon.goToFile));
 	}
 
 	private _button(parent: HTMLElement, kind: string, label: string, tip: string | undefined, run: () => void): HTMLButtonElement {
@@ -235,6 +255,11 @@ export interface IContainerBlock {
 	readonly container: IContainer;
 	readonly isOpen: boolean;
 	readonly isRelated: boolean;
+	/** Of the whole file. */
+	readonly change: StructureChange | undefined;
+	/** How many classes and functions in it changes of the AI that wait for review add and remove. */
+	readonly added: number;
+	readonly removed: number;
 	/** How much of the code that would be shown is in it. */
 	readonly important: number;
 	readonly aiChanges: number;
@@ -265,9 +290,9 @@ export class ContainerView extends Disposable {
 
 	update(block: IContainerBlock): void {
 		this._block = block;
-		const { container, isOpen, important, aiChanges, uncommitted } = block;
+		const { container, isOpen, change, added, removed, important, aiChanges, uncommitted } = block;
 		this.domNode.classList.toggle('is-related', block.isRelated);
-		const shown = JSON.stringify([container, isOpen, important, aiChanges, uncommitted]);
+		const shown = JSON.stringify([container, isOpen, change, added, removed, important, aiChanges, uncommitted]);
 		if (shown === this._shown) {
 			return;
 		}
@@ -278,6 +303,7 @@ export class ContainerView extends Disposable {
 		this.domNode.setAttribute('aria-label', container.name);
 		this.domNode.classList.toggle('is-open', isOpen);
 		this.domNode.classList.toggle('is-file', container.kind === 'file');
+		setChange(this.domNode, change);
 		const header = append(this.domNode, $('.core-container-header'));
 		const tip = isOpen ? localize('foldContainer', "Fold {0}", container.name) : localize('unfoldContainer', "Unfold {0}", container.name);
 		const name = addButton(header, 'name', container.name, tip, () => this._host.toggle(container.id), this._content, this._hoverService);
@@ -292,6 +318,12 @@ export class ContainerView extends Disposable {
 		if (!isOpen) {
 			const line = append(this.domNode, $('.core-container-subtitle'));
 			append(line, $('span')).textContent = summaryOf(container);
+			if (added) {
+				append(line, $('span.tag.added', { title: localize('addedInside', "Added by the AI, waits for review") })).textContent = `+${added}`;
+			}
+			if (removed) {
+				append(line, $('span.tag.removed', { title: localize('removedInside', "Removed by the AI, waits for review") })).textContent = `\u2212${removed}`;
+			}
 			if (important) {
 				const mark = append(line, $('span.tag.important', { title: localize('importantInside', "Important code") }));
 				mark.append(renderIcon(Codicon.starFull), String(important));
@@ -309,6 +341,17 @@ export class ContainerView extends Disposable {
 		this.domNode.remove();
 		super.dispose();
 	}
+}
+
+function setChange(node: HTMLElement, change: StructureChange | 'edited' | undefined): void {
+	node.classList.toggle('is-added', change === 'added');
+	node.classList.toggle('is-removed', change === 'removed');
+	node.classList.toggle('is-edited', change === 'edited');
+}
+
+function withChange(tip: string, change: StructureChange | undefined): string {
+	return change === 'added' ? localize('addedTip', "{0}. Added by the AI, waits for review.", tip)
+		: change === 'removed' ? localize('removedTip', "{0}. Removed by the AI, waits for review.", tip) : tip;
 }
 
 function summaryOf({ kind, files, classes, functions }: IContainer): string {
@@ -353,6 +396,7 @@ export function addButton(parent: HTMLElement, kind: string, label: string, tip:
 
 function isSameBlock(a: IBlock, b: IBlock): boolean {
 	return a.node === b.node && a.showsAllMembers === b.showsAllMembers
+		&& [a.node, ...a.node.members].every(({ id }) => a.edited.has(id) === b.edited.has(id))
 		&& a.notes.length === b.notes.length && a.notes.every((note, index) => note === b.notes[index])
 		&& a.regions.length === b.regions.length && a.regions.every((region, index) => region === b.regions[index]);
 }

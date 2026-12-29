@@ -29,12 +29,13 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { ILayout, IPlacedNode, IRoute, layoutNested, Point, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { Direction, ILayout, IPlacedNode, IRoute, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
-import { buildCoreGraph, CoreGraph, fileName, ICoreCall } from '../common/symbolMap.js';
+import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
+import { CoreChanges } from './coreChanges.js';
 import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
@@ -51,11 +52,15 @@ const relationLayer = 1000;
 const blockLayer = 1001;
 const selectionLayer = 1002;
 const relationsKey = 'coreView.showsRelations';
+const directionKey = 'coreView.direction';
+/** The height that a closed block has for each line at its side. */
+const lineHeight = 18;
 
 interface ILine {
 	readonly kind: 'call' | 'has' | 'inherits';
 	readonly route: IRoute;
 	readonly label: string;
+	readonly change?: StructureChange;
 	/** The blocks at this depth hide the line, those around them do not. */
 	readonly depth: number;
 }
@@ -78,10 +83,11 @@ export class CoreViewPane extends EditorPane {
 	private _overflow!: HTMLElement;
 
 	private readonly _data = this._register(new MutableDisposable<DisposableStore>());
+	private _changes: CoreChanges | undefined;
 	private _regions: CoreRegions | undefined;
 	private _graph = CoreGraph.empty;
 	private _structure = new Structure(CoreGraph.empty, () => undefined);
-	private _graphKey: { readonly files: unknown; readonly shown: string } | undefined;
+	private _graphKey: { readonly structure: unknown; readonly shown: string } | undefined;
 	/** The folders and files that are open. */
 	private _open = new Set<string>();
 	/** The user chose what is open; a map that comes later does not change it. */
@@ -90,13 +96,14 @@ export class CoreViewPane extends EditorPane {
 	/** The class or function whose calls are shown one by one. */
 	private _selected: { readonly node: string; readonly member?: string } | undefined;
 	private _showsRelations: boolean;
+	private _direction: Direction;
 	private readonly _allMembers = new Set<string>();
 	private readonly _heights = new Map<string, number>();
 
 	private _blocks = new Map<string, IBlock>();
 	private _containers = new Map<string, IContainerBlock>();
 	private _lines: readonly ILine[] = [];
-	private _selectedLines: readonly (readonly Point[])[] = [];
+	private _selectedLines: readonly { readonly points: readonly Point[]; readonly change?: StructureChange }[] = [];
 	private _layout: ILayout = { nodes: new Map(), width: 0, height: 0 };
 	private readonly _views = this._register(new DisposableMap<string, BlockView>());
 	private readonly _containerViews = this._register(new DisposableMap<string, ContainerView>());
@@ -128,12 +135,17 @@ export class CoreViewPane extends EditorPane {
 	) {
 		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
+		this._direction = _storageService.get(directionKey, StorageScope.PROFILE) === 'down' ? 'down' : 'right';
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
 			editorWidth: blockEditorWidth,
 			maxEditorHeight,
 			openCode: (uri, line) => this._openCode(uri, line),
+			openRemoved: (uri, line) => {
+				const hunk = this._reviewService.getFile(uri)?.hunks.get().find(({ original }) => original.contains(line));
+				this._openCode(uri, hunk?.modified.startLineNumber ?? 1);
+			},
 			toggle: id => {
 				const open = new Set(this._open);
 				if (!open.delete(id)) {
@@ -173,7 +185,7 @@ export class CoreViewPane extends EditorPane {
 		this._content = append(this._canvas, $('.core-view-content'));
 		this._selectionSvg = this._createSvg(selectionLayer);
 		this._selectionSvg.append(this._marker('core-view-call', 'M3 1L13 6L3 11Z', 12), this._marker('core-view-has', 'M1 6L7 2L13 6L7 10Z'), this._marker('core-view-inherits', 'M1 6L12 1L12 11Z'));
-		this._selectionSvg.append(this._marker('core-view-selected-call', 'M3 1L13 6L3 11Z', 12));
+		this._selectionSvg.append(...['selected-call', 'added', 'removed'].map(kind => this._marker(`core-view-${kind}`, 'M3 1L13 6L3 11Z', 12)));
 		this._selectionSvg.classList.add('of-selection');
 		// Lists and hovers of the code editors. Not in the zoomed part, where they would be misplaced.
 		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
@@ -267,12 +279,13 @@ export class CoreViewPane extends EditorPane {
 	private _start(): void {
 		const store = new DisposableStore();
 		this._data.value = store;
-		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, false));
+		this._changes = store.add(this._instantiationService.createInstance(CoreChanges));
+		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, false, this._changes));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
 			this._symbolMapService.state.read(reader);
-			this._symbolMapService.files.read(reader);
-			this._symbolMapService.calls.read(reader);
+			this._changes?.structure.read(reader);
+			this._changes?.edited.read(reader);
 			this._reviewService.pendingFiles.read(reader);
 			this._zoom.read(reader);
 			this._schedule();
@@ -383,6 +396,8 @@ export class CoreViewPane extends EditorPane {
 		const notes = this._regions?.notes ?? [];
 		this._updateGraph(regions, notes);
 		const { _graph: graph } = this;
+		const changes = this._changes?.structure.get().changes ?? new Map<string, StructureChange>();
+		const edited = this._changes?.edited.get() ?? new Set<string>();
 
 		const structure = this._structure;
 		if (!this._isChosen) {
@@ -404,6 +419,7 @@ export class CoreViewPane extends EditorPane {
 
 		const regionsOf = groupByShown(regions.filter(region => graph.nodes.has(this._nodeOf(region))), region => shownFor(this._nodeOf(region)));
 		const notesOf = groupByShown(notes.filter(note => graph.nodes.has(note.nodeId)), note => shownFor(note.nodeId));
+		const changesOf = this._countChanges(shownFor);
 		this._blocks = new Map();
 		this._containers = new Map();
 		for (const id of structure.shown(this._open)) {
@@ -414,6 +430,9 @@ export class CoreViewPane extends EditorPane {
 					container,
 					isOpen: this._open.has(id),
 					isRelated: related.has(id),
+					change: container.kind === 'file' ? changes.get(container.uri) : undefined,
+					added: changesOf.get(id)?.added ?? 0,
+					removed: changesOf.get(id)?.removed ?? 0,
 					important: inside.filter(region => region.marks.length).length,
 					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0) + (notesOf.get(id) ?? []).filter(note => note.cells).length,
 					uncommitted: inside.filter(region => region.own.length).length,
@@ -423,6 +442,8 @@ export class CoreViewPane extends EditorPane {
 					node: graph.nodes.get(id)!,
 					regions: regionsOf.get(id) ?? [],
 					notes: notesOf.get(id) ?? [],
+					changes,
+					edited,
 					showsAllMembers: this._allMembers.has(id),
 					selected,
 					related,
@@ -433,23 +454,36 @@ export class CoreViewPane extends EditorPane {
 		const before = this._layout;
 		const zoom = this._zoom.get();
 		// By all calls, so that the blocks stay where they are when something is selected.
+		const direction = this._direction;
+		const allCalls = callLines(graph.calls.map(call => ({ ...call, change: undefined })), structure, shownFor);
+		const outgoing = groupByShown(allCalls, ({ from }) => from);
+		const incoming = groupByShown(allCalls, ({ to }) => to);
+		const sizeOfContainer = (id: string) => direction === 'down' ? containerSize : {
+			width: containerSize.width,
+			height: Math.max(containerSize.height, (Math.max(outgoing.get(id)?.length ?? 0, incoming.get(id)?.length ?? 0) + 1) * lineHeight),
+		};
 		this._layout = layoutNested(
 			structure.tops,
 			id => this._open.has(id) ? structure.containers.get(id)?.children : undefined,
-			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : containerSize,
-			callLines(graph.calls, structure, shownFor),
-			this._dimension.width / zoom - 2 * margin,
+			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : sizeOfContainer(id),
+			allCalls,
+			(direction === 'down' ? this._dimension.width : this._scroller.clientHeight) / zoom - 2 * margin,
+			direction,
 		);
 		const relations = this._showsRelations ? graph.edges.filter(edge => this._blocks.has(edge.from) && this._blocks.has(edge.to)) : [];
-		const calls = callLines(rest, structure, shownFor);
-		const routes = routeLines([...calls, ...relations], this._layout.nodes);
+		// What changes is over the rest.
+		const calls = callLines(rest, structure, shownFor).sort((a, b) => Number(!!a.change) - Number(!!b.change));
+		const routes = routeLines([...calls, ...relations], this._layout.nodes, direction);
 		this._lines = [
-			...calls.map(({ from, count }, index): ILine => ({ kind: 'call', route: routes[index], label: String(count), depth: structure.depthOf(from) })),
+			...calls.map(({ from, count, change }, index): ILine => ({ kind: 'call', route: routes[index], label: `${change === 'added' ? '+' : change === 'removed' ? '\u2212' : ''}${count}`, change, depth: structure.depthOf(from) })),
 			...relations.map(({ kind, label }, index): ILine => ({ kind, route: routes[calls.length + index], label, depth: relationDepth })),
 		];
-		this._selectedLines = single.map(({ from, to, fromMember, toMember }, index) => {
+		const obstacles = [...this._layout.nodes.values()].filter(({ id }) => !this._open.has(id));
+		this._selectedLines = single.map(({ from, to, fromMember, toMember, change }, index) => {
 			const row = (id: string, member: string | undefined) => this._blocks.has(id) ? rowOf(this._blocks.get(id)!, member) : 20;
-			return routeRows(this._layout.nodes.get(from)!, row(from, fromMember), this._layout.nodes.get(to)!, row(to, toMember), index);
+			const [start, stop] = [this._layout.nodes.get(from)!, this._layout.nodes.get(to)!];
+			const [startRow, stopRow] = [row(from, fromMember), row(to, toMember)];
+			return { points: direction === 'down' ? routeRows(start, startRow, stop, stopRow, index) : routeAcross(start, startRow, stop, stopRow, index, obstacles), change };
 		});
 		const depth = Math.max(0, ...this._lines.map(line => line.depth === relationDepth ? 0 : line.depth));
 		while (this._svgs.length <= depth + 1) {
@@ -465,6 +499,25 @@ export class CoreViewPane extends EditorPane {
 				this._heights.delete(id);
 			}
 		}
+	}
+
+	/** How many classes and functions are added and removed in each block. A class counts as one, with all that is in it. */
+	private _countChanges(shownFor: (node: string) => string): Map<string, { added: number; removed: number }> {
+		const counts = new Map<string, { added: number; removed: number }>();
+		const changes = this._changes?.structure.get().changes;
+		if (!changes?.size) {
+			return counts;
+		}
+		for (const node of this._graph.nodes.values()) {
+			const changed = node.kind === 'class' && node.change ? [node.change] : node.members.flatMap(({ id }) => changes.get(id) ?? []);
+			if (changed.length) {
+				const shown = shownFor(node.id);
+				const count = counts.get(shown) ?? { added: 0, removed: 0 };
+				counts.set(shown, count);
+				changed.forEach(change => count[change]++);
+			}
+		}
+		return counts;
 	}
 
 	/** The block for a region. The symbol map can be older than the region. */
@@ -489,26 +542,29 @@ export class CoreViewPane extends EditorPane {
 				continue;
 			}
 			const [from, to] = [shownFor(call.from), shownFor(call.to)];
-			const shown: ICoreCall = { from, to, count: call.count, fromMember: from === call.from ? call.fromMember : undefined, toMember: to === call.to ? call.toMember : undefined };
+			const shown: ICoreCall = { from, to, count: call.count, change: call.change, fromMember: from === call.from ? call.fromMember : undefined, toMember: to === call.to ? call.toMember : undefined };
 			if (from === to && shown.fromMember === shown.toMember) {
 				continue;
 			}
-			single.set([from, shown.fromMember, to, shown.toMember].join('\n'), shown);
+			single.set([from, shown.fromMember, to, shown.toMember, call.change].join('\n'), shown);
 			related.add(isFrom ? shown.toMember ?? to : shown.fromMember ?? from);
 		}
 		return { selected: selection.member ?? selection.node, single: [...single.values()], related, rest };
 	}
 
 	private _updateGraph(regions: readonly ICoreRegion[], notes: readonly ICoreNote[]): void {
-		const files = this._symbolMapService.files.get();
+		const structure = this._changes?.structure.get();
+		if (!structure) {
+			return;
+		}
 		const alsoShown = new Set([...regions, ...notes].filter(({ nodeId, uri }) => nodeId === uri.toString()).map(({ nodeId }) => nodeId));
 		const shown = [...alsoShown].sort().join('\n');
-		if (this._graphKey?.files === files && this._graphKey.shown === shown) {
+		if (this._graphKey?.structure === structure && this._graphKey.shown === shown) {
 			return;
 		}
 		const isFirst = !this._graph.nodes.size;
-		this._graphKey = { files, shown };
-		this._graph = buildCoreGraph(files, this._symbolMapService.calls.get(), alsoShown);
+		this._graphKey = { structure, shown };
+		this._graph = buildCoreGraph(structure.files, structure.calls, alsoShown, structure.changes);
 		this._structure = new Structure(this._graph, file => {
 			const folder = this._workspaceService.getWorkspaceFolder(URI.parse(file));
 			return folder ? { uri: folder.uri.toString(), name: folder.name } : undefined;
@@ -672,22 +728,22 @@ export class CoreViewPane extends EditorPane {
 			create(svg, 'path', { d: points.map(([x, y], index) => `${index ? 'L' : 'M'}${x + margin} ${y + margin}`).join(''), ...attributes });
 			return true;
 		};
-		for (const { kind, route, label, depth } of this._lines) {
+		for (const { kind, route, label, depth, change } of this._lines) {
 			const svg = this._svgs[depth + 1];
-			if (!draw(svg, route.points, { class: `core-line ${kind}`, [kind === 'call' ? 'marker-end' : 'marker-start']: `url(#core-view-${kind})` }) || !label) {
+			if (!draw(svg, route.points, { class: `core-line ${kind} ${change ?? ''}`, [kind === 'call' ? 'marker-end' : 'marker-start']: `url(#core-view-${change ?? kind})` }) || !label) {
 				continue;
 			}
 			const [x, y] = [route.label[0] + margin, route.label[1] + margin];
 			if (kind === 'call') {
 				const width = 10 + 6.5 * label.length;
-				create(svg, 'rect', { class: 'count', x: x - width / 2, y: y - 8, width, height: 16, rx: 8 });
-				create(svg, 'text', { class: 'count', x, y: y + 4 }).textContent = label;
+				create(svg, 'rect', { class: `count ${change ?? ''}`, x: x - width / 2, y: y - 8, width, height: 16, rx: 8 });
+				create(svg, 'text', { class: `count ${change ?? ''}`, x, y: y + 4 }).textContent = label;
 			} else {
 				create(svg, 'text', { x: x + 6, y }).textContent = label.length > maxLabelLength ? `${label.slice(0, maxLabelLength - 1)}…` : label;
 			}
 		}
-		for (const points of this._selectedLines) {
-			draw(this._selectionSvg, points, { class: 'core-line', 'marker-end': 'url(#core-view-selected-call)' });
+		for (const { points, change } of this._selectedLines) {
+			draw(this._selectionSvg, points, { class: `core-line ${change ?? ''}`, 'marker-end': `url(#core-view-${change ?? 'selected-call'})` });
 		}
 	}
 
@@ -736,6 +792,12 @@ export class CoreViewPane extends EditorPane {
 					this._schedule();
 				}, store, this._hoverService).disabled = !this._isChosen;
 			}
+			const isDown = this._direction === 'down';
+			iconButton(depth, isDown ? Codicon.arrowDown : Codicon.arrowRight, isDown ? localize('goRight', "Arrange from Left to Right") : localize('goDown', "Arrange from Top to Bottom"), () => {
+				this._direction = isDown ? 'right' : 'down';
+				this._storageService.store(directionKey, this._direction, StorageScope.PROFILE, StorageTarget.USER);
+				this._schedule();
+			}, store, this._hoverService);
 			const relations = addButton(append(this._toolbar, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
 				this._showsRelations = !this._showsRelations;
 				this._storageService.store(relationsKey, this._showsRelations, StorageScope.PROFILE, StorageTarget.USER);

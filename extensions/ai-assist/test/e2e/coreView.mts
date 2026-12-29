@@ -192,6 +192,17 @@ const mock = await startMockServer({
 			[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.SiLU()', replace: 'self.act = nn.GELU()', reason: 'GELU is what the paper uses' } }],
 			[{ text: 'Changed.' }],
 		],
+		'Use flash attention': [
+			[
+				{ tool: 'propose_edit', input: { path: 'model.py', find: files['model.py'].slice(files['model.py'].indexOf('class LayerNorm'), files['model.py'].indexOf('class CausalSelfAttention')), replace: '', reason: 'RMSNorm takes its place' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: 'class GPT(nn.Module):', replace: 'class RMSNorm(nn.Module):\n    def forward(self, x):\n        return x\n\n\nclass GPT(nn.Module):' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_1 = LayerNorm(config.n_embd)', replace: 'self.ln_1 = RMSNorm()' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_2 = LayerNorm(config.n_embd)', replace: 'self.ln_2 = RMSNorm()' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_f = LayerNorm(config.n_embd)', replace: 'self.ln_f = RMSNorm()' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: '    def forward(self, idx):', replace: '    def crop(self, size):\n        return size\n\n    def forward(self, idx):' } },
+			],
+			[{ text: 'Changed.' }],
+		],
 		'Mark the important code': [
 			[
 				{ tool: 'mark_important', input: { path: 'model.py', start_line: attention, end_line: attention + 2, note: 'Attention score' } },
@@ -237,6 +248,11 @@ const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Func
 const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
 const button = (name: string) => core.getByRole('button', { name, exact: true });
 const names = async () => (await core.locator('.core-block-header .name').allInnerTexts()).sort();
+/** Blocks far outside of the visible part are not there. */
+const fit = async () => {
+	await button('Fit Into the Window').click();
+	await sleep(300);
+};
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
 function check(actual: unknown, expected: unknown, what: string): void {
@@ -324,6 +340,16 @@ const steps: Record<string, () => Promise<void>> = {
 		await container('train.py').locator('.core-container-subtitle').click();
 		await functionsOf('train.py').waitFor();
 	},
+	async 'change the direction'() {
+		await button('Fold All').click();
+		await shows([]);
+		const isAfter = async (axis: 'x' | 'y') => (await container('model.py').boundingBox())![axis] > (await container('train.py').boundingBox())![axis] + 50;
+		check([await isAfter('x'), await isAfter('y')], [true, false], 'what is called is at the right');
+		await button('Arrange from Top to Bottom').click();
+		await editor.until('or below', async () => await isAfter('y') && !await isAfter('x'), soon);
+		await button('Arrange from Left to Right').click();
+		await editor.until('and back', async () => await isAfter('x'), soon);
+	},
 	async 'calls of a function and relations of classes'() {
 		await button('Unfold only model.py').click();
 		await shows(everything);
@@ -382,6 +408,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('chat panel', async () => !!await chat());
 		await send('Try SiLU');
 		await editor.until('two AI changes', async () => (await core.locator('.review .count').innerText()) === '2 AI changes', 2 * soon);
+		await fit();
 		await block('MLP').locator('.core-region').waitFor();
 		check(await container('train.py').locator('.tag.ai').innerText(), '1 AI', 'a closed block says that there is a change');
 		await picture('5-ai-changes');
@@ -398,6 +425,31 @@ const steps: Record<string, () => Promise<void>> = {
 		await sleep(1500);
 		check(await block('MLP').locator('.core-region').count(), 0, 'the accepted change does not come back as an uncommitted one');
 		check(await block('CausalSelfAttention').locator('.core-region').count(), 1, 'important code stays');
+	},
+	async 'the structure that AI changes add and remove'() {
+		const colored = async (kind: string) => (await core.locator(`.core-block.is-${kind} .core-block-header .name, .core-block-row.is-${kind} .member`).allInnerTexts()).sort();
+		const lines = async (kind: string) => await core.locator(`.core-line.${kind}`).count() > 0;
+		const nothing = () => editor.until('no colors', async () => await core.locator('.core-view-content :is(.is-added, .is-removed, .is-edited, .added, .removed)').count() === 0, 2 * soon);
+		const before = read('model.py');
+		await nothing();
+		await button('Unfold only model.py').click().catch(() => { });
+		await send('Use flash attention');
+		await editor.until('added, removed and edited', async () => await fit().then(() => true) && JSON.stringify([await colored('added'), await colored('removed'), await colored('edited')]) === JSON.stringify([['RMSNorm', 'crop'], ['LayerNorm'], ['Block', 'GPT', '__init__', '__init__']]), 2 * soon);
+		check([await lines('added'), await lines('removed')], [true, true], 'arrows');
+		await block('LayerNorm').locator('.core-region .ai-review-hunk-buttons').first().waitFor();
+		await picture('5-structure');
+		await button('Fold model.py').click();
+		check(await container('model.py').locator('.tag:is(.added, .removed)').allInnerTexts(), ['+2', '\u22121'], 'a closed block says how many');
+		await button('Unfold model.py').click();
+		await block('LayerNorm').locator('.ai-review-hunk-buttons button', { hasText: 'Accept' }).click();
+		await editor.until('an accepted removal disappears', async () => await block('LayerNorm').count() === 0, 2 * soon);
+		check(await colored('added'), ['RMSNorm', 'crop'], 'the others wait');
+		await core.getByRole('button', { name: 'Reject All' }).click();
+		await nothing();
+		check(await names(), everything.filter(name => name !== 'LayerNorm').sort(), 'only what was accepted is different');
+		write('model.py', before!);
+		await shows(everything);
+		await fit();
 	},
 	async 'let the AI mark code'() {
 		await send('Mark the important code');
@@ -416,7 +468,9 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'a new file is shown once git has it'() {
 		write('scratch.py', 'class Scratch:\n    pass\n');
 		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
+		await fit();
 		await button('Unfold scratch.py').click();
+		await fit();
 		await block('Scratch').waitFor();
 		await sleep(1500);
 		check(await core.locator('.tag.own').count(), 0, 'its code is not shown');

@@ -95,11 +95,13 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 The structure view shows the project as blocks: folders, the files in them, and the classes and functions in those. Arrows go from what calls to what is called. Of the code it shows only what matters: important code, changes of the AI and your own uncommitted changes. It uses the symbol map, and no model is involved.
 
 - **What is open.** It starts with the outermost folders, and only the file you were in is unfolded. A click on a folder or file unfolds or folds it. The buttons at the top fold and unfold everything. A folded block tells how much important and changed code is in it.
+- **Direction.** What is called is at the right of what calls it. The button with the arrow puts it below instead, and the editor remembers that.
 - **Calls.** An arrow joins the calls between two blocks next to each other and says in how many places they are. Click a class or a function to see its calls one by one, from function to function and across files; `Esc` ends that. A double click, or the button at the right of the name, opens the code.
 - **Which calls are known.** Only those that the code itself makes certain, such as `self.split(x)`, a function that the file imports, or a method of a class that a field holds. In Python, calling such a field (`self.attn(x)`) counts as a call of `forward`. Calls of objects in variables, parameters and lists are left out.
 - **Class Relations** adds lines for what a class holds (diamond) and extends (triangle), between classes that are shown.
 - **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.nazar/core.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
+- **Colors of AI changes.** Until you accept or reject them, classes, functions and calls that they add are green, and those that they remove are red and struck through. A class or function that only has other content is yellow. A folded block tells how many are added and removed.
 - **Uncommitted changes** of your own are shown until they are committed. The code of a new file is shown once it is added to git (`git add`). AI changes you accepted do not count as your own.
 - The code in the blocks can be edited and saved with `Ctrl+S`.
 

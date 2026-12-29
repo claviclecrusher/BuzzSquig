@@ -6,8 +6,9 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { columnCount, fillColumns, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
-import { layoutBlocks, layoutNested, routeLines, routeRows } from '../../common/coreViewLayout.js';
+import { layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
+import { editedSymbols, withChanges } from '../../common/structureChanges.js';
 import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
 
 const model = 'file:///p/model.py';
@@ -109,6 +110,51 @@ suite('Structure view', () => {
 		});
 	});
 
+	suite('changes that wait for review', () => {
+		const method = (id: string, line: number): ISymbolEntry => ({ id, name: id, kind: 'method', startLine: line, endLine: line, parent: id.split('.')[0] });
+
+		test('what is added and removed stands out, what is removed keeps its place', () => {
+			const { files, calls, changes } = withChanges(
+				new Map([[model, [type('Block', 1, 9), method('Block.forward', 2), method('Block.norm', 4), type('Flash', 10, 20)]], [train, [type('Trainer', 1, 2)]]]),
+				new Map([[model, [{ from: 'Block.forward', to: 'Flash', count: 1 }, { from: 'Block.forward', to: 'Block.norm', count: 3 }]]]),
+				new Map([
+					[model, {
+						symbols: [type('Attention', 1, 5), type('Block', 6, 14), method('Block.old', 7), method('Block.forward', 8)],
+						calls: [{ from: 'Block.forward', to: 'Attention', count: 1 }, { from: 'Block.forward', to: 'Block.norm', count: 1 }],
+					}],
+					[train, {}],
+				]),
+			);
+			assert.deepStrictEqual([files.get(model)!.map(({ id }) => id), calls.get(model), Object.fromEntries(changes)], [
+				['Attention', 'Block', 'Block.old', 'Block.forward', 'Block.norm', 'Flash'],
+				[
+					{ from: 'Block.forward', to: 'Flash', count: 1, change: 'added' },
+					{ from: 'Block.forward', to: 'Block.norm', count: 1 },
+					{ from: 'Block.forward', to: 'Block.norm', count: 2, change: 'added' },
+					{ from: 'Block.forward', to: 'Attention', count: 1, change: 'removed' },
+				],
+				{ 'Block.norm': 'added', 'Flash': 'added', 'Attention': 'removed', 'Block.old': 'removed', [train]: 'added', 'Trainer': 'added' },
+			]);
+		});
+
+		test('a class around a changed line is edited, but not by what is added to it', () => {
+			const symbols = [type('Block', 1, 9), method('Block.forward', 2), method('Block.norm', 4), type('MLP', 10, 20)];
+			assert.deepStrictEqual([[2], [4], [6, 4], [30]].map(lines => [...editedSymbols(symbols, lines, new Map([['Block.norm', 'added']]))]), [['Block.forward', 'Block'], [], ['Block'], []]);
+		});
+
+		test('calls that change have lines of their own', () => {
+			const files = new Map([[model, [type('A', 1, 2), type('B', 3, 4)]]]);
+			const graph = buildCoreGraph(files, new Map([[model, [{ from: 'A', to: 'B', count: 2 }, { from: 'A', to: 'B', count: 1, change: 'added' as const }]]]), [], new Map([['B', 'removed']]));
+			const structure = new Structure(graph, () => ({ uri: 'file:///p', name: 'p' }));
+			assert.deepStrictEqual([callLines(graph.calls, structure, id => id), graph.nodeAt(model, 3)], [[{ from: 'A', to: 'B', count: 2 }, { from: 'A', to: 'B', count: 1, change: 'added' }], undefined]);
+		});
+
+		test('nothing waits', () => {
+			const [files, calls] = [new Map([[model, [type('Block', 1, 9)]]]), new Map<string, ISymbolCall[]>()];
+			assert.deepStrictEqual(withChanges(files, calls, new Map()), { files, calls, changes: new Map() });
+		});
+	});
+
 	suite('layout', () => {
 		const overlaps = (nodes: Iterable<{ x: number; y: number; width: number; height: number }>) => {
 			const all = [...nodes];
@@ -151,6 +197,21 @@ suite('Structure view', () => {
 			assert.deepStrictEqual(routes.map(({ points }) => [points[0], points[points.length - 1]]), [
 				[[37, 50], [37, 200]], [[300, 225], [100, 225]], [[63, 200], [63, 50]], [[400, 225], [600, 225]],
 			]);
+		});
+
+		test('to the right: what is called is at the right, and lines cross a column between the blocks', () => {
+			const size = { width: 100, height: 60 };
+			const layout = layoutBlocks([{ id: 'a', ...size }, { id: 'b', ...size }, { id: 'c', ...size }], [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'a', to: 'c' }], 500, 'right');
+			const [a, b, c] = ['a', 'b', 'c'].map(id => layout.nodes.get(id)!);
+			const across = routeAcross(a, 30, c, 30, 0, [a, b, c]);
+			assert.deepStrictEqual({
+				size: [layout.width, layout.height],
+				x: [a.x, b.x, c.x],
+				line: routeLines([{ from: 'a', to: 'b' }], layout.nodes, 'right')[0].points,
+				ends: [across[0], across.at(-1)],
+				isFree: across.every(([x, y]) => x <= b.x || x >= b.x + b.width || y <= b.y || y >= b.y + b.height),
+				between: across.slice(1, -1).some(([, y]) => y < b.y || y > b.y + b.height),
+			}, { size: [444, 60], x: [0, 172, 344], line: [[100, 30], [172, 30]], ends: [[100, 30], [344, 30]], isFree: true, between: true });
 		});
 
 		test('lines between rows go around the blocks in between', () => {
