@@ -263,7 +263,13 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		this._folders.set(key, { text, isBroken });
 		const others = this._marks.get().filter(mark => !isEqualOrParent(mark.uri, folder.uri));
 		const known = new Map(this._marks.get().filter(mark => !others.includes(mark)).map(mark => [serializeMarks([mark]), mark.id]));
-		this._set([...others, ...marks.map(mark => ({ ...mark, id: known.get(serializeMarks([mark])) ?? mark.id, uri: joinPath(folder.uri, mark.path), isLost: false }))]);
+		this._set([...others, ...marks.map(mark => {
+			// The same mark keeps its id, so that what is under way for it still finds it.
+			const key = serializeMarks([mark]);
+			const id = known.get(key) ?? mark.id;
+			known.delete(key);
+			return { ...mark, id, uri: joinPath(folder.uri, mark.path), isLost: false };
+		})]);
 	}
 
 	/** Saves what moved. When that fails it is saved with the next change. */
