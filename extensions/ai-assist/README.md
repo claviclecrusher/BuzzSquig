@@ -95,7 +95,7 @@ The class view shows the classes of the project as blocks, with lines for what a
 - **What is open.** It starts with the classes of the file you were in and the classes connected to them. `−` and `+` fold and unfold in steps by importance, which is the number of classes below a class. **All** shows the whole project. Each block opens or folds the classes below it. When code to show is in a class whose parents are folded, the classes between are left out and drawn as a dashed line with dots.
 - **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.agent/core.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
-- **Uncommitted changes** of your own are shown until they are committed. AI changes you accepted do not count as your own.
+- **Uncommitted changes** of your own are shown until they are committed. The code of a new file is shown once it is added to git (`git add`). AI changes you accepted do not count as your own.
 - The code in the blocks can be edited and saved with `Ctrl+S`.
 
 ### The algorithm view and important code
