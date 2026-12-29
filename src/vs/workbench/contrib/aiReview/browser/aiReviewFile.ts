@@ -85,7 +85,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _isOwnChange = false;
 
 	private readonly _storedStates = new Map<number /* alternative version id */, IStoredState>();
-	/** The same for what the user changed since the last decision to accept something. */
+	/** The same for what the user changed. */
 	private readonly _userStates = new Map<number, IStoredState>();
 
 	/** The version of the modified text that `_edit` belongs to. */
@@ -406,7 +406,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 * accepted. Where the two cannot be told apart it waits.
 	 */
 	private _forgetAccepted(acceptedRange: OffsetRange): void {
-		this._userStates.clear();
 		const originalVersion = this.original.getVersionId();
 		const accepted = this._differences().filter(({ originalRange }) => acceptedRange.containsRange(originalRange));
 		const acceptedLines = accepted.map(({ originalRange }) => {
@@ -418,7 +417,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const changed = (lines: OffsetRange, differences: readonly IStoredDifference[]) => new StringEdit(differences
 			.filter(({ originalRange }) => lines.containsRange(originalRange))
 			.map(({ originalRange, modifiedText }) => new StringReplacement(originalRange.delta(-lines.start), modifiedText))).apply(lines.substring(original));
-		for (const [version, state] of this._storedStates) {
+		for (const [states, version, state] of [this._storedStates, this._userStates].flatMap(states => [...states].map(([version, state]) => [states, version, state] as const))) {
 			let differences = state.differences;
 			if (state.originalVersion === originalVersion) {
 				const same = acceptedLines.filter(lines => changed(lines, state.differences) === changed(lines, accepted));
@@ -430,7 +429,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 					differences = differences.filter(other => other !== same);
 				}
 			}
-			this._storedStates.set(version, { ...state, differences, isNew: state.isNew && (differences.length > 0 || !acceptedRange.equals(new OffsetRange(0, original.length))) });
+			states.set(version, { ...state, differences, isNew: state.isNew && (differences.length > 0 || !acceptedRange.equals(new OffsetRange(0, original.length))) });
 		}
 	}
 

@@ -344,13 +344,15 @@ suite('AiReviewFile', () => {
 		}
 		// The same when all is accepted, and the later version comes from the user.
 		await type(file, 7, 4, ' mine');
+		file.modified.pushStackElement();
+		await type(file, 7, 9, ' too');
 		file.acceptAll();
 		await file.settled();
-		for (const step of [undo, redo]) {
+		for (const step of [undo, undo, redo, redo]) {
 			await step(file);
 			seen.push(changes(file));
 		}
-		assert.deepStrictEqual(seen, [['six -> SIX'], [], ['two -> TWO'], [], ['six -> SIX'], ['six -> SIX'], []]);
+		assert.deepStrictEqual(seen, [['six -> SIX'], [], ['two -> TWO'], [], ['six -> SIX'], ['six -> SIX mine'], ['six -> SIX'], ['six -> SIX mine'], []]);
 	});
 
 	test('nothing is left to reject after accepting, also when the user goes on', async () => {
