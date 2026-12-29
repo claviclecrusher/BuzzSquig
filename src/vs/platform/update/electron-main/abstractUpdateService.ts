@@ -232,7 +232,7 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 			return;
 		}
 
-		if (!this.productService.updateUrl || !this.productService.commit) {
+		if (!this.updateSource || !this.productService.commit) {
 			this.setDisabledPermanently(DisablementReason.MissingConfiguration);
 			this.logService.info('update#ctor - updates are disabled as there is no update URL');
 			return;
@@ -360,11 +360,11 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		if (updateMode === 'start') {
 			this.logService.info('update#ctor - startup checks only; automatic updates are disabled by user preference');
 
-			// Check for updates only once after 30 seconds
-			this.scheduleCheckForUpdates(30 * 1000, false);
+			// Check for updates only once, shortly after the start
+			this.scheduleCheckForUpdates(this.startupCheckDelay, false);
 		} else {
-			// Start checking for updates after 30 seconds
-			this.scheduleCheckForUpdates(30 * 1000, true);
+			// Start checking for updates shortly after the start
+			this.scheduleCheckForUpdates(this.startupCheckDelay, true);
 		}
 	}
 
@@ -471,7 +471,17 @@ export abstract class AbstractUpdateService extends Disposable implements IUpdat
 		});
 	}
 
-	private getProductQuality(updateMode: string): string | undefined {
+	/** Where updates come from. Without it, updates are disabled. */
+	protected get updateSource(): string | undefined {
+		return this.productService.updateUrl;
+	}
+
+	/** The time between the start and the first automatic check. */
+	protected get startupCheckDelay(): number {
+		return 30 * 1000;
+	}
+
+	protected getProductQuality(updateMode: string): string | undefined {
 		return updateMode === 'none' ? undefined : this.productService.quality;
 	}
 

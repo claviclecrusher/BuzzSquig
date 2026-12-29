@@ -252,6 +252,7 @@
 		"itemUrl": "https://open-vsx.org/vscode/item",
 		"resourceUrlTemplate": "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}"
 	},
+	"latestReleaseUrl": "https://api.github.com/repos/claviclecrusher/BuzzSquig/releases/latest",
 	"serverDownloadUrlTemplate": "https://github.com/claviclecrusher/BuzzSquig/releases/download/build-${commit}/buzzsquig-server-${os}-${arch}.tar.gz",
 	"extensionEnabledApiProposals": {
 		"jeanp413.open-remote-ssh": [
