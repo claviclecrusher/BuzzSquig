@@ -9,6 +9,7 @@
 
 const assert = require('assert');
 const { execFileSync } = require('child_process');
+const { symlinkSync } = require('fs');
 const vscode = require('vscode');
 
 const mock = /** @type {string} */ (process.env.AI_ASSIST_E2E_MOCK);
@@ -99,7 +100,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'run_command:true', 'check_command:true', 'stop_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'check_command:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -168,7 +169,7 @@ function lastResults(requests) {
 
 async function lookingAround() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	await vscode.commands.executeCommand('aiAssist.ask', 'Look around', 'read');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Look around', 'ask');
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',
@@ -241,17 +242,22 @@ async function answerCommand(answer) {
 	await until(() => vscode.commands.executeCommand(`aiAssist.${answer}WaitingCommand`));
 }
 
-/** Sends a message and waits until the model has it. @param {string} text */
-async function sendAndArrive(text) {
+/** Answers the next question of a plan. @param {string} answer */
+async function answerQuestion(answer) {
+	await until(() => vscode.commands.executeCommand('_aiAssist.answerQuestion', answer));
+}
+
+/** Sends a message and waits until the model has it. @param {string} text @param {string} [mode] */
+async function sendAndArrive(text, mode = 'edit') {
 	const before = (await log('/log/claude')).length;
-	const done = vscode.commands.executeCommand('aiAssist.ask', text, 'edit');
+	const done = vscode.commands.executeCommand('aiAssist.ask', text, mode);
 	await until(async () => (await log('/log/claude')).length > before);
 	return { done };
 }
 
 async function commands() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	const { done } = await sendAndArrive('Run the tests');
+	const { done } = await sendAndArrive('Run the tests', 'run');
 	await answerCommand('run');
 	await answerCommand('skip');
 	await answerCommand('run');
@@ -302,7 +308,7 @@ async function protectedFiles() {
 
 async function messageWhileWorking() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	const { done } = await sendAndArrive('Take your time');
+	const { done } = await sendAndArrive('Take your time', 'run');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Do it differently');
 	await answerCommand('run');
 	await done;
@@ -312,11 +318,11 @@ async function messageWhileWorking() {
 	await vscode.commands.executeCommand('aiAssist.ask', 'And now?');
 	const turns = (await log('/log/claude')).at(-1).messages.map((/** @type {any} */ message) => `${message.role}: ${message.content.replace(/<editor.*\n/, '').replace(/<background_commands>[^]*?<\/background_commands>\n/g, '')}`);
 	assert.deepStrictEqual({ results, turns }, {
-		results: ['Exit code 0.\n(no output)', 'USER [Mode: edit]\n\nDo it differently'],
+		results: ['Exit code 0.\n(no output)', 'USER [Mode: run]\n\nDo it differently'],
 		turns: [
-			'user: [Mode: edit]\n\nTake your time\n\n[Mode: edit]\n<your_work_so_far>\nRan `sleep 1`: exit code 0\n</your_work_so_far>\n\nDo it differently',
+			'user: [Mode: run]\n\nTake your time\n\n[Mode: run]\n<your_work_so_far>\nRan `sleep 1`: exit code 0\n</your_work_so_far>\n\nDo it differently',
 			'assistant: Changed course.',
-			'user: [Mode: edit]\n\nAnd now?',
+			'user: [Mode: run]\n\nAnd now?',
 		],
 	});
 }
@@ -328,7 +334,7 @@ function steady(text) {
 
 async function backgroundCommands() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	const { done } = await sendAndArrive('Start the training');
+	const { done } = await sendAndArrive('Start the training', 'run');
 	await answerCommand('run');
 	await answerCommand('run');
 	// The answer ends although the command goes on.
@@ -337,13 +343,13 @@ async function backgroundCommands() {
 	const started = lastResults(await log('/log/claude')).map(steady);
 	const alive = await onDisk('alive');
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	await vscode.commands.executeCommand('aiAssist.ask', 'How is it going?', 'read');
+	await vscode.commands.executeCommand('aiAssist.ask', 'How is it going?', 'ask');
 	const asked = steady((await log('/log/claude')).at(-1).messages[0].content);
 	const checked = lastResults(await log('/log/claude')).map(steady);
 	await until(async () => await onDisk('alive') !== alive);
 
 	// Another message than the one that started it: the user is asked.
-	const { done: stopped } = await sendAndArrive('Stop the training');
+	const { done: stopped } = await sendAndArrive('Stop the training', 'run');
 	await answerCommand('skip');
 	await answerCommand('run');
 	await stopped;
@@ -573,11 +579,11 @@ async function localSearch() {
 		rounds: requests.length,
 		tools: requests[0].tools.map((/** @type {any} */ tool) => tool.function.name),
 		system: requests[0].messages[0].role,
-		userTurn: requests[0].messages[1].content.startsWith('[Mode: search]'),
+		userTurn: requests[0].messages[1].content.startsWith('[Mode: ask]'),
 		results,
 	}, {
 		rounds: 3,
-		tools: ['list_files', 'read_file', 'search', 'find_symbols', 'get_problems', 'mark'],
+		tools: ['list_files', 'read_file', 'search', 'find_symbols', 'get_problems', 'mark', 'mark_important', 'check_command'],
 		system: 'system',
 		userTurn: true,
 		results: [
@@ -585,6 +591,108 @@ async function localSearch() {
 			'Marked src/app.js:1-3.',
 		],
 	});
+}
+
+const unknown = (/** @type {string} */ name) => `Unknown tool: ${name}`;
+
+async function askMode() {
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', 'ask', 'claude:claude-opus-5-6');
+	assert.deepStrictEqual({ results: lastResults(await log('/log/claude')), pending: await pending() }, { results: ['Marked src/app.js:1-3.', unknown('propose_edit'), unknown('run_command')], pending: [] });
+}
+
+async function planMode() {
+	const files = async () => (await vscode.workspace.fs.readDirectory(file('.agent/tmp'))).map(([name]) => name).sort();
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Plan the greeting', 'plan');
+	await answerQuestion('Hi');
+	await answerQuestion('Only my friends');
+	await done;
+	const requests = await log('/log/claude');
+	const plan = `.agent/tmp/${(await files())[1]}`;
+	const second = plan.replace('.md', '_2.md');
+	const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: file('').fsPath, encoding: 'utf8' });
+	assert.deepStrictEqual({
+		tools: requests.at(-1).tools.map((/** @type {any} */ tool) => tool.name).slice(5),
+		answers: lastResults(requests.slice(0, -3)).slice(1),
+		saved: requests.slice(-3).flatMap((/** @type {any} */ request) => lastResults([request])),
+		name: /^\.agent\/tmp\/plan_\d{4}-\d\d-\d\d\.md$/.test(plan),
+		plan: await onDisk(plan),
+		second: await onDisk(second),
+		pending: await pending(),
+		sneaky: await exists(file('sneaky.js')),
+		status: status.includes('.agent/tmp'),
+	}, {
+		tools: ['ask_user', 'save_plan', 'check_command'],
+		answers: ['The user\'s answer: Hi', 'The user\'s answer: Only my friends', 'Invalid input: "options" must be a list of objects with the texts "label", "detail"', unknown('create_file')],
+		saved: [`Saved as ${plan}.`, `Saved as ${plan}.`, `Saved as ${second}.`],
+		name: true,
+		plan: '# Plan\n\nSay Hi to all.\n',
+		second: '# Other\n',
+		pending: [],
+		sneaky: false,
+		status: false,
+	});
+
+	// Auto in the same conversation: it knows the plan and what was decided, changes and runs without a question, and asks before it pushes.
+	const { done: carriedOut } = await sendAndArrive('Carry out the plan', 'auto');
+	await answerCommand('skip');
+	await carriedOut;
+	const auto = await log('/log/claude');
+	assert.deepStrictEqual({
+		told: auto.at(-1).messages.findLast((/** @type {any} */ message) => String(message.content).startsWith('[Mode: auto]')).content.match(/<your_work_so_far>[^]*<\/your_work_so_far>/)[0],
+		ran: lastResults(auto.slice(0, -1)),
+		pushed: lastResults(auto),
+		pending: await pending(),
+	}, {
+		told: `<your_work_so_far>\nRead: src/app.js\nAsked: Which greeting? The user decided: Hi\nAsked: For whom? The user decided: Only my friends\nSaved the plan in ${plan}\nSaved the plan in ${plan}\nSaved the plan in ${second}\n</your_work_so_far>`,
+		ran: ['Exit code 0.\nHi 1'],
+		pushed: ['The user did not let this command run. Go on without it, or say what you need it for.'],
+		pending: ['src/app.js: 1 changes +1 -1'],
+	});
+
+	// Going back takes the plans away, too.
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	assert.deepStrictEqual({ files: await files(), app: await onDisk('src/app.js') }, { files: ['.gitignore'], app: original });
+
+	// A message in place of an answer goes along when the mode is the same, and otherwise gets an answer of its own.
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const seen = [];
+	for (const mode of ['plan', 'ask']) {
+		const { done } = await sendAndArrive('Ask me something', 'plan');
+		await until(() => vscode.commands.executeCommand('_aiAssist.isAsking'));
+		await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', mode);
+		await done;
+		const requests = await log('/log/claude');
+		seen.push(mode === 'plan' ? lastResults(requests).at(-1) : requests.at(-1).messages.findLast((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user').content.split('\n')[0]);
+	}
+	assert.deepStrictEqual(seen, ['USER [Mode: plan]\n\nWhere is it', '[Mode: ask]']);
+}
+
+async function runMode() {
+	const isWindows = process.platform === 'win32';
+	await vscode.workspace.fs.createDirectory(file('.agent/tmp'));
+	if (!isWindows) {
+		symlinkSync('../../src', file('.agent/tmp/linked').fsPath);
+	}
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Try a script', 'run');
+	await answerCommand('run');
+	await done;
+	const results = lastResults(await log('/log/claude'));
+	const app = await onDisk('src/app.js');
+	assert.deepStrictEqual({ results: results.filter((_, /** @type {number} */ index) => !isWindows || index !== 2), app, pending: await pending() }, {
+		results: [
+			'Wrote .agent/tmp/try.js.',
+			'name has to be a file within .agent/tmp. In this mode no other files can be written.',
+			...(isWindows ? [] : ['Tool failed: .agent/tmp/linked/app.js cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.']),
+			unknown('propose_edit'),
+			'Exit code 0.\ntried',
+		],
+		app: original,
+		pending: [],
+	});
+	await vscode.workspace.fs.delete(file('.agent'), { recursive: true });
 }
 
 async function inlineEdit() {
@@ -683,7 +791,7 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, askMode, planMode, runMode, inlineEdit, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

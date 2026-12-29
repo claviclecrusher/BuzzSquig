@@ -161,7 +161,8 @@ async function chat(): Promise<Frame> {
 	throw new Error('The chat panel is not there');
 }
 
-async function send(text: string): Promise<void> {
+async function send(text: string, mode = 'edit'): Promise<void> {
+	await (await chat()).locator('.select.mode select').selectOption(mode);
 	const field = (await chat()).locator('.composer textarea');
 	await field.fill(text);
 	await field.press('Enter');
@@ -251,7 +252,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await picture('accepted');
 	},
 	async 'a command'() {
-		await send('Check the syntax');
+		await send('Check the syntax', 'run');
 		await until('it waits for approval', async () => (await inChat(/^Run$/)).isVisible());
 		await picture('command');
 		await (await inChat(/^Run$/)).click();

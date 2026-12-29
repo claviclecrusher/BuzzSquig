@@ -4,10 +4,21 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 ## Features
 
-- **Chat** (`Ctrl+Alt+I`, in the secondary side bar) answers questions about the workspace. It reads files, searches them (leaving out what `.gitignore` excludes) and looks at the problems the editor reports. Three modes:
-  - **Edit** may change files and ask to run commands.
-  - **Read** answers only.
-  - **Search** highlights the related places in yellow and lists them in the chat.
+- **Chat** (`Ctrl+Alt+I`, in the secondary side bar) answers questions about the workspace. It reads files, searches them (leaving out what `.gitignore` excludes) and looks at the problems the editor reports. The menu below the input box chooses what it may do:
+
+  | Mode | Changes code | Runs commands | |
+  |---|---|---|---|
+  | **Ask** | no | no | Answers, and highlights the related places in yellow |
+  | **Plan** | no | no | Checks the request against the code, points out what you misunderstand, and lets you decide what is open |
+  | **Edit** | proposes | no | You accept or reject each change |
+  | **Run** | no | after your approval | Runs what you ask for. Scripts it needs are temporary files in `.agent/tmp` |
+  | **Auto** | at once | at once | Changes, runs and repeats until the task is done. The changes stay marked, so you can accept or reject them afterwards |
+
+  - The assistant gets only the tools of the mode, so it cannot do more than the mode allows. One thing is only an instruction to it: in Run mode, that a command you approve does not change the code of the project.
+  - A message sent while the assistant works in another mode waits for the end of that answer.
+  - **Plan** shows each open point with buttons for the options and a field for an answer of your own. What was decided is saved in `.agent/tmp/plan_<date>.md` and updated as you decide more; a second plan on the same day gets `_2`. To carry it out, switch to Edit or Auto and ask for it.
+  - **Auto** asks before commands that could delete, end or publish something, such as `rm`, `git push` or `sudo`. It recognizes them by the words in the command, so it misses, for example, a script that deletes files. It also asks before the changes listed under "Files that need your word". It stops after `aiAssist.chat.maxToolRounds` rounds, and **Continue** lets it go on.
+  - `.agent/tmp` is ignored by git. Nothing in it is deleted by itself.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
   - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.agent` folder](#the-agent-folder).
@@ -15,9 +26,9 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
-- **Commands.** In Edit mode the assistant can ask to run a command, such as the tests. Nothing runs before you press **Run**. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox. On Windows they run in Windows PowerShell with the execution policy `Bypass` for that one command, because Windows otherwise refuses tools that are scripts, such as `npm`.
+- **Commands.** In Run mode the assistant asks before it runs a command, such as the tests: nothing runs before you press **Run**. In Auto mode it only asks about the commands named above. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox. On Windows they run in Windows PowerShell with the execution policy `Bypass` for that one command, because Windows otherwise refuses tools that are scripts, such as `npm`.
 - **Files that need your word.** An edit is saved before you review it. In git's own files (`.git`), the settings of the editor (`.vscode`, `*.code-workspace`) and files outside the folder that a symbolic link leads to, that alone can start programs or do harm, so the assistant asks before each change there.
-- **Commands in the background.** What runs long or does not end by itself, such as a training run or a dev server, goes on while you talk about something else. It needs the same approval; **Always Run** is separate for it.
+- **Commands in the background.** What runs long or does not end by itself, such as a training run or a dev server, goes on while you talk about something else. It needs the same approval as other commands; **Always Run** is separate for it.
   - The chat panel lists these commands with their time. A click shows the output so far and follows it; the button next to it stops the command (as `Ctrl+C` does at first, then by force).
   - The assistant can look at the output, wait for the command and stop it. It asks before it stops one that it did not start in the same answer.
   - They go on when the window closes, the editor restarts or the connection to the server is lost, and are listed again afterwards. Restarting the computer they run on ends them. Outputs of commands that ended are deleted after 7 days; of an output of more than 100 MB only the last 10 MB are kept (not on Windows, where it has no limit).
@@ -97,7 +108,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
-- `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `find_symbols`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. In Edit and Read mode, `mark_important` marks code for the core view. Paths outside the workspace are refused.
+- `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
 - `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The core view itself is in the workbench (`src/vs/workbench/contrib/coreView`).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.

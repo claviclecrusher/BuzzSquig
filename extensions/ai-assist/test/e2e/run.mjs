@@ -125,6 +125,46 @@ const claudeScripts = {
 		],
 		[{ text: 'Seen.' }],
 	],
+	'Where is it': [
+		[{ tool: 'mark', input: { path: 'src/app.js', start_line: 1, end_line: 3, note: 'greet' } }, { tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Bye' } }, { tool: 'run_command', input: { command: 'echo no' } }],
+		[{ text: 'There.' }],
+	],
+	'Plan the greeting': [
+		[
+			{ tool: 'read_file', input: { path: 'src/app.js' } },
+			{ tool: 'ask_user', input: { question: 'Which greeting?', explanation: '`greet` says Hello, not Hi (src/app.js:2).', options: [{ label: 'Hi', detail: 'Short. Recommended.' }, { label: 'Hey', detail: 'Shorter.' }] } },
+			{ tool: 'ask_user', input: { question: 'For whom?', explanation: 'Open.', options: [{ label: 'All', detail: 'x' }, { label: 'Some', detail: 'y' }] } },
+			{ tool: 'ask_user', input: { question: 'Broken?', explanation: 'x', options: [{ label: 'All' }] } },
+			{ tool: 'create_file', input: { path: 'sneaky.js', content: '' } },
+		],
+		[{ tool: 'save_plan', input: { content: '# Plan\n\nSay Hi.\n' } }],
+		[{ tool: 'save_plan', input: { content: '# Plan\n\nSay Hi to all.\n' } }],
+		[{ tool: 'save_plan', input: { content: '# Other\n', new_plan: true } }],
+		[{ text: 'Planned.' }],
+	],
+	'Ask me something': [
+		[
+			{ tool: 'ask_user', input: { question: 'One?', explanation: 'x', options: [{ label: 'A', detail: 'a' }, { label: 'B', detail: 'b' }] } },
+			{ tool: 'ask_user', input: { question: 'Two?', explanation: 'x', options: [{ label: 'A', detail: 'a' }, { label: 'B', detail: 'b' }] } },
+		],
+		[{ text: 'I see.' }],
+	],
+	'Carry out the plan': [
+		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Hi' } }],
+		[{ tool: 'run_command', input: { command: 'node -e "console.log(require(\'./src/app.js\').greet(1))"' } }],
+		[{ tool: 'run_command', input: { command: 'git push' } }],
+		[{ text: 'Carried out.' }],
+	],
+	'Try a script': [
+		[
+			{ tool: 'write_temp_file', input: { name: 'try.js', content: 'console.log("tried");\n' } },
+			{ tool: 'write_temp_file', input: { name: '../../src/app.js', content: '' } },
+			{ tool: 'write_temp_file', input: { name: 'linked/app.js', content: '' } },
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Bye' } },
+			{ tool: 'run_command', input: { command: 'node .agent/tmp/try.js' } },
+		],
+		[{ text: 'Tried it.' }],
+	],
 };
 const openaiScript = [
 	[{ tool: 'search', input: { query: 'greet' } }],

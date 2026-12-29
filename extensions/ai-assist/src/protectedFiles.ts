@@ -32,8 +32,8 @@ function within(folder: string, file: string): string | undefined {
 	return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? undefined : relative;
 }
 
-/** Whether a part of the path below `folder` is a symbolic link, for files that are not on this computer. */
-async function hasLink(folder: vscode.Uri, relative: string): Promise<boolean> {
+/** Whether a part of the path below `folder` is a symbolic link. */
+export async function hasLink(folder: vscode.Uri, relative: string): Promise<boolean> {
 	let uri = folder;
 	for (const part of relative.split('/')) {
 		uri = vscode.Uri.joinPath(uri, part);
