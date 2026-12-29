@@ -131,7 +131,8 @@ export function join(parts: readonly IReviewedText[], separator: string): IRevie
 
 /** What waits in each of `ranges`, which do not overlap. A change across several of them keeps the text it replaced in the first one. */
 export function pieces({ text, original, edit, isNew }: IReviewedText, ranges: readonly OffsetRange[]): IReviewedText[] {
-	const toOriginal = edit.inverse(original).replacements;
+	// A cut inside a change stays at its place in the original as well where the text around it is the same.
+	const toOriginal = edit.inverse(original).replacements.map(replacement => ranges.some(range => range.containsRange(replacement.replaceRange)) ? replacement : replacement.removeCommonSuffixPrefix(text));
 	const replacements = ranges.map((): StringReplacement[] => []);
 	for (const { replaceRange, newText } of toOriginal) {
 		if (replaceRange.isEmpty) {

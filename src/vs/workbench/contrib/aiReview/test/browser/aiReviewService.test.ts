@@ -399,12 +399,12 @@ suite('AiReviewService', () => {
 			}, eol));
 		}
 
-		test('splitting inside a change keeps the replaced text once', () => withChangedCell(async ({ service, replace, type, state }) => {
+		test('splitting inside a change splits the original at the same place', () => withChangedCell(async ({ service, replace, type, state }) => {
 			await type(1, whole, 'B');
 			await replace(2, 0, ['1\nb2\nB3\nb4']);
 			const split = state();
 			await service.rejectFile(notebookUri);
-			assert.deepStrictEqual({ split, rejected: state().join('') }, { split: ['a', 'b1| -> B', 'b2|b3|b4 -> 1|b2|B3|b4', 'c'], rejected: 'ab1|b2|b3|b4c' });
+			assert.deepStrictEqual({ split, rejected: state().join('') }, { split: ['a', 'b -> B', '1|b2|b3|b4 -> 1|b2|B3|b4', 'c'], rejected: 'ab1|b2|b3|b4c' });
 		}));
 
 		test('joining a cell with the one before it keeps its changes', () => withChangedCell(async ({ replace, type, undoIn, state }) => {
