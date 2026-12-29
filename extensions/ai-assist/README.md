@@ -1,6 +1,6 @@
 # AI Assist
 
-The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, OpenAI, or a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp) with your own keys; nothing goes through a third-party service.
+The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, OpenAI, a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp), or Claude Code on your own server through the Connector, with your own keys; nothing goes through a third-party service.
 
 ## Features
 
@@ -55,9 +55,10 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 ## Setup
 
-1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
+1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local, Connector). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
 2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
-3. Adjust the model lists in Settings under **AI Assist**:
+3. The **Connector** offers Claude Code on your own server as a model. It asks for its address and key and reports its models by itself. The first time, the chat changes to its Opus model; inline edits and commit messages keep theirs until you choose another. It does not take pictures. With a remote folder the SSH server has to reach the address.
+4. Adjust the model lists in Settings under **AI Assist**:
 
 | Setting | Meaning |
 |---|---|
@@ -66,6 +67,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 | `aiAssist.openai.models` | OpenAI models in the model menu (shown once a key is set) |
 | `aiAssist.local.baseUrl` | Address of the local server (default `http://localhost:11434/v1`). Only in the user or remote settings: a project cannot set it, because the key goes to this address |
 | `aiAssist.local.models` | Local models; empty lists what the server reports |
+| `aiAssist.connector.baseUrl` | Address of the Connector (default `http://localhost:8787/v1`), set with its key. Only in the user settings, for all servers |
 | `aiAssist.chat.maxToolRounds` | Rounds of lookups and edits per message (default 30) |
 | `aiAssist.completion.enabled` | Completion while typing (default off) |
 
@@ -107,7 +109,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 
 ## How it works
 
-- `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
+- `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI, local servers and the Connector through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
 - `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The core view itself is in the workbench (`src/vs/workbench/contrib/coreView`).

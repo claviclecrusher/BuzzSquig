@@ -310,7 +310,7 @@
             "max"
           ],
           "default": "medium",
-          "description": "How much Claude thinks before it answers. Higher is slower and costs more."
+          "description": "How much Claude thinks before it answers, also through the Connector. Higher is slower and costs more."
         },
         "aiAssist.openai.models": {
           "type": "array",
@@ -333,6 +333,12 @@
           },
           "default": [],
           "description": "Local models offered in the model menu. Leave empty to list the models the local server reports."
+        },
+        "aiAssist.connector.baseUrl": {
+          "type": "string",
+          "default": "http://localhost:8787/v1",
+          "scope": "application",
+          "description": "Address of the Connector, which offers Claude Code on your own server as a model. It applies to all servers and is set together with the key in \"AI Assist: Manage API Keys\". A project cannot set it, because the key goes to this address."
         },
         "aiAssist.chat.maxToolRounds": {
           "type": "number",

@@ -11,7 +11,7 @@ import { runsOnServer } from './place';
 import { ModelPick, Provider, providerNames } from './settings';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
-// Claude goes through the Anthropic SDK; OpenAI and the local server through the OpenAI SDK.
+// Claude goes through the Anthropic SDK; OpenAI, the local server and the Connector through the OpenAI SDK.
 
 /** JSON schema of a tool input: an object with plain values, and lists of objects that have only texts. */
 export interface ToolSchema {
@@ -93,7 +93,11 @@ const effortModels = /^claude-(fable|mythos|opus-5|opus-4-[5-8]|sonnet-5|sonnet-
 
 class QuietError extends Error { }
 
-class NoKeyError extends Error { }
+class NoKeyError extends Error {
+	constructor(readonly provider: Provider) {
+		super();
+	}
+}
 
 function anthropicClient(pick: ModelPick): Anthropic {
 	// Without a stored key the SDK finds its own credentials (environment, `ant auth login`).
@@ -101,10 +105,20 @@ function anthropicClient(pick: ModelPick): Anthropic {
 }
 
 function openaiClient(pick: ModelPick): OpenAI {
-	if (pick.provider === 'openai' && !pick.key) {
-		throw new NoKeyError();
+	if (pick.provider !== 'local' && !pick.key) {
+		throw new NoKeyError(pick.provider);
 	}
-	return new OpenAI({ apiKey: pick.key || 'local', ...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}) });
+	return new OpenAI({
+		apiKey: pick.key || 'local',
+		...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}),
+		// The Connector takes a tab in a tool input for a broken LaTeX command unless told otherwise.
+		...(pick.provider === 'connector' ? { defaultHeaders: { 'X-Connector-Allow-Tabs': '1' } } : {}),
+	});
+}
+
+/** The Connector runs Claude and takes its effort, but under the name OpenAI has for it. */
+function connectorEffort(pick: ModelPick, effort = pick.effort): { reasoning_effort?: ModelPick['effort'] } {
+	return pick.provider === 'connector' ? { reasoning_effort: effort } : {};
 }
 
 function claudeOptions(pick: ModelPick): { output_config?: { effort: ModelPick['effort'] }; betas?: string[]; fallbacks?: 'default' } {
@@ -148,7 +162,7 @@ export function describeProblem(err: unknown, provider: Provider | undefined = e
 		return { kind: 'other', message: vscode.l10n.t("Cancelled.") };
 	}
 	if (err instanceof NoKeyError || (err instanceof Error && /Could not resolve authentication|apiKey|authToken/i.test(err.message) && !(err instanceof Anthropic.APIError))) {
-		return { kind: 'noKey', message: vscode.l10n.t("There is no {0} API key yet. Add one with \"AI Assist: Set API Key…\".", provider === 'openai' || err instanceof NoKeyError ? providerNames.openai : providerNames.claude) };
+		return { kind: 'noKey', message: vscode.l10n.t("There is no {0} API key yet. Add one with \"AI Assist: Set API Key…\".", err instanceof NoKeyError ? providerNames[err.provider] : provider === 'openai' ? providerNames.openai : providerNames.claude) };
 	}
 	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
 		return { kind: 'badKey', message: vscode.l10n.t("{0} did not accept the API key. Change it with \"AI Assist: Set API Key…\".", name) };
@@ -162,6 +176,9 @@ export function describeProblem(err: unknown, provider: Provider | undefined = e
 	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) {
 		if (provider === 'local') {
 			return { kind: 'unreachable', message: runsOnServer() ? vscode.l10n.t("No local model server answers. AI Assist runs on the SSH server, so \"localhost\" in the address means that server.") : vscode.l10n.t("No local model server answers. Check that it is running, and its address in the settings.") };
+		}
+		if (provider === 'connector') {
+			return { kind: 'unreachable', message: runsOnServer() ? vscode.l10n.t("The Connector does not answer. AI Assist runs on the SSH server, so that server has to reach the address of the Connector, and \"localhost\" in it means that server.") : vscode.l10n.t("The Connector does not answer. Check that it is running, and its address in \"AI Assist: Manage API Keys\".") };
 		}
 		return {
 			kind: 'unreachable',
@@ -197,13 +214,13 @@ export async function listModels(baseUrl: string, key: string | undefined): Prom
 }
 
 /** The models `provider` offers with `key`, for Claude without one with the credentials the SDK finds. Costs nothing and fails when the key is not accepted. */
-export async function listProviderModels(provider: Provider, key: string | undefined, localBaseUrl: string): Promise<string[]> {
+export async function listProviderModels(provider: Provider, key: string | undefined, baseUrl: string | undefined): Promise<string[]> {
 	const options = { ...(key ? { apiKey: key } : {}), timeout: 10_000, maxRetries: 0 };
 	if (provider === 'claude') {
 		return (await new Anthropic(options).models.list()).data.map(model => model.id);
 	}
-	if (provider === 'local') {
-		return listModels(localBaseUrl, key);
+	if (baseUrl !== undefined) {
+		return listModels(baseUrl, key);
 	}
 	const models = (await new OpenAI(options).models.list()).data;
 	return models.sort((a, b) => b.created - a.created).map(model => model.id);
@@ -237,6 +254,7 @@ export function complete(pick: ModelPick, system: string, user: string, token: v
 		const response = await openaiClient(pick).chat.completions.create({
 			model: pick.model,
 			messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+			...connectorEffort(pick),
 		}, { signal });
 		const choice = response.choices[0];
 		if (!choice?.message) {
@@ -280,6 +298,7 @@ export function completeCode(pick: ModelPick, system: string, user: string, toke
 			messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
 			// Newer OpenAI models take only the new name of the limit, some local servers only the old one.
 			...(pick.provider === 'openai' ? { max_completion_tokens: maxCompletionTokens + 1024 } : { max_tokens: maxCompletionTokens }),
+			...connectorEffort(pick, 'low'),
 		}, options);
 		const choice = answer.choices[0];
 		return { text: choice?.message?.content ?? '', cutOff: choice?.finish_reason === 'length' };
@@ -450,6 +469,12 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		{ role: 'system', content: `${request.system}\n\n${request.workspace}` },
 		...request.turns.map((turn): OpenAI.Chat.Completions.ChatCompletionMessageParam => turn.role === 'user' ? { role: 'user', content: openaiUserContent(turn) } : { role: 'assistant', content: turn.content }),
 	];
+	const notePictures = (turn: ChatTurn | undefined) => {
+		if (request.pick.provider === 'connector' && turn?.images?.length) {
+			request.onNotice(vscode.l10n.t("The Connector does not take pictures. The message went without them."));
+		}
+	};
+	notePictures(request.turns.at(-1));
 	let text = '';
 	let rounds = 0;
 	for (; ;) {
@@ -460,6 +485,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 			tools,
 			stream: true,
 			stream_options: { include_usage: true },
+			...connectorEffort(request.pick),
 		}, { signal });
 		let content = '';
 		let finish: string | null = null;
@@ -490,7 +516,8 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		const list = calls.filter(call => call !== undefined);
 		messages.push({
 			role: 'assistant',
-			content,
+			// The Connector goes on with a session only when it gets its answer back as it keeps it.
+			content: request.pick.provider === 'connector' ? content.trim() : content,
 			...(list.length ? { tool_calls: list.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
 		});
 		if (!list.length || finish === 'length') {
@@ -519,6 +546,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		}
 		const message = request.takeMessage();
 		if (message) {
+			notePictures(message);
 			messages.push({ role: 'user', content: openaiUserContent(message) });
 			text = '';
 		}
