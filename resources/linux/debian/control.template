@@ -6,7 +6,7 @@ Recommends: @@RECOMMENDS@@
 Priority: optional
 Architecture: @@ARCHITECTURE@@
 Maintainer: Nazar contributors <noreply@github.com>
-Homepage: https://github.com/claviclecrusher/BuzzSquig
+Homepage: https://github.com/claviclecrusher/Nazar
 Installed-Size: @@INSTALLEDSIZE@@
 Description: Code editor with a built-in AI assistant.
  Nazar is a fork of Code - OSS (the open source base of Visual Studio
