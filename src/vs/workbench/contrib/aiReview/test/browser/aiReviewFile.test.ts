@@ -12,7 +12,7 @@ import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
 import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
-import { EndOfLineSequence, ITextModel } from '../../../../../editor/common/model.js';
+import { EndOfLineSequence, ITextModel, TrackedRangeStickiness } from '../../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { AiReviewFile } from '../../browser/aiReviewFile.js';
@@ -213,6 +213,34 @@ suite('AiReviewFile', () => {
 		const undone = changes(file);
 		await redo(file);
 		assert.deepStrictEqual({ undone, redone: changes(file) }, { undone: [], redone: ['two -> TWO'] });
+	});
+
+	test('a range that others follow is the same lines after a rejection, undo and redo', async () => {
+		const { file, model } = create();
+		const [id] = model.deltaDecorations([], [{ range: new Range(2, 1, 3, 6), options: { description: 'test', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
+		const lines = () => {
+			const range = model.getDecorationRange(id)!;
+			return `${range.startLineNumber}-${range.endLineNumber}`;
+		};
+		await aiEdit(file, 'two\nthree\n', 'two!\nthree!\n');
+		const all = [lines()];
+		file.rejectAll();
+		await file.settled();
+		all.push(lines());
+		for (const again of [undo, redo]) {
+			await again(file);
+			all.push(lines());
+		}
+		assert.deepStrictEqual({ all, text: model.getValue() }, { all: ['2-3', '2-3', '2-3', '2-3'], text: base });
+	});
+
+	test('emoji that share a code unit are replaced as a whole', async () => {
+		const { file, model } = create('a \u{1F600} b\n\u{1F600}');
+		await aiEdit(file, 'a \u{1F600} b\n\u{1F600}', 'a \u{1F601} b\n\u{1FA00}');
+		const edited = model.getValue();
+		file.rejectAll();
+		await file.settled();
+		assert.deepStrictEqual({ edited, rejected: model.getValue() }, { edited: 'a \u{1F601} b\n\u{1FA00}', rejected: 'a \u{1F600} b\n\u{1F600}' });
 	});
 
 	test('undoing a rejection brings the change back for review', async () => {
