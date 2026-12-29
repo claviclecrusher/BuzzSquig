@@ -230,6 +230,14 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		return this.productService.latestReleaseUrl;
 	}
 
+	/**
+	 * Whether the installer prepares the update while the application runs. It can only replace an installation
+	 * with versioned folders that way. Otherwise it runs after the application has quit.
+	 */
+	private get installsInBackground(): boolean {
+		return !!this.productService.win32VersionedUpdate && this.productService.target === 'user' && !!this.configurationService.getValue('update.enableWindowsBackgroundUpdates');
+	}
+
 	/** Asked at every start for the startup timings, which is not worth a request of its own. */
 	protected override async doIsLatestVersion(): Promise<boolean | undefined> {
 		return undefined;
@@ -295,7 +303,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 				this.saveUpdateMetadata(update);
 				this.setState(State.Downloaded(update, true, false));
 
-				if (this.configurationService.getValue('update.enableWindowsBackgroundUpdates') && this.productService.target === 'user') {
+				if (this.installsInBackground) {
 					await this.doApplyUpdate();
 				} else {
 					this.onReady(update, true);
@@ -710,14 +718,13 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			return;
 		}
 
-		const fastUpdatesEnabled = this.configurationService.getValue('update.enableWindowsBackgroundUpdates');
 		const update: IUpdate = await this.loadUpdateMetadata() ?? { version: commit ?? 'unknown', productVersion: 'unknown' };
 
 		this.setState(State.Downloading(update, true, false));
 		this.availableUpdate = { packagePath };
 		this.setState(State.Downloaded(update, true, false));
 
-		if (fastUpdatesEnabled && this.productService.target === 'user') {
+		if (this.installsInBackground) {
 			this.doApplyUpdate();
 		} else {
 			this.setState(State.Ready(update, true, false));

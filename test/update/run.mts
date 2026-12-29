@@ -88,8 +88,6 @@ fs.writeFileSync(productFile, JSON.stringify({ ...built, commit: '0'.repeat(40),
 try {
 	console.log('Starting the older build');
 	const profile = path.join(out, 'profile');
-	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
-	fs.writeFileSync(path.join(profile, 'User', 'settings.json'), JSON.stringify({ 'update.enableWindowsBackgroundUpdates': false }));
 	const env = { ...process.env };
 	delete env.ELECTRON_RUN_AS_NODE;
 	const app = await _electron.launch({
