@@ -263,7 +263,11 @@ function check(actual: unknown, expected: unknown, what: string): void {
 	console.log(`  ${what}`);
 }
 
-const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => JSON.stringify(await names()) === JSON.stringify([...expected].sort()), 2 * soon);
+const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => {
+	const isShown = async () => JSON.stringify(await names()) === JSON.stringify([...expected].sort());
+	// In a small window some are too far outside.
+	return await isShown() || await fit().then(isShown);
+}, 2 * soon);
 const code = async (region: Locator) => (await region.locator('.view-lines:not(.line-delete) .view-line').allInnerTexts()).map(line => line.replace(/\u00a0/g, ' ').trim());
 
 async function open(name: string, line?: number): Promise<void> {
@@ -343,7 +347,10 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'change the direction'() {
 		await button('Fold All').click();
 		await shows([]);
-		const isAfter = async (axis: 'x' | 'y') => (await container('model.py').boundingBox())![axis] > (await container('train.py').boundingBox())![axis] + 50;
+		const isAfter = async (axis: 'x' | 'y') => {
+			const [caller, called] = [(await container('train.py').boundingBox())!, (await container('model.py').boundingBox())!];
+			return called[axis] > caller[axis] + caller[axis === 'x' ? 'width' : 'height'];
+		};
 		check([await isAfter('x'), await isAfter('y')], [true, false], 'what is called is at the right');
 		await button('Arrange from Top to Bottom').click();
 		await editor.until('or below', async () => await isAfter('y') && !await isAfter('x'), soon);
@@ -439,7 +446,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await block('LayerNorm').locator('.core-region .ai-review-hunk-buttons').first().waitFor();
 		await picture('5-structure');
 		await button('Fold model.py').click();
-		check(await container('model.py').locator('.tag:is(.added, .removed)').allInnerTexts(), ['+2', '\u22121'], 'a closed block says how many');
+		await editor.until('a closed block says how many', async () => (await container('model.py').locator('.tag:is(.added, .removed)').allInnerTexts()).join() === '+2,\u22121', soon);
 		await button('Unfold model.py').click();
 		await block('LayerNorm').locator('.ai-review-hunk-buttons button', { hasText: 'Accept' }).click();
 		await editor.until('an accepted removal disappears', async () => await block('LayerNorm').count() === 0, 2 * soon);
