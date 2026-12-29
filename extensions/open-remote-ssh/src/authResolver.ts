@@ -17,11 +17,13 @@ import SSHConnection, { SSHTunnelConfig } from './ssh/sshConnection';
 import { loadKnownHosts, matchHostKey, appendHostKey, replaceHostKey, removeHostFromEntry, findConflictingEntries, findOtherTypes, keyFingerprint, keyTypeOf, KnownHosts, KnownHostsEntry, KnownHostsFilesConfig } from './ssh/knownHosts';
 import type { SSHClient, SSHExecChannel } from './ssh/sshClient';
 import SSHConfiguration, { type HostConfiguration } from './ssh/sshConfig';
+import { getProxyJumpPort, resolveProxyJumps, spawnProxyCommand } from './ssh/proxy';
+import { getSendEnvVars } from './ssh/sendEnv';
 import { gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
 import { untildify, exists as fileExists } from './common/files';
 import { findRandomPort } from './common/ports';
 import { disposeAll } from './common/disposable';
-import { installCodeServer, findServerInstallPath } from './serverSetup';
+import { installCodeServer, findServerInstallPath, ServerInstallInputs } from './serverSetup';
 import { ConnectionCancelledError, ConnectionTarget, describeConnectionError, HostKeyError } from './connectionError';
 import { isWindows, RemotePlatform } from './common/platform';
 import { resolveNativeScpExecutable, resolveNativeSshExecutable } from './native/nativeSshConnection';
@@ -51,120 +53,6 @@ export function getRemoteAuthority(host: string) {
 }
 
 /**
- * Convert a glob-style pattern (used in SendEnv) to a regular expression.
- * Supports * (matches any characters) and ? (matches single character).
- */
-function globToRegex(pattern: string): RegExp {
-    // Escape special regex characters except * and ?
-    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    // Convert glob wildcards to regex
-    const regexPattern = escaped.replace(/\*/g, '.*').replace(/\?/g, '.');
-    return new RegExp(`^${regexPattern}$`);
-}
-
-/**
- * Filter environment variables based on SendEnv patterns.
- * Patterns can include wildcards like LC_* or exact names like LANG.
- */
-function filterEnvBySendEnv(sendEnvPatterns: string[]): Record<string, string> {
-    const result: Record<string, string> = {};
-
-    for (const pattern of sendEnvPatterns) {
-        const regex = globToRegex(pattern);
-        for (const [key, value] of Object.entries(process.env)) {
-            if (regex.test(key) && value !== undefined) {
-                result[key] = value;
-            }
-        }
-    }
-
-    return result;
-}
-
-/**
- * Split a ProxyCommand value into argv tokens.
- *
- * ssh-config v5.0.0 reassembles ProxyCommand's value into a single string (to
- * preserve quoting across the param boundary), but the spawn code expects
- * individual argv tokens. Calling `[].concat(someString)` does NOT split the
- * string — it wraps it, so `spawn()` ends up receiving the whole command
- * line as the executable path and fails with ENOENT. See
- * https://github.com/jeanp413/open-remote-ssh/issues/271 and
- * https://github.com/jeanp413/open-remote-ssh/issues/273.
- *
- * This helper mirrors OpenSSH's own ProxyCommand tokenization:
- * - whitespace separates tokens (outside quotes)
- * - double quotes group a single token
- * - backslash escapes the next character (on non-Windows platforms)
- *
- * On Windows, backslash is the path separator and is NOT treated as an
- * escape character. This matches the behavior of Windows OpenSSH, which
- * does not support backslash escaping in ProxyCommand values.
- *
- * Array inputs are passed through for defensive compatibility with older
- * ssh-config versions.
- */
-function splitProxyCommand(value: string | string[]): string[] {
-    if (Array.isArray(value)) { return value.slice(); }
-    const out: string[] = [];
-    let cur = '';
-    let i = 0;
-    let quoted = false;
-    let hasToken = false;
-    while (i < value.length) {
-        const ch = value[i];
-        if (!isWindows && ch === '\\' && i + 1 < value.length) {
-            cur += value[i + 1];
-            i += 2;
-            hasToken = true;
-            continue;
-        }
-        if (ch === '"') {
-            quoted = !quoted;
-            hasToken = true;
-            i += 1;
-            continue;
-        }
-        if (!quoted && /\s/.test(ch)) {
-            if (hasToken) { out.push(cur); cur = ''; hasToken = false; }
-            i += 1;
-            continue;
-        }
-        cur += ch;
-        hasToken = true;
-        i += 1;
-    }
-    if (hasToken) { out.push(cur); }
-    return out;
-}
-
-/**
- * Throw if a `%h`, `%n` or `%r` token in a ProxyCommand line meant for a shell
- * expands to more than a plain host or user name. These values can come from
- * the remote authority (cf. OpenSSH 9.6, CVE-2023-51385). Unused tokens are
- * skipped, so e.g. a user name with a space only matters if the line uses `%r`.
- */
-function assertShellSafeProxyCommand(line: string, values: Record<string, string>) {
-    for (const [, token] of line.matchAll(/%(.)/g)) {
-        if ('hnr'.includes(token) && !/^[\w.@:[\]-]*$/.test(values[token])) {
-            throw new Error(`ProxyCommand: %${token} expands to '${values[token]}', which contains characters other than letters, digits and '_.@:[]-'`);
-        }
-    }
-}
-
-/**
- * The port a `ProxyJump` hop listens on.
- *
- * A jump host does not inherit the target's `Port`; ssh falls back to 22 for it.
- * Both the connection made to a hop and the `forwardOut` that reaches the next
- * one must agree on this, otherwise the first hop of a target declared on a
- * non-default port is dialed on that port instead of its own.
- */
-export function getProxyJumpPort(dest: SSHDestination, config: Record<string, string>): number {
-    return (config['Port'] && parseInt(config['Port'], 10)) || dest.port || 22;
-}
-
-/**
  * How to notice a dead connection: `ServerAliveInterval` and `ServerAliveCountMax` of the SSH configuration.
  * Without them, 15 seconds and 4, unlike OpenSSH, which then never notices.
  */
@@ -175,48 +63,6 @@ export function getKeepAlive(config: Record<string, string>): { keepaliveInterva
         keepaliveInterval: (Number.isNaN(interval) ? 15 : interval) * 1000,
         keepaliveCountMax: Number.isNaN(countMax) ? (Number.isNaN(interval) ? 4 : 3) : countMax,
     };
-}
-
-export const MAX_PROXY_JUMPS = 10;
-
-export type ProxyJumpHop = [SSHDestination, HostConfiguration];
-
-/**
- * The hops of a `ProxyJump` value, in the order they have to be connected to.
- *
- * A jump host can declare a `ProxyJump` of its own, which has to be traversed
- * before that host is reachable, so the chain is expanded depth first. `path`
- * carries the hosts already being resolved, so a config that jumps back to one
- * of them is reported instead of recursing forever.
- */
-export function resolveProxyJumps(
-    value: string,
-    getHostConfiguration: (host: string) => Record<string, string>,
-    path: string[] = []
-): ProxyJumpHop[] {
-    const hops: ProxyJumpHop[] = [];
-
-    for (const entry of value.split(',').filter(i => !!i.trim())) {
-        const dest = SSHDestination.parse(entry);
-        const config = getHostConfiguration(dest.hostname);
-        const host = dest.hostname.toLowerCase();
-
-        if (path.includes(host)) {
-            throw new Error(`ProxyJump loops back to '${dest.hostname}' (${[...path, host].join(' -> ')})`);
-        }
-
-        if (path.length >= MAX_PROXY_JUMPS) {
-            throw new Error(`ProxyJump chain is longer than ${MAX_PROXY_JUMPS} hops`);
-        }
-
-        if (config['ProxyJump']) {
-            hops.push(...resolveProxyJumps(config['ProxyJump'], getHostConfiguration, [...path, host]));
-        }
-
-        hops.push([dest, config]);
-    }
-
-    return hops;
 }
 
 export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode.Disposable {
@@ -349,110 +195,34 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     }
 
     private async connect(destination: SSHDestination, sshconfig: SSHConfiguration, isReconnecting: boolean, onProgress: (message: string) => void): Promise<vscode.ResolverResult> {
-        const remoteSSHconfig = vscode.workspace.getConfiguration('remote.SSH');
-        const enableDynamicForwarding = remoteSSHconfig.get<boolean>('enableDynamicForwarding', true)!;
-        const enableAgentForwarding = remoteSSHconfig.get<boolean>('enableAgentForwarding', true)!;
-        const serverDownloadUrlTemplate = remoteSSHconfig.get<string>('serverDownloadUrlTemplate');
-        const serverVersion = remoteSSHconfig.get<ServerVersion>('serverVersion', 'match');
-        const defaultExtensions = remoteSSHconfig.get<string[]>('defaultExtensions', []);
-        const remotePlatformMap = remoteSSHconfig.get<Record<string, RemotePlatform>>('remotePlatform', {});
-        const remoteServerListenOnSocket = remoteSSHconfig.get<boolean>('remoteServerListenOnSocket', false)!;
-        const configuredTimeout = remoteSSHconfig.get<number>('connectTimeout', 60)!;
+        const settings = vscode.workspace.getConfiguration('remote.SSH');
+        const enableDynamicForwarding = settings.get<boolean>('enableDynamicForwarding', true)!;
+        const enableAgentForwarding = settings.get<boolean>('enableAgentForwarding', true)!;
+        const configuredTimeout = settings.get<number>('connectTimeout', 60)!;
         const connectTimeout = isReconnecting ? Math.min(configuredTimeout, RECONNECT_TIMEOUT) : configuredTimeout;
-        const serverInstallPathMap = remoteSSHconfig.get<Record<string, string>>('serverInstallPath', {});
-        const verifyUnknownHosts = remoteSSHconfig.get<HostVerificationPolicy>('verifyUnknownHosts', 'ask')!;
-        const verifyKnownHosts = remoteSSHconfig.get<HostVerificationPolicy>('verifyKnownHosts', 'reject')!;
-        const connectionBackend = remoteSSHconfig.get<string>('connectionBackend', 'ssh2');
-        const localServerDownload = remoteSSHconfig.get<'auto' | 'always' | 'off'>('localServerDownload', 'auto');
-        const configuredSshPath = remoteSSHconfig.get<string>('path', '');
+        const verifyUnknownHosts = settings.get<HostVerificationPolicy>('verifyUnknownHosts', 'ask')!;
+        const verifyKnownHosts = settings.get<HostVerificationPolicy>('verifyKnownHosts', 'reject')!;
         const sshHostConfig = sshconfig.getHostConfiguration(destination.hostname);
         const sshHostName = sshHostConfig['HostName'] ? SSHConfiguration.interpolate(sshHostConfig['HostName'], { '%': '%', 'h': destination.hostname }) : destination.hostname;
         const sshUser = sshHostConfig['User'] || destination.user || os.userInfo().username || ''; // https://github.com/openssh/openssh-portable/blob/5ec5504f1d328d5bfa64280cd617c3efec4f78f3/sshconnect.c#L1561-L1562
         const sshPort = sshHostConfig['Port'] ? parseInt(sshHostConfig['Port'], 10) : (destination.port || 22);
         this.target = { hostname: sshHostName, port: sshPort, user: sshUser };
 
-        const packageJSON = this.context.extension.packageJSON;
-        if (connectionBackend === 'native') {
-            try {
-                if (remoteServerListenOnSocket) {
-                    throw new Error('remoteServerListenOnSocket not supported in native connection mode yet');
-                }
-
-                const sshExecutable = await resolveNativeSshExecutable(configuredSshPath);
-                const scpExecutable = await resolveNativeScpExecutable(sshExecutable);
-
-                const socksPort = await findRandomPort();
-                const sshArgs: string[] = ['-v', '-T', '-D', String(socksPort), '-o', `ConnectTimeout=${connectTimeout}`];
-                const scpArgs: string[] = ['-o', `ConnectTimeout=${connectTimeout}`];
-
-                const marker = crypto.randomBytes(12).toString('hex');
-                const connection: NativeSshConnectionOptions = {
-                    authorityKey: destination.hostname,
-                    sshExecutable,
-                    sshArgs,
-                    scpExecutable,
-                    scpArgs,
-                    label: marker,
-                    remotePlatform: remotePlatformMap[destination.hostname],
-                    socksPort,
-                    sshDestination: destination
-                };
-
-                const registry = await NativeSshRegistry.forAuthority(this.context.globalStorageUri.fsPath, connection.authorityKey, packageJSON.version);
-                const askpassServer = await AskPassServer.create(this.logger);
-                this.nativeAskpassServer = askpassServer;
-
-                const manager = new NativeSshManager({
-                    connection,
-                    registry,
-                    serverScriptPath: path.join(__dirname, 'native', 'nativeSshServer.js'),
-                    askpassPath: isWindows
-                        ? `powershell.exe -NoProfile -NoLogo -ExecutionPolicy Bypass -File "${path.join(__dirname, 'native', 'askpass', 'askpass.ps1')}"`
-                        : path.join(__dirname, 'native', 'askpass', 'askpass.sh'),
-                    askpassNodeScriptPath: path.join(__dirname, 'native', 'askpass', 'askpass-node.js'),
-                    askpassSocketPath: askpassServer.socketPath,
-                    logger: this.logger,
-                });
-                this.nativeManager = manager;
-
-                const envVariables: Record<string, string | null> = {};
-                if (enableAgentForwarding) {
-                    envVariables['SSH_AUTH_SOCK'] = null;
-                }
-
-                const registryEntry = await manager.initialize({
-                    serverDownloadUrlTemplate,
-                    serverVersion,
-                    extensionIds: defaultExtensions,
-                    envVariables: Object.keys(envVariables),
-                    sendEnvVars: {},
-                    remotePlatform: remotePlatformMap[destination.hostname],
-                    useSocketPath: remoteServerListenOnSocket,
-                    customInstallPath: findServerInstallPath(destination.hostname, serverInstallPathMap),
-                    localServerDownload
-                });
-
-                if (!registryEntry.socksPort || typeof registryEntry.listeningOn !== 'number') {
-                    throw new Error('Tunnel without socks port not supported yet');
-                }
-                const localPort = await this.openSocksTunnel(registryEntry.socksPort, registryEntry.listeningOn);
-
-                for (const key of Object.keys(envVariables)) {
-                    const value = registryEntry[key];
-                    if (value !== undefined && typeof value === 'string') {
-                        envVariables[key] = value;
-                    }
-                }
-
-                return this.connectedTo(destination, localPort, registryEntry.connectionToken, envVariables);
-            } catch (error: unknown) {
-                const message = error instanceof Error ? error.message : String(error);
-                this.logger.error('Native SSH bootstrap failed', message);
-                throw vscode.RemoteAuthorityResolverError.NotAvailable(`Native OpenSSH backend failed to initialize: ${message}`);
-            }
+        const inputs: ServerInstallInputs = {
+            serverDownloadUrlTemplate: settings.get<string>('serverDownloadUrlTemplate'),
+            serverVersion: settings.get<ServerVersion>('serverVersion', 'match'),
+            extensionIds: settings.get<string[]>('defaultExtensions', []),
+            envVariables: [],
+            sendEnvVars: {},
+            remotePlatform: settings.get<Record<string, RemotePlatform>>('remotePlatform', {})[destination.hostname],
+            useSocketPath: settings.get<boolean>('remoteServerListenOnSocket', false),
+            customInstallPath: findServerInstallPath(destination.hostname, settings.get<Record<string, string>>('serverInstallPath', {})),
+            localServerDownload: settings.get<'auto' | 'always' | 'off'>('localServerDownload', 'auto'),
+        };
+        if (settings.get<string>('connectionBackend', 'ssh2') === 'native') {
+            return this.connectNative(destination, settings, connectTimeout, inputs);
         }
 
-        // This connection mode will be depreacted in the future
         const valuesToInterpolate = {
             '%': '%',
             'd': os.homedir(),
@@ -471,33 +241,34 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const identityAgent = sshHostConfig['IdentityAgent'] ? interpolatePath(sshHostConfig['IdentityAgent']) : undefined;
         this.sshAgentSock = identityAgent || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
         this.sshAgentSock = this.sshAgentSock ? untildify(this.sshAgentSock) : undefined;
-        const agentForward = enableAgentForwarding && (sshHostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes';
-
-        // Extract SendEnv configuration and filter local environment variables
-        this.logger.trace(`SSH config raw SendEnv value: ${JSON.stringify(sshHostConfig['SendEnv'])}`);
-        const sendEnvRaw = sshHostConfig['SendEnv'];
-        const sendEnvPatterns: string[] = sendEnvRaw
-            ? (Array.isArray(sendEnvRaw) ? sendEnvRaw : [sendEnvRaw])
-            : [];
-        this.logger.trace(`SendEnv patterns after normalization: ${JSON.stringify(sendEnvPatterns)}`);
-        const sendEnvVars = sendEnvPatterns.length > 0 ? filterEnvBySendEnv(sendEnvPatterns) : {};
-        if (sendEnvPatterns.length > 0) {
-            if (Object.keys(sendEnvVars).length > 0) {
-                this.logger.info(`SendEnv: Sending ${Object.keys(sendEnvVars).length} environment variable(s) to remote: ${Object.keys(sendEnvVars).join(', ')}`);
-            } else {
-                this.logger.trace(`SendEnv: No local environment variables matched patterns: ${sendEnvPatterns.join(', ')}`);
-            }
-        }
+        const forwardsAgent = (config: HostConfiguration) => enableAgentForwarding && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes';
 
         let proxyStream: ssh2.ClientChannel | stream.Duplex | undefined;
 
         const preferredAuthentications = sshHostConfig['PreferredAuthentications'] ? sshHostConfig['PreferredAuthentications'].split(',').map(s => s.trim()) : ['publickey', 'password', 'keyboard-interactive'];
 
-        const identityFiles: string[] = (sshHostConfig['IdentityFile']?.map(f => untildify(interpolatePath(f)))) || [];
-        const identitiesOnly = (sshHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
-        const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
-
-        const agent = agentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined;
+        // To the host itself, or to one on the way to it, through what was opened before it
+        const createConnection = async ({ hostname, port, user }: ConnectionTarget, config: HostConfiguration) => {
+            const identityFiles = config['IdentityFile']?.map(file => untildify(interpolatePath(file))) ?? [];
+            const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
+            const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
+            const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, preferredAuthentications);
+            const agentForward = forwardsAgent(config);
+            return new SSHConnection({
+                host: !proxyStream ? hostname : undefined,
+                port: !proxyStream ? port : undefined,
+                sock: proxyStream,
+                username: user,
+                readyTimeout: connectTimeout * 1000,
+                isWaitingForUser: () => this.openPrompts > 0,
+                ...getKeepAlive(config),
+                strictVendor: false,
+                agentForward,
+                agent: agentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined,
+                hostVerifier: this.createHostVerifier(hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
+                authHandler: (methodsLeft, partialSuccess, callback) => (authHandler(methodsLeft, partialSuccess, callback), undefined)
+            });
+        };
 
         // Create proxy jump connections if any
         if (sshHostConfig['ProxyJump']) {
@@ -511,28 +282,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const proxyUser = proxyHostConfig['User'] || proxy.user || sshUser;
                 const proxyPort = getProxyJumpPort(proxy, proxyHostConfig);
 
-                const proxyAgentForward = enableAgentForwarding && (proxyHostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes';
-                const proxyAgent = proxyAgentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined;
-
-                const proxyIdentityFiles: string[] = (proxyHostConfig['IdentityFile']?.map(f => untildify(interpolatePath(f)))) || [];
-                const proxyIdentitiesOnly = (proxyHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
-                const proxyIdentityKeys = await gatherIdentityFiles(proxyIdentityFiles, this.sshAgentSock, proxyIdentitiesOnly, this.logger);
-
-                const proxyAuthHandler = this.getSSHAuthHandler(proxyUser, proxyHostName, proxyPort, proxyIdentityKeys, preferredAuthentications);
-                const proxyConnection = new SSHConnection({
-                    host: !proxyStream ? proxyHostName : undefined,
-                    port: !proxyStream ? proxyPort : undefined,
-                    sock: proxyStream,
-                    username: proxyUser,
-                    readyTimeout: connectTimeout * 1000,
-                    isWaitingForUser: () => this.openPrompts > 0,
-                    ...getKeepAlive(proxyHostConfig),
-                    strictVendor: false,
-                    agentForward: proxyAgentForward,
-                    agent: proxyAgent,
-                    hostVerifier: this.createHostVerifier(proxyHostName, proxyPort, proxyHostConfig, verifyUnknownHosts, verifyKnownHosts),
-                    authHandler: (arg0, arg1, arg2) => (proxyAuthHandler(arg0, arg1, arg2), undefined)
-                });
+                const proxyConnection = await createConnection({ hostname: proxyHostName, port: proxyPort, user: proxyUser }, proxyHostConfig);
                 this.proxyConnections.push(proxyConnection);
 
                 const nextProxyJump = i < proxyJumps.length - 1 ? proxyJumps[i + 1] : undefined;
@@ -541,69 +291,25 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 proxyStream = await proxyConnection.forwardOut('127.0.0.1', 0, destIP, destPort);
             }
         } else if (sshHostConfig['ProxyCommand']) {
-            const proxyCommandValue: string | string[] = sshHostConfig['ProxyCommand'];
-            const proxyCommandLine = [proxyCommandValue].flat().join(' ');
-            const proxyCommandValues = {
+            const child = spawnProxyCommand(sshHostConfig['ProxyCommand'], {
                 '%': '%',
                 'h': sshHostName,
                 'n': destination.hostname,
                 'p': sshPort.toString(),
                 'r': sshUser,
-            };
-            const interpolateProxyCommand = (value: string) => SSHConfiguration.interpolate(value, proxyCommandValues);
-
-            // Like OpenSSH: the shell parses the whole line, quoting included.
-            let proxyCommand = interpolateProxyCommand(proxyCommandLine);
-            let proxyArgs: string[] = [];
-            let options: cp.SpawnOptionsWithoutStdio = { shell: true };
-            if (isWindows) {
-                // Like Win32-OpenSSH: no shell, except cmd.exe for batch
-                // files and program paths with a space.
-                proxyArgs = splitProxyCommand(proxyCommandValue).map(interpolateProxyCommand);
-                proxyCommand = proxyArgs.shift()!;
-                options = {};
-                if (/\.(bat|cmd)$/.test(proxyCommand) || proxyCommand.includes(' ')) {
-                    proxyCommand = `"${proxyCommand}"`;
-                    proxyArgs = proxyArgs.map((arg) => arg.includes(' ') ? `"${arg}"` : arg);
-                    options = { shell: true, windowsHide: true, windowsVerbatimArguments: true };
-                }
-            }
-
-            if (options.shell) {
-                assertShellSafeProxyCommand(proxyCommandLine, proxyCommandValues);
-            }
-
-            this.logger.trace(`Spawning ProxyCommand: ${[proxyCommand, ...proxyArgs].join(' ')}`);
-
-            const child = cp.spawn(proxyCommand, proxyArgs, options);
+            }, this.logger);
             proxyStream = stream.Duplex.from({ readable: child.stdout, writable: child.stdin });
             this.proxyCommandProcess = child;
         }
 
-        // Create final shh connection
-        const sshAuthHandler = this.getSSHAuthHandler(sshUser, sshHostName, sshPort, identityKeys, preferredAuthentications);
-
-        this.sshConnection = new SSHConnection({
-            host: !proxyStream ? sshHostName : undefined,
-            port: !proxyStream ? sshPort : undefined,
-            sock: proxyStream,
-            username: sshUser,
-            readyTimeout: connectTimeout * 1000,
-            isWaitingForUser: () => this.openPrompts > 0,
-            ...getKeepAlive(sshHostConfig),
-            strictVendor: false,
-            agentForward,
-            agent,
-            hostVerifier: this.createHostVerifier(sshHostName, sshPort, sshHostConfig, verifyUnknownHosts, verifyKnownHosts),
-            authHandler: (arg0, arg1, arg2) => (sshAuthHandler(arg0, arg1, arg2), undefined),
-        });
+        this.sshConnection = await createConnection(this.target, sshHostConfig);
 
         onProgress('Connecting...');
         await this.sshConnection.connect();
         onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
-        if (agentForward) {
+        if (forwardsAgent(sshHostConfig)) {
             // The agent-forwarding socket sshd creates is scoped to the ssh channel that
             // requested it and is torn down as soon as that channel closes. The server
             // install/start script runs on its own short-lived exec channel, so any
@@ -621,25 +327,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             }
         }
 
-        // Find the custom install path for this hostname (supports wildcards)
-        const customInstallPath = findServerInstallPath(destination.hostname, serverInstallPathMap);
-
-        const installResult = await installCodeServer(
-            this.sshConnection,
-            {
-                serverDownloadUrlTemplate,
-                serverVersion,
-                extensionIds: defaultExtensions,
-                envVariables: [],
-                sendEnvVars,
-                remotePlatform: remotePlatformMap[destination.hostname],
-                useSocketPath: remoteServerListenOnSocket,
-                customInstallPath,
-                localServerDownload,
-            },
-            this.logger,
-            onProgress
-        );
+        const installResult = await installCodeServer(this.sshConnection, { ...inputs, sendEnvVars: getSendEnvVars(sshHostConfig, this.logger) }, this.logger, onProgress);
 
         if (enableDynamicForwarding) {
             const socksPort = await findRandomPort();
@@ -652,6 +340,77 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         const localPort = await this.openTunnel(installResult.listeningOn);
         return this.connectedTo(destination, localPort, installResult.connectionToken, envVariables);
+    }
+
+    /** Connects with the programs of OpenSSH on this computer instead of ssh2. */
+    private async connectNative(destination: SSHDestination, settings: vscode.WorkspaceConfiguration, connectTimeout: number, inputs: ServerInstallInputs): Promise<vscode.ResolverResult> {
+        try {
+            if (inputs.useSocketPath) {
+                throw new Error('remoteServerListenOnSocket not supported in native connection mode yet');
+            }
+
+            const sshExecutable = await resolveNativeSshExecutable(settings.get<string>('path', ''));
+            const scpExecutable = await resolveNativeScpExecutable(sshExecutable);
+
+            const socksPort = await findRandomPort();
+            const sshArgs: string[] = ['-v', '-T', '-D', String(socksPort), '-o', `ConnectTimeout=${connectTimeout}`];
+            const scpArgs: string[] = ['-o', `ConnectTimeout=${connectTimeout}`];
+
+            const marker = crypto.randomBytes(12).toString('hex');
+            const connection: NativeSshConnectionOptions = {
+                authorityKey: destination.hostname,
+                sshExecutable,
+                sshArgs,
+                scpExecutable,
+                scpArgs,
+                label: marker,
+                remotePlatform: inputs.remotePlatform,
+                socksPort,
+                sshDestination: destination
+            };
+
+            const registry = await NativeSshRegistry.forAuthority(this.context.globalStorageUri.fsPath, connection.authorityKey, this.context.extension.packageJSON.version);
+            const askpassServer = await AskPassServer.create(this.logger);
+            this.nativeAskpassServer = askpassServer;
+
+            const manager = new NativeSshManager({
+                connection,
+                registry,
+                serverScriptPath: path.join(__dirname, 'native', 'nativeSshServer.js'),
+                askpassPath: isWindows
+                    ? `powershell.exe -NoProfile -NoLogo -ExecutionPolicy Bypass -File "${path.join(__dirname, 'native', 'askpass', 'askpass.ps1')}"`
+                    : path.join(__dirname, 'native', 'askpass', 'askpass.sh'),
+                askpassNodeScriptPath: path.join(__dirname, 'native', 'askpass', 'askpass-node.js'),
+                askpassSocketPath: askpassServer.socketPath,
+                logger: this.logger,
+            });
+            this.nativeManager = manager;
+
+            const envVariables: Record<string, string | null> = {};
+            if (settings.get<boolean>('enableAgentForwarding', true)) {
+                envVariables['SSH_AUTH_SOCK'] = null;
+            }
+
+            const registryEntry = await manager.initialize({ ...inputs, envVariables: Object.keys(envVariables) });
+
+            if (!registryEntry.socksPort || typeof registryEntry.listeningOn !== 'number') {
+                throw new Error('Tunnel without socks port not supported yet');
+            }
+            const localPort = await this.openSocksTunnel(registryEntry.socksPort, registryEntry.listeningOn);
+
+            for (const key of Object.keys(envVariables)) {
+                const value = registryEntry[key];
+                if (value !== undefined && typeof value === 'string') {
+                    envVariables[key] = value;
+                }
+            }
+
+            return this.connectedTo(destination, localPort, registryEntry.connectionToken, envVariables);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.logger.error('Native SSH bootstrap failed', message);
+            throw vscode.RemoteAuthorityResolverError.NotAvailable(`Native OpenSSH backend failed to initialize: ${message}`);
+        }
     }
 
     /** The end of a connection attempt, for both backends: the terminals, the views and the workbench get what they need. */
