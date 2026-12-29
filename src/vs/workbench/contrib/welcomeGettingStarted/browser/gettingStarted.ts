@@ -10,11 +10,9 @@ import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { renderLabelWithIcons } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { Toggle } from '../../../../base/browser/ui/toggle/toggle.js';
 import { coalesce, equals } from '../../../../base/common/arrays.js';
 import { Delayer, Throttler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { splitRecentLabel } from '../../../../base/common/labels.js';
@@ -48,9 +46,9 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
-import { firstSessionDateStorageKey, ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryService, TelemetryLevel } from '../../../../platform/telemetry/common/telemetry.js';
 import { getTelemetryLevel } from '../../../../platform/telemetry/common/telemetryUtils.js';
-import { defaultButtonStyles, defaultKeybindingLabelStyles, defaultToggleStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultKeybindingLabelStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IWindowOpenable } from '../../../../platform/window/common/window.js';
 import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE } from '../../../../platform/workspace/common/workspace.js';
 import { IRecentFolder, IRecentWorkspace, IRecentlyOpened, IWorkspacesService, isRecentFolder, isRecentWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
@@ -87,7 +85,6 @@ import { KeybindingLabel } from '../../../../base/browser/ui/keybindingLabel/key
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 
 const SLIDE_TRANSITION_TIME_MS = 250;
-const configurationKey = 'workbench.startupEditor';
 
 export const allWalkthroughsHiddenContext = new RawContextKey<boolean>('allWalkthroughsHidden', false);
 export const inWelcomeContext = new RawContextKey<boolean>('inWelcome', false);
@@ -438,6 +435,11 @@ export class GettingStartedPage extends EditorPane {
 		this.scrollToCategory(categoryID, stepId);
 	}
 
+	/** Opens a walkthrough that was chosen in the list of the page. */
+	protected openWalkthrough(categoryId: string): void {
+		this.scrollToCategory(categoryId);
+	}
+
 	private registerDispatchListeners() {
 		this.dispatchListeners.clear();
 
@@ -508,7 +510,7 @@ export class GettingStartedPage extends EditorPane {
 					this.commandService.executeCommand(category.command, ...category.commandArgs ?? []);
 					break;
 				}
-				this.scrollToCategory(argument);
+				this.openWalkthrough(argument);
 				this.gettingStartedService.markWalkthroughOpened(argument);
 				break;
 			}
@@ -950,33 +952,6 @@ export class GettingStartedPage extends EditorPane {
 	private async buildCategoriesSlide(preserveFocus?: boolean) {
 
 		this.categoriesSlideDisposables.clear();
-		const showOnStartupCheckbox = new Toggle({
-			icon: Codicon.check,
-			actionClassName: 'getting-started-checkbox',
-			isChecked: ['welcomePage', 'welcomePageInEmptyWorkbench'].includes(this.configurationService.getValue<string>(configurationKey)),
-			title: localize('checkboxTitle', "When checked, this page will be shown on startup."),
-			...defaultToggleStyles
-		});
-		showOnStartupCheckbox.domNode.id = 'showOnStartup';
-		const showOnStartupLabel = $('label.caption', { for: 'showOnStartup' }, localize('welcomePage.showOnStartup', "Show welcome page on startup"));
-		const onShowOnStartupChanged = () => {
-			if (showOnStartupCheckbox.checked) {
-				this.telemetryService.publicLog2<GettingStartedActionEvent, GettingStartedActionClassification>('gettingStarted.ActionExecuted', { command: 'showOnStartupChecked', argument: undefined, walkthroughId: this.currentWalkthrough?.id });
-				this.configurationService.updateValue(configurationKey, 'welcomePageInEmptyWorkbench');
-			} else {
-				this.telemetryService.publicLog2<GettingStartedActionEvent, GettingStartedActionClassification>('gettingStarted.ActionExecuted', { command: 'showOnStartupUnchecked', argument: undefined, walkthroughId: this.currentWalkthrough?.id });
-				this.configurationService.updateValue(configurationKey, 'none');
-			}
-		};
-		this.categoriesSlideDisposables.add(showOnStartupCheckbox);
-		this.categoriesSlideDisposables.add(showOnStartupCheckbox.onChange(() => {
-			onShowOnStartupChanged();
-		}));
-		this.categoriesSlideDisposables.add(addDisposableListener(showOnStartupLabel, 'click', () => {
-			showOnStartupCheckbox.checked = !showOnStartupCheckbox.checked;
-			onShowOnStartupChanged();
-		}));
-
 		const header = $('.header', {},
 			$('h1.product-name.caption', {}, this.productService.nameLong),
 			$('p.subtitle.description', {}, localize({ key: 'gettingStarted.editingEvolved', comment: ['Shown as subtitle on the Welcome page.'] }, "A light editor with AI edits you review"))
@@ -1021,10 +996,6 @@ export class GettingStartedPage extends EditorPane {
 		);
 		this.categoriesSlideDisposables.add(agentsBanner.disposables);
 		footerChildren.push(agentsBanner.element);
-		footerChildren.push($('p.showOnStartup', {},
-			showOnStartupCheckbox.domNode,
-			showOnStartupLabel,
-		));
 
 		const footer = $('.footer', {}, ...footerChildren);
 		const categoriesContainer = $('.gettingStartedCategoriesContainer', {}, header, this.servers.element, leftColumn, rightColumn, footer,);
@@ -1104,12 +1075,14 @@ export class GettingStartedPage extends EditorPane {
 				this.gettingStartedCategories = this.gettingStartedService.getWalkthroughs();
 				this.currentWalkthrough = this.gettingStartedCategories.find(category => category.id === editorInput.selectedCategory);
 				if (this.currentWalkthrough) {
+					editorInput.walkthroughPageTitle = this.currentWalkthrough.walkthroughPageTitle;
 					this.buildCategorySlide(editorInput.selectedCategory, editorInput.selectedStep, preserveFocus);
 					this.setSlide('details');
 					return;
 				}
 			}
 			else {
+				editorInput.walkthroughPageTitle = this.currentWalkthrough.walkthroughPageTitle;
 				this.buildCategorySlide(editorInput.selectedCategory, editorInput.selectedStep, preserveFocus);
 				this.setSlide('details');
 				return;
@@ -1121,22 +1094,6 @@ export class GettingStartedPage extends EditorPane {
 			this.buildTelemetryFooter(telemetryNotice);
 			footer.appendChild(telemetryNotice);
 			layoutAgentsWindowGraphic();
-		} else if (!this.productService.openToWelcomeMainPage && this.showFeaturedWalkthrough && this.storageService.isNew(StorageScope.APPLICATION) && !this.configurationService.getValue<boolean>('workbench.welcomePage.experimentalOnboarding')) {
-			const firstSessionDateString = this.storageService.get(firstSessionDateStorageKey, StorageScope.APPLICATION) || new Date().toUTCString();
-			const daysSinceFirstSession = ((+new Date()) - (+new Date(firstSessionDateString))) / 1000 / 60 / 60 / 24;
-			const fistContentBehaviour = daysSinceFirstSession < 1 ? 'openToFirstCategory' : 'index';
-
-			if (fistContentBehaviour === 'openToFirstCategory') {
-				const first = this.gettingStartedCategories.filter(c => !c.command && (!c.when || this.contextService.contextMatchesRules(c.when)))[0];
-				if (first && this.editorInput) {
-					this.currentWalkthrough = first;
-					this.editorInput.selectedCategory = this.currentWalkthrough?.id;
-					this.editorInput.walkthroughPageTitle = this.currentWalkthrough.walkthroughPageTitle;
-					this.buildCategorySlide(this.editorInput.selectedCategory, undefined, preserveFocus);
-					this.setSlide('details', true /* firstLaunch */);
-					return;
-				}
-			}
 		}
 
 		this.setSlide('categories');
@@ -1422,7 +1379,7 @@ export class GettingStartedPage extends EditorPane {
 
 	/**
 	 * Shows the Agents window graphic above the Agents window button only if the page then fits without
-	 * scrolling. With room to spare, the graphic and button are set apart from the startup checkbox.
+	 * scrolling. With room to spare, the graphic and button are set apart from the lists.
 	 * Otherwise tighter spacing makes room for the graphic, and if that isn't enough only the button is shown.
 	 * The banner leads the page instead, so it is never dropped: without room to spare, it is only made smaller.
 	 */
@@ -1843,24 +1800,9 @@ export class GettingStartedPage extends EditorPane {
 			} else if (this.editorInput?.returnToCommand) {
 				// Execute the specified command to return to the origin page
 				this.commandService.executeCommand(this.editorInput.returnToCommand);
-			} else {
-				this.currentWalkthrough = undefined;
-				if (this.editorInput) {
-					this.editorInput.selectedCategory = undefined;
-					this.editorInput.selectedStep = undefined;
-					this.editorInput.showTelemetryNotice = false;
-					this.editorInput.walkthroughPageTitle = undefined;
-				}
-
-				if (this.gettingStartedCategories.length !== this.gettingStartedList.value?.itemCount) {
-					// extensions may have changed in the time since we last displayed the walkthrough list
-					// rebuild the list
-					this.buildCategoriesSlide();
-				}
-
-				this.selectStep(undefined);
-				this.setSlide('categories');
-				this.container.focus();
+			} else if (this.editorInput) {
+				// A walkthrough is an editor of its own, there is no page behind it to go back to
+				await this.group.closeEditor(this.editorInput);
 			}
 		});
 	}
@@ -1877,7 +1819,7 @@ export class GettingStartedPage extends EditorPane {
 		}
 	}
 
-	private setSlide(toEnable: 'details' | 'categories', firstLaunch: boolean = false) {
+	private setSlide(toEnable: 'details' | 'categories') {
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const slideManager = assertReturnsDefined(this.container.querySelector('.gettingStarted'));
 		this.categoriesSlideShown.set(toEnable === 'categories', undefined);
@@ -1900,10 +1842,6 @@ export class GettingStartedPage extends EditorPane {
 			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const prevButton = this.container.querySelector<HTMLButtonElement>('.prev-button.button-link');
 			prevButton!.style.display = this.editorInput?.showWelcome || this.editorInput?.returnToCommand || this.prevWalkthrough ? 'block' : 'none';
-			// eslint-disable-next-line eslint-js/no-restricted-syntax
-			const moreTextElement = prevButton!.querySelector('.moreText');
-			moreTextElement!.textContent = firstLaunch ? localize('welcome', "Welcome") : localize('goBack', "Go Back");
-
 			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			this.container.querySelector('.gettingStartedSlideDetails')!.querySelectorAll('button').forEach(button => button.disabled = false);
 			// eslint-disable-next-line eslint-js/no-restricted-syntax
@@ -1933,22 +1871,20 @@ export class GettingStartedPage extends EditorPane {
 
 export class GettingStartedInputSerializer implements IEditorSerializer {
 	public canSerialize(editorInput: GettingStartedInput): boolean {
-		return true;
+		return !!editorInput.selectedCategory;
 	}
 
 	public serialize(editorInput: GettingStartedInput): string {
 		return JSON.stringify({ selectedCategory: editorInput.selectedCategory, selectedStep: editorInput.selectedStep });
 	}
 
-	public deserialize(instantiationService: IInstantiationService, serializedEditorInput: string): GettingStartedInput {
-
-		return instantiationService.invokeFunction(accessor => {
-			try {
-				const { selectedCategory, selectedStep } = JSON.parse(serializedEditorInput);
-				return new GettingStartedInput({ selectedCategory, selectedStep });
-			} catch { }
-			return new GettingStartedInput({});
-
-		});
+	public deserialize(instantiationService: IInstantiationService, serializedEditorInput: string): GettingStartedInput | undefined {
+		try {
+			const { selectedCategory, selectedStep } = JSON.parse(serializedEditorInput);
+			// Earlier versions stored the Welcome page too, which is no editor anymore
+			return selectedCategory ? new GettingStartedInput({ selectedCategory, selectedStep }) : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 }

@@ -20,7 +20,7 @@ export interface GettingStartedEditorOptions extends IEditorOptions {
 	showWelcome?: boolean;
 	walkthroughPageTitle?: string;
 	showNewExperience?: boolean;
-	/** Command to execute when pressing "Go Back" instead of showing the categories slide */
+	/** Command to execute when pressing "Go Back" instead of closing the walkthrough */
 	returnToCommand?: string;
 }
 
@@ -45,13 +45,13 @@ export class GettingStartedInput extends EditorInput {
 	}
 
 	override toUntyped(): IUntypedEditorInput {
-		return {
-			resource: GettingStartedInput.RESOURCE,
-			options: {
-				override: GettingStartedInput.ID,
-				pinned: false
-			}
+		const options: GettingStartedEditorOptions = {
+			override: GettingStartedInput.ID,
+			pinned: false,
+			selectedCategory: this.selectedCategory,
+			selectedStep: this.selectedStep
 		};
+		return { resource: GettingStartedInput.RESOURCE, options };
 	}
 
 	get resource(): URI | undefined {
@@ -78,7 +78,7 @@ export class GettingStartedInput extends EditorInput {
 	}
 
 	override getName() {
-		return this.walkthroughPageTitle ? localize('walkthroughPageTitle', 'Walkthrough: {0}', this.walkthroughPageTitle) : localize('getStarted', "Welcome");
+		return this.walkthroughPageTitle ? localize('walkthroughPageTitle', 'Walkthrough: {0}', this.walkthroughPageTitle) : localize('walkthrough', "Walkthrough");
 	}
 
 	get selectedCategory() {
@@ -120,6 +120,7 @@ export class GettingStartedInput extends EditorInput {
 
 	set walkthroughPageTitle(value: string | undefined) {
 		this._walkthroughPageTitle = value;
+		this._onDidChangeLabel.fire();
 	}
 
 	get returnToCommand(): string | undefined {

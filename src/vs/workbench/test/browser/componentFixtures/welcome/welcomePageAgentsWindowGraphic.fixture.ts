@@ -4,8 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $ } from '../../../../../base/browser/dom.js';
-import { Toggle } from '../../../../../base/browser/ui/toggle/toggle.js';
-import { Codicon } from '../../../../../base/common/codicons.js';
 import { IDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { Event } from '../../../../../base/common/event.js';
 import { constObservable } from '../../../../../base/common/observable.js';
@@ -17,7 +15,6 @@ import { IDefaultAccountService } from '../../../../../platform/defaultAccount/c
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
-import { defaultToggleStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { createAgentsBanner } from '../../../../contrib/chat/browser/agentSessions/agentSessionsBanner.js';
 import { AgentsWindowGraphic } from '../../../../contrib/chat/browser/agentSessions/agentsWindowGraphic.js';
 import { WelcomeSignInCard } from '../../../../contrib/chat/browser/agentSessions/welcomeSignInCard.js';
@@ -143,7 +140,7 @@ export default defineThemedFixtureGroup({ path: 'welcome/' }, {
 
 /**
  * Renders the Welcome page's Agents window section within the Welcome page's DOM structure: the banner below the page's
- * title, or the footer with the graphic, Agents window button and startup checkbox. Without a section style, the
+ * title, or the footer with the graphic and Agents window button. Without a section style, the
  * window comparison is styled like the setting's default. Without a layout, the graphic fits with room to spare.
  * With a sign-in style, the user is signed out, so the footer offers sign-in in that style instead of a graphic.
  * Without a card surface, the banner and sign-in card have the setting's default surface.
@@ -192,20 +189,10 @@ async function renderWelcomePageAgentsSection({ container, disposableStore, them
 	await defaultAccountService.getDefaultAccount();
 	await Promise.resolve();
 
-	const showOnStartup = disposableStore.add(new Toggle({
-		icon: Codicon.check,
-		actionClassName: 'getting-started-checkbox',
-		isChecked: true,
-		title: 'When checked, this page will be shown on startup.',
-		...defaultToggleStyles,
-	}));
-	showOnStartup.domNode.id = 'showOnStartup';
-
 	// The banner leads the page below its title, while the other graphic sits above the button in the footer.
 	const isBanner = variant === AgentsWindowGraphicVariant.Banner;
 	const footer = $('.footer', {},
 		...(isBanner ? [] : [banner.element]),
-		$('p.showOnStartup', {}, showOnStartup.domNode, $('label.caption', { for: 'showOnStartup' }, 'Show welcome page on startup')),
 	);
 	const shownSignInCard = banner.shownSignInCard.get();
 	const categoriesContainer = $('.gettingStartedCategoriesContainer', {

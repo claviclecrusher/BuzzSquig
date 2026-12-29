@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
-import { Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -40,7 +39,7 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 		const lifecycleService = store.add(new TestLifecycleService());
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
-		instantiationService.stub(IEditorService, { onDidCloseEditor: Event.None, openEditor: async () => { opens++; return undefined; } });
+		instantiationService.stub(IEditorService, { openEditor: async () => { opens++; return undefined; } });
 		instantiationService.stub(IFileService, {});
 		instantiationService.stub(IWorkspaceContextService, { getWorkspace: () => testWorkspace() });
 		instantiationService.stub(ILifecycleService, lifecycleService);
