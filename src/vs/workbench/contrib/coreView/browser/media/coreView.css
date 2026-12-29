@@ -41,7 +41,7 @@
 	font-size: 14px;
 }
 
-.core-view .core-button:hover:not(:disabled) {
+.core-view .core-button:hover:not(:disabled, [aria-disabled="true"]) {
 	background-color: var(--vscode-toolbar-hoverBackground);
 }
 
@@ -50,7 +50,7 @@
 	outline-offset: -1px;
 }
 
-.core-view .core-button:disabled {
+.core-view .core-button:is(:disabled, [aria-disabled="true"]) {
 	cursor: default;
 	opacity: 0.45;
 }
@@ -602,6 +602,17 @@
 	flex: none;
 	font-size: 11px;
 	margin-left: 4px;
+}
+
+.core-region-header .up,
+.core-region-header .down {
+	color: var(--vscode-descriptionForeground);
+	flex: none;
+	margin-left: 2px;
+}
+
+.core-region-header .up + .down {
+	margin-left: -2px;
 }
 
 /* --- algorithm view */

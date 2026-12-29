@@ -87,6 +87,10 @@ export interface ICoreMarksService {
 	remove(ids: readonly string[]): Promise<void>;
 	/** Takes lines out of the marks of a file. What is left of a mark stays marked. */
 	exclude(uri: URI, startLine: number, endLine: number): Promise<void>;
+	/** Shows the marks `ids` right before the marks `target` in the algorithm view. */
+	moveBefore(ids: readonly string[], target: readonly string[]): Promise<void>;
+	/** Shows the marks by file and line again. */
+	resetOrder(): Promise<void>;
 }
 
 // --- accepted AI changes
