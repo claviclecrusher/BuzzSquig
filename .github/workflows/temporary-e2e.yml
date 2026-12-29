@@ -1,0 +1,36 @@
+# Temporary: finds out why the background step of the AI Assist test sometimes fails on Windows. Removed before the merge.
+name: Temporary AI Assist test
+on:
+  push:
+    branches: [claude/project-thread-m1un5b]
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install and loop
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download build-03356b895a88316a32f26bf370937d73984ba8b6 -R $env:GITHUB_REPOSITORY -p '*.exe' -D packages
+          $setup = (Get-ChildItem packages/*.exe)[0].FullName
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor"
+          $exe = (Get-ChildItem editor/*.exe | Where-Object Name -NotMatch 'unins')[0].FullName
+          Write-Output $exe
+          foreach ($i in 1..25) {
+            $out = node extensions/ai-assist/test/e2e/run.mjs --app $exe --only backgroundCommands 2>&1 | ForEach-Object { "$_" }
+            Write-Output "=== run $i exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 90 }
+          }
+          exit 0
