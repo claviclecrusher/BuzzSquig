@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { Event } from '../../../../base/common/event.js';
-import { IObservable } from '../../../../base/common/observable.js';
+import { IObservable, ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
@@ -12,19 +12,34 @@ import { IAcceptedChange, ICoreMark } from './coreMarks.js';
 import { ISymbolEntry } from './symbolMap.js';
 
 export const coreViewEditorId = 'workbench.editor.coreView';
+export const algorithmViewEditorId = 'workbench.editor.algorithmView';
+
+/** Whether the editor pane is one of the views that show code of the whole project in editors of their own. */
+export function isProjectView(paneId: string | undefined): boolean {
+	return paneId === coreViewEditorId || paneId === algorithmViewEditorId;
+}
 
 export const enum CoreViewCommandId {
+	/** Goes through the three views. */
 	Toggle = 'coreView.toggle',
+	ShowEditor = 'coreView.showEditor',
+	ShowClasses = 'coreView.showClasses',
+	ShowAlgorithms = 'coreView.showAlgorithms',
 	Mark = 'coreView.markSelection',
 	Unmark = 'coreView.unmarkSelection',
 	NextChange = 'coreView.nextChange',
 	PreviousChange = 'coreView.previousChange',
+	ToggleMarks = 'coreView.toggleMarks',
+	NextMark = 'coreView.nextMark',
+	PreviousMark = 'coreView.previousMark',
 }
 
-export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the class view is the active editor"));
-/** Set around the code editors in the class view. */
-export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the class view"));
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the class view or the algorithm view is the active editor"));
+/** Set around the code editors in the class view and the algorithm view. */
+export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the class view or the algorithm view"));
 export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));
+
+export const ctxCoreMarksShown = new RawContextKey<boolean>('coreMarksShown', false, localize('coreMarksShown', "Whether important code is highlighted in the editors"));
 
 // --- the symbol map
 
@@ -62,10 +77,14 @@ export const ICoreMarksService = createDecorator<ICoreMarksService>('coreMarksSe
 export interface ICoreMarksService {
 	readonly _serviceBrand: undefined;
 	readonly marks: IObservable<readonly IPlacedMark[]>;
+	/** Whether the editors highlight the marks and show the bar to go through them. */
+	readonly isShown: ISettableObservable<boolean>;
 	whenReady(): Promise<void>;
 	/** Marks lines of a file. Returns false when it is outside of the workspace or the marks cannot be saved. */
 	add(uri: URI, startLine: number, endLine: number, note?: string): Promise<boolean>;
 	remove(ids: readonly string[]): Promise<void>;
+	/** Takes lines out of the marks of a file. What is left of a mark stays marked. */
+	exclude(uri: URI, startLine: number, endLine: number): Promise<void>;
 }
 
 // --- accepted AI changes

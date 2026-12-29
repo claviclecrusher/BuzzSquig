@@ -23,6 +23,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
   - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.agent` folder](#the-agent-folder).
   - **Class view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the classes. See [The class view](#the-class-view).
+  - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
@@ -92,10 +93,22 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 The class view shows the classes of the project as blocks, with lines for what a class holds (diamond) and extends (triangle). Of the code it shows only what matters: important code, changes of the AI and your own uncommitted changes. It uses the symbol map, and no model is involved.
 
 - **What is open.** It starts with the classes of the file you were in and the classes connected to them. `−` and `+` fold and unfold in steps by importance, which is the number of classes below a class. **All** shows the whole project. Each block opens or folds the classes below it. When code to show is in a class whose parents are folded, the classes between are left out and drawn as a dashed line with dots.
-- **Important code.** Select lines and choose **Mark as Important Code** in the context menu, or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.agent/core.json`, which git does not ignore, and move along when the code is edited in the editor.
+- **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.agent/core.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
 - **Uncommitted changes** of your own are shown until they are committed. AI changes you accepted do not count as your own.
 - The code in the blocks can be edited and saved with `Ctrl+S`.
+
+### The algorithm view and important code
+
+`Alt+Q` goes from the editor to the class view, then to the algorithm view, and back to the editor. The buttons at the top right of the editor and at the top of the two views go straight to one.
+
+The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the class view.
+
+In the editor, the star at the top right highlights the important code and opens a bar:
+
+- **Up and down** (`Alt+,` and `Alt+.`; with `Ctrl` on macOS) go through the important code of the file and then on to the next file.
+- **Add** makes the selected lines important, or without a selection the whole function around the cursor.
+- **Exclude** takes the selected lines out, or without a selection the whole piece around the cursor.
 
 ### Folders you do not trust
 
@@ -135,7 +148,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the class view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the class view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
 
 The end-to-end test needs no key and calls no real model.
 

@@ -103,6 +103,33 @@ export function findMark(mark: ICoreMark, lines: readonly string[]): { startLine
 	return best && { startLine: best.startLine, endLine: best.endLine };
 }
 
+/** Lines from 1, inclusive. */
+export interface ILines {
+	readonly startLine: number;
+	readonly endLine: number;
+}
+
+/** What is left of `lines` without `excluded`: none, one or two pieces. */
+export function withoutLines(lines: ILines, excluded: ILines): ILines[] {
+	return [
+		{ startLine: lines.startLine, endLine: Math.min(lines.endLine, excluded.startLine - 1) },
+		{ startLine: Math.max(lines.startLine, excluded.endLine + 1), endLine: lines.endLine },
+	].filter(({ startLine, endLine }) => startLine <= endLine);
+}
+
+/** The order in which marks are shown and gone through: by file, then by line. */
+export function compareMarks(a: { readonly file: string; readonly startLine: number }, b: { readonly file: string; readonly startLine: number }): number {
+	return a.file === b.file ? a.startLine - b.startLine : a.file < b.file ? -1 : 1;
+}
+
+/** The mark after or before a line of a file, on through the other files and around at the end. `marks` are in order. */
+export function neighbourMark<T extends ILines & { readonly file: string }>(marks: readonly T[], file: string | undefined, line: number, direction: 'next' | 'previous'): T | undefined {
+	if (direction === 'next') {
+		return (file === undefined ? undefined : marks.find(mark => mark.file === file ? mark.startLine > line : mark.file > file)) ?? marks[0];
+	}
+	return (file === undefined ? undefined : marks.findLast(mark => mark.file === file ? mark.endLine < line : mark.file < file)) ?? marks[marks.length - 1];
+}
+
 // --- uncommitted changes
 
 /** A change against the last commit. Line numbers from 1; the end is exclusive. */

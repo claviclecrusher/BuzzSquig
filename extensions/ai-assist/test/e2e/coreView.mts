@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// End-to-end test of the class view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
+// End-to-end test of the class view and the algorithm view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
 // computer or on one of a real SSH server. The model is the mock of mock.mjs.
 //
 //   node extensions/ai-assist/test/e2e/coreView.mts --app <editor executable> --out <empty folder for logs and screenshots>
@@ -175,6 +175,10 @@ const mock = await startMockServer({
 			],
 			[{ text: 'Changed.' }],
 		],
+		'Try GELU': [
+			[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.SiLU()', replace: 'self.act = nn.GELU()', reason: 'GELU is what the paper uses' } }],
+			[{ text: 'Changed.' }],
+		],
 		'Mark the important code': [
 			[
 				{ tool: 'mark_important', input: { path: 'model.py', start_line: attention, end_line: attention + 2, note: 'Attention score' } },
@@ -213,7 +217,8 @@ if (isRemote) {
 } else {
 	await editor.until('files of the folder', async () => await page.locator('.explorer-folders-view .monaco-list-row').count() > 0);
 }
-const core = page.locator('.core-view');
+const core = page.locator('.core-view:not(.algorithm-view)');
+const algorithms = page.locator('.algorithm-view');
 const block = (name: string) => core.locator('.core-block').filter({ has: page.locator('.core-block-header .name', { hasText: new RegExp(`^${name.replace('.', '\\.')}$`) }) });
 const names = async () => (await core.locator('.core-block-header .name').allInnerTexts()).sort();
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
@@ -269,6 +274,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await shows(everything);
 		await picture('1-start');
 		await page.keyboard.press('Alt+KeyQ');
+		await algorithms.waitFor();
+		await page.keyboard.press('Alt+KeyQ');
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('the cursor is where it was', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class Block')}`), soon);
 		await page.keyboard.press('Alt+KeyQ');
@@ -288,7 +295,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await shows(['GPT', 'Dataset', 'TextDataset']);
 	},
 	async 'mark code by hand'() {
-		await page.keyboard.press('Alt+KeyQ');
+		await core.getByRole('button', { name: 'Go to the editor view' }).click();
 		await open('model.py', attention);
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Shift+ArrowDown');
@@ -362,6 +369,74 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('at the class', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class GPT')}`), soon);
 	},
+	async 'add and exclude important code in the editor'() {
+		const bar = page.locator('.core-marks-bar');
+		const marks = () => JSON.parse(read('.agent/core.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
+		const are = (what: string, expected: string[]) => editor.until(what, async () => JSON.stringify(marks()) === JSON.stringify(expected), soon);
+		await page.locator('.editor-actions .codicon-star-empty').click();
+		await bar.waitFor();
+		check(await bar.getByRole('button', { name: 'Exclude' }).isDisabled(), true, 'nothing to exclude');
+		const forward = lineOf('model.py', 'q, k, v =') - 1;
+		const end = lineOf('model.py', 'return y');
+		await open('model.py', forward + 2);
+		await bar.getByRole('button', { name: 'Add' }).click();
+		await are('without a selection the function is added', [`model.py ${forward}-${end}`]);
+		await editor.until('and highlighted', async () => await page.locator('.core-view-mark-shown').count() === end - forward + 1, soon);
+		check(await bar.locator('.count').innerText(), '1 of 1', 'the bar says where the cursor is');
+		await picture('6-editor');
+		await page.keyboard.press('Home');
+		await page.keyboard.press('Shift+End');
+		await bar.getByRole('button', { name: 'Exclude' }).click();
+		await are('the selected line is excluded', [`model.py ${forward}-${forward + 1}`, `model.py ${forward + 3}-${end}`]);
+
+		await open('train.py', 5);
+		await bar.getByRole('button', { name: 'Add' }).click();
+		await are('a function of another file', [`model.py ${forward}-${forward + 1}`, `model.py ${forward + 3}-${end}`, 'train.py 4-6']);
+	},
+	async 'go through the important code'() {
+		const at = (name: string, line: number, count: string) => editor.until(`${name}:${line}`, async () => (await page.locator('.tab.active').innerText()).includes(name) && (await page.locator('.statusbar').innerText()).includes(`Ln ${line},`) && await page.locator('.core-marks-bar .count').innerText() === count, soon);
+		const forward = lineOf('model.py', 'q, k, v =') - 1;
+		await page.locator('.core-marks-bar').getByRole('button', { name: 'Next Important Code' }).click();
+		await at('model.py', forward, '1 of 3');
+		await page.keyboard.press('Alt+Period');
+		await at('model.py', forward + 3, '2 of 3');
+		await page.keyboard.press('Alt+Period');
+		await at('train.py', 4, '3 of 3');
+		await page.keyboard.press('Alt+Comma');
+		await at('model.py', forward + 3, '2 of 3');
+	},
+	async 'the algorithm view shows important code and AI changes'() {
+		await send('Try GELU');
+		await editor.until('both bars', async () => await page.locator('.ai-review-bar').count() === 2, 2 * soon);
+		const boxes = await Promise.all((await page.locator('.ai-review-bar').all()).map(bar => bar.boundingBox()));
+		check(Math.abs(boxes[0]!.y - boxes[1]!.y) >= boxes[0]!.height, true, 'one above the other');
+		await picture('7-both-bars');
+		await page.locator('.editor-actions .codicon-algorithm-view-icon').click();
+		const regions = algorithms.locator('.core-region');
+		await editor.until('three marks and one change', async () => await regions.count() === 4, 2 * soon);
+		check(await algorithms.locator('.algorithm-view-file').allInnerTexts(), ['model.py', 'train.py'], 'by file');
+		await editor.until('all of the code', async () => (await code(regions.nth(1))).at(-1) === 'return y', soon);
+		await picture('8-algorithms');
+		await algorithms.getByRole('button', { name: 'Next AI Change' }).click();
+		await sleep(500);
+		await page.keyboard.press('Alt+KeyN');
+		await editor.until('a rejected change disappears', async () => await regions.count() === 3, 2 * soon);
+		await editor.until('and is undone', async () => read('model.py')!.includes('nn.SiLU()'), soon);
+	},
+	async 'edit in the algorithm view'() {
+		const region = algorithms.locator('.core-region').last();
+		await region.locator('.view-line').last().click();
+		await page.keyboard.press('End');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('# end');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('saved', async () => read('train.py')!.includes('/ warmup\n    # end\n'), soon);
+		await region.locator('.star').click();
+		await editor.until('no longer important', async () => await algorithms.locator('.core-region').count() === 2, soon);
+		await page.keyboard.press('Alt+KeyQ');
+		await page.locator('.core-marks-bar').getByRole('button', { name: 'Close' }).click();
+		await editor.until('the highlighting is off', async () => await page.locator('.core-marks-bar, .core-view-mark-shown').count() === 0, soon);
+	},
 	async 'takes the place of all editor groups'() {
 		await page.keyboard.press('Control+Backslash');
 		await editor.until('two groups', async () => await page.locator('.editor-group-container:visible').count() === 2, soon);
@@ -369,6 +444,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await core.waitFor();
 		const width = async (selector: string) => (await page.locator(selector).first().boundingBox())!.width;
 		await editor.until('the whole area', async () => Math.abs(await width('.core-view') - await width('.part.editor')) < 4, soon);
+		await page.keyboard.press('Alt+KeyQ');
+		await editor.until('the algorithm view as well', async () => Math.abs(await width('.algorithm-view') - await width('.part.editor')) < 4, soon);
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('both are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
 	},
@@ -388,5 +465,5 @@ for (const [name, step] of Object.entries(steps)) {
 }
 await editor.close(true);
 mock.close();
-console.log(failed ? 'Class view: FAILED' : 'Class view: passed');
+console.log(failed ? 'Class view and algorithm view: FAILED' : 'Class view and algorithm view: passed');
 process.exit(failed ? 1 : 0);

@@ -22,7 +22,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks } from '../common/coreMarks.js';
+import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
 
 export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the class view."));
@@ -49,6 +49,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 
 	private readonly _marks = observableValue<readonly IPlacedMark[]>(this, []);
 	readonly marks = this._marks;
+	readonly isShown = observableValue<boolean>(this, false);
 
 	private readonly _folders = new Map<string, IFolderState>();
 	/** The files with marks that are loaded, and the decoration of each mark in them. */
@@ -137,6 +138,28 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			if (folder) {
 				await this._change(folder, marks => marks.filter(mark => !ids.includes(mark.id)));
 			}
+		}
+	}
+
+	async exclude(uri: URI, startLine: number, endLine: number): Promise<void> {
+		await this._ready;
+		const folder = this._workspaceService.getWorkspaceFolder(uri);
+		if (!folder) {
+			return;
+		}
+		const reference = await this._textModelService.createModelReference(uri);
+		try {
+			const model = reference.object.textEditorModel;
+			const isMeant = (mark: IPlacedMark) => isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= endLine && startLine <= mark.endLine;
+			await this._change(folder, marks => marks.flatMap(mark => !isMeant(mark) ? [mark] : withoutLines(mark, { startLine, endLine }).map((lines): IPlacedMark => ({
+				...mark,
+				...lines,
+				id: generateUuid(),
+				firstLine: anchorOf(model.getLineContent(lines.startLine)),
+				lastLine: anchorOf(model.getLineContent(lines.endLine)),
+			}))));
+		} finally {
+			reference.dispose();
 		}
 	}
 
