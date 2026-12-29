@@ -12,6 +12,7 @@ import { generateCommitMessage } from './commitMessage';
 import { Completion } from './completion';
 import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
+import { KeysPanel } from './keysPanel';
 import { hasClaudeCredentials, listModels } from './model';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
@@ -52,9 +53,10 @@ function start(context: vscode.ExtensionContext): void {
 	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols);
 
 	const completion = new Completion(settings);
+	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, symbols, chat, completion,
+		pending, marks, background, symbols, chat, completion, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
@@ -107,6 +109,7 @@ function start(context: vscode.ExtensionContext): void {
 				await chat.refresh();
 			}
 		}),
+		vscode.commands.registerCommand('aiAssist.manageApiKeys', () => keys.show()),
 		vscode.commands.registerCommand('aiAssist.choosePlace', () => choosePlace()),
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('aiAssist')) {
