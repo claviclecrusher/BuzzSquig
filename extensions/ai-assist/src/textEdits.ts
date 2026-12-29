@@ -114,7 +114,6 @@ export function keepEnds(text: string, max: number): string {
 /** The text a terminal would show for `output`: without colours and with overwritten lines (progress bars) in their last state. */
 export function plainOutput(output: string): string {
 	return output
-		// eslint-disable-next-line no-control-regex
 		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
 		.replace(/\r+\n/g, '\n')
 		.replace(/^.*\r(?!\n)/gm, '');

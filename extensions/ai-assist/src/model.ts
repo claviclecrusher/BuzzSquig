@@ -79,11 +79,6 @@ export interface LoopRequest {
 	onUsage(contextTokens: number): void;
 }
 
-export interface LoopResult {
-	readonly text: string;
-	readonly rounds: number;
-}
-
 /** Models that take a server-side fallback when a safety classifier declines the request. */
 const fallbackModels = /^claude-(fable-5-[12]|opus-5(-[56])?|sonnet-5-[56])$/;
 /** Models that hand over their remarks between tool calls when asked to (`thinking.display: "updates"`). */
@@ -374,7 +369,7 @@ async function callTool(request: LoopRequest, name: string, input: unknown): Pro
 	}
 }
 
-async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<LoopResult> {
+async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<void> {
 	const client = anthropicClient(request.pick);
 	const messages: Anthropic.Beta.BetaMessageParam[] = request.turns.map(turn => ({ role: turn.role, content: claudeContent(turn) }));
 	const options = claudeOptions(request.pick);
@@ -456,10 +451,9 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		}
 		request.onStatus(vscode.l10n.t("Thinking…"));
 	}
-	return { text, rounds };
 }
 
-async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<LoopResult> {
+async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<void> {
 	const client = openaiClient(request.pick);
 	const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = request.tools.map(tool => ({
 		type: 'function',
@@ -552,11 +546,10 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<Lo
 		}
 		request.onStatus(vscode.l10n.t("Thinking…"));
 	}
-	return { text, rounds };
 }
 
 /** Runs the chat: the model answers, calls tools, sees their results, until it is done. */
-export function agentLoop(request: LoopRequest, token: vscode.CancellationToken): Promise<LoopResult> {
+export function agentLoop(request: LoopRequest, token: vscode.CancellationToken): Promise<void> {
 	return withSignal(token, signal => {
 		request.onStatus(vscode.l10n.t("Thinking…"));
 		return request.pick.provider === 'claude' ? claudeLoop(request, signal) : openaiLoop(request, signal);
