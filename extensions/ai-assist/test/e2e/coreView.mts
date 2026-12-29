@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// End-to-end test of the core view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
+// End-to-end test of the class view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
 // computer or on one of a real SSH server. The model is the mock of mock.mjs.
 //
 //   node extensions/ai-assist/test/e2e/coreView.mts --app <editor executable> --out <empty folder for logs and screenshots>
@@ -263,7 +263,7 @@ async function command(name: string): Promise<void> {
 const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
 
 const steps: Record<string, () => Promise<void>> = {
-	async 'switch to the core view and back'() {
+	async 'switch to the class view and back'() {
 		await open('model.py', lineOf('model.py', 'class Block'));
 		await page.locator('.editor-actions .codicon-core-view-icon').click();
 		await shows(everything);
@@ -388,5 +388,5 @@ for (const [name, step] of Object.entries(steps)) {
 }
 await editor.close(true);
 mock.close();
-console.log(failed ? 'Core view: FAILED' : 'Core view: passed');
+console.log(failed ? 'Class view: FAILED' : 'Class view: passed');
 process.exit(failed ? 1 : 0);

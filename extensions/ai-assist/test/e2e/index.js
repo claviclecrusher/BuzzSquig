@@ -178,7 +178,7 @@ async function lookingAround() {
 	]);
 }
 
-/** The map of classes: with the message, by the tool, in `.agent` and for the core view. */
+/** The map of classes: with the message, by the tool, in `.agent` and for the class view. */
 async function symbolMap() {
 	const write = (/** @type {string} */ relative, /** @type {string} */ content) => vscode.workspace.fs.writeFile(file(relative), new TextEncoder().encode(content));
 	const git = (/** @type {string[]} */ ...args) => execFileSync('git', args, { cwd: file('').fsPath, encoding: 'utf8' });

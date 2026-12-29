@@ -30,7 +30,7 @@ function nanoGpt(): CoreGraph {
 	]));
 }
 
-suite('Core view', () => {
+suite('Class view', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
