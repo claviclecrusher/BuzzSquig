@@ -591,6 +591,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.picture('connector-key');
 
 		await assistant.command('AI Assist: New Chat');
+		// A message sent before that would go to the chat that is being left.
+		await editor.until('the new chat', async () => (await assistant.chat()).locator('.messages .empty').isVisible());
 		const model = (await assistant.chat()).locator('.select.model select');
 		await editor.until('the chat uses its Opus model', async () => await model.inputValue() === 'connector:connector-opus', 20_000);
 		await assistant.send('Write with tabs');
