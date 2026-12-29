@@ -368,7 +368,8 @@
 	padding: 0 4px;
 }
 
-.core-region.is-important .star {
+.core-region.is-important .star,
+.core-region.is-important .star .codicon {
 	color: var(--vscode-coreView-importantCode);
 }
 
@@ -421,9 +422,58 @@
 	margin-left: 4px;
 }
 
+/* --- algorithm view */
+
+.algorithm-view .core-view-scroller {
+	cursor: default;
+}
+
+.algorithm-view-content {
+	position: relative;
+}
+
+.algorithm-view-notes {
+	left: 4px;
+	position: absolute;
+	right: 4px;
+	top: 12px;
+}
+
+.algorithm-view-notes .note-place {
+	color: var(--vscode-foreground);
+	flex: none;
+}
+
+.algorithm-view .core-region {
+	margin: 0;
+	position: absolute;
+}
+
+.core-view .core-button.algorithm-view-file {
+	font-weight: 600;
+	justify-content: flex-start;
+	padding: 0 4px;
+	position: absolute;
+}
+
 /* --- in the editors */
+
+.monaco-editor .core-view-mark-shown {
+	background-color: color-mix(in srgb, var(--vscode-coreView-importantCode) 14%, transparent);
+}
+
+.monaco-editor .core-marks-bar .codicon-star-full {
+	color: var(--vscode-coreView-importantCode);
+	padding-left: var(--vscode-spacing-size60);
+}
 
 .monaco-editor .core-view-mark-line {
 	border-left: 3px solid var(--vscode-coreView-importantCode);
 	margin-left: 3px;
+}
+
+.monaco-editor .core-marks-bar button:disabled {
+	background: none;
+	cursor: default;
+	opacity: 0.45;
 }

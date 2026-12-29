@@ -11,7 +11,6 @@ import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { clamp } from '../../../../base/common/numbers.js';
 import { URI } from '../../../../base/common/uri.js';
-import { EditorOptions } from '../../../../editor/common/config/editorOptions.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -25,13 +24,14 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { AiReviewCommandId, IAiReviewService } from '../../aiReview/common/aiReview.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { ILayout, IPlacedNode, layoutBlocks, verticalGap } from '../common/coreViewLayout.js';
 import { around, closeBelow, elisions, openLess, openMore, stepsOf } from '../common/coreViewState.js';
 import { buildCoreGraph, CoreGraph, fileName } from '../common/symbolMap.js';
-import { addButton, BlockView, estimateEditorHeight, IBlock, IBlockHost, iconButton, isBackground, sizeOf } from './coreViewBlocks.js';
+import { addButton, blockEditorWidth, BlockView, estimateEditorHeight, IBlock, IBlockHost, iconButton, isBackground, maxEditorHeight, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
+import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
 import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
@@ -110,6 +110,8 @@ export class CoreViewPane extends EditorPane {
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
+			editorWidth: blockEditorWidth,
+			maxEditorHeight,
 			openCode: (uri, line) => this._openCode(uri, line),
 			openBelow: id => this._choose(id, new Set([...this._open, id, ...this._graph.below(id).map(edge => edge.to)])),
 			closeBelow: id => this._choose(id, closeBelow(this._graph, this._open, id)),
@@ -121,7 +123,7 @@ export class CoreViewPane extends EditorPane {
 				this._anchor = id;
 				this._schedule();
 			},
-			editorHeight: region => this._heights.get(region.id) ?? estimateEditorHeight(region, this._lineHeight),
+			editorHeight: region => this._heights.get(region.id) ?? estimateEditorHeight(region, codeLineHeight(this._configurationService), maxEditorHeight),
 			setEditorHeight: (id, height) => {
 				if (this._heights.get(id) !== height) {
 					this._heights.set(id, height);
@@ -131,11 +133,6 @@ export class CoreViewPane extends EditorPane {
 			hold: region => this._regions?.hold(region),
 			release: () => this._regions?.release(),
 		};
-	}
-
-	private get _lineHeight(): number {
-		const { lineHeight = 0, fontSize = EditorOptions.fontSize.defaultValue } = this._configurationService.getValue<{ lineHeight?: number; fontSize?: number }>(undefined, 'editor') ?? {};
-		return lineHeight >= 8 ? lineHeight : Math.round((lineHeight || 1.35) * fontSize);
 	}
 
 	protected createEditor(parent: HTMLElement): void {
@@ -222,7 +219,7 @@ export class CoreViewPane extends EditorPane {
 	private _start(): void {
 		const store = new DisposableStore();
 		this._data.value = store;
-		this._regions = store.add(this._instantiationService.createInstance(CoreRegions));
+		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, false));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
 			this._symbolMapService.state.read(reader);
@@ -555,9 +552,7 @@ export class CoreViewPane extends EditorPane {
 		store.clear();
 		reset(this._toolbar);
 
-		const views = append(this._toolbar, $('.core-view-switch'));
-		addButton(views, 'switch', localize('editorView', "Editor"), localize('toEditorView', "Go to the editor view"), () => this._commandService.executeCommand(CoreViewCommandId.Toggle), store, this._hoverService);
-		addButton(views, 'switch', localize('class', "Class"), undefined, () => { }, store, this._hoverService).setAttribute('aria-pressed', 'true');
+		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
 
 		const total = this._graph.nodes.size;
 		if (total) {
@@ -585,14 +580,7 @@ export class CoreViewPane extends EditorPane {
 			append(this._toolbar, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
 		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
-		if (changes) {
-			const review = append(this._toolbar, $('.core-view-group.review'));
-			append(review, $('span.count')).textContent = changes === 1 ? localize('oneChange', "1 AI change") : localize('changes', "{0} AI changes", changes);
-			iconButton(review, Codicon.arrowUp, localize('previousChange', "Previous AI Change"), () => this.goToChange('previous'), store, this._hoverService);
-			iconButton(review, Codicon.arrowDown, localize('nextChange', "Next AI Change"), () => this.goToChange('next'), store, this._hoverService);
-			addButton(review, 'text.primary', localize('acceptAll', "Accept All"), undefined, () => this._commandService.executeCommand(AiReviewCommandId.AcceptAll), store, this._hoverService);
-			addButton(review, 'text', localize('rejectAll', "Reject All"), undefined, () => this._commandService.executeCommand(AiReviewCommandId.RejectAll), store, this._hoverService);
-		}
+		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
 		const zoom = append(this._toolbar, $('.core-view-group'));
 		iconButton(zoom, Codicon.zoomOut, localize('zoomOut', "Zoom Out"), () => this._setZoom(this._zoom.get() / 1.2), store, this._hoverService);
 		addButton(zoom, 'text', `${Math.round(this._zoom.get() * 100)}%`, localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
