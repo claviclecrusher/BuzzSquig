@@ -199,6 +199,8 @@ class Assistant {
 		const input = this.editor.page.locator('.quick-input-widget input[type=password]');
 		await input.fill(key);
 		await input.press('Enter');
+		// It is tried out before it is stored, and a message sent until then has no key.
+		await input.waitFor({ state: 'hidden' });
 	}
 
 	async open(): Promise<void> {

@@ -103,7 +103,11 @@ export function spawnProxyCommand(value: string | string[], tokens: Record<strin
 
     logger.trace(`Spawning ProxyCommand: ${[command, ...args].join(' ')}`);
 
-    return cp.spawn(command, args, options);
+    const child = cp.spawn(command, args, options);
+    // The only place where it says why it does not work. It also has to be read: with a full pipe the program waits forever.
+    child.stderr.on('data', (chunk: Buffer) => logger.info(`ProxyCommand: ${chunk.toString().trimEnd()}`));
+    child.on('error', error => logger.error('The program of ProxyCommand did not start', error));
+    return child;
 }
 
 /**
