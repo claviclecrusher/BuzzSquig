@@ -153,12 +153,15 @@ if (isRemote) {
 } else {
 	fs.mkdirSync(root, { recursive: true });
 }
-for (const [name, text] of Object.entries(files)) {
+function write(name: string, text: string): void {
 	if (isRemote) {
 		ssh(`cat > '${root}/${name}'`, text);
 	} else {
 		fs.writeFileSync(path.join(root, name), text);
 	}
+}
+for (const [name, text] of Object.entries(files)) {
+	write(name, text);
 }
 git('init', '-q');
 git('add', '.');
@@ -360,6 +363,18 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'the own changes go with the commit'() {
 		await editor.until('uncommitted', async () => await core.locator('.tag.own').count() > 0, soon);
 		git('commit', '-q', '-a', '-m', 'Next');
+		await editor.until('committed', async () => await core.locator('.tag.own').count() === 0, 2 * soon);
+	},
+	async 'a new file is shown once git has it'() {
+		write('scratch.py', 'class Scratch:\n    pass\n');
+		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
+		await core.getByRole('button', { name: 'Show the whole project' }).click();
+		await block('Scratch').waitFor();
+		await sleep(1500);
+		check(await core.locator('.tag.own').count(), 0, 'its code is not shown');
+		git('add', 'scratch.py');
+		await editor.until('its code is shown', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'New file', 2 * soon);
+		git('commit', '-q', '-m', 'Scratch');
 		await editor.until('committed', async () => await core.locator('.tag.own').count() === 0, 2 * soon);
 	},
 	async 'open code and unmark it'() {

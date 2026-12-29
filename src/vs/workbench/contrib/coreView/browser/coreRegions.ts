@@ -23,7 +23,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IAiReviewFile, IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { IQuickDiffService } from '../../scm/common/quickDiff.js';
-import { ISCMRepository, ISCMService } from '../../scm/common/scm.js';
+import { ISCMRepository, ISCMResource, ISCMService } from '../../scm/common/scm.js';
 import { ILineChange, isStillUncommitted, ownChanges } from '../common/coreMarks.js';
 import { ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
@@ -168,9 +168,10 @@ export class CoreRegions extends Disposable {
 		const known = this._symbolMapService.files.get();
 		for (const repository of this._scmService.repositories) {
 			for (const group of repository.provider.groups) {
-				for (const { sourceUri } of group.resources) {
+				for (const resource of group.resources) {
+					const { sourceUri } = resource;
 					// Only code: the map lists the files that have any.
-					if (known.has(sourceUri.toString()) && !this._isOwnFolder(sourceUri)) {
+					if (known.has(sourceUri.toString()) && !this._isOwnFolder(sourceUri) && !isUntracked(resource)) {
 						found.set(sourceUri, sourceUri);
 					}
 				}
@@ -326,6 +327,11 @@ export class CoreRegions extends Disposable {
 			};
 		});
 	}
+}
+
+/** Whether git was never told about the file, as with reference code that was copied into the project. By default such files are among the changes, without an original. */
+function isUntracked({ resourceGroup, multiDiffEditorOriginalUri }: ISCMResource): boolean {
+	return resourceGroup.id === 'untracked' || resourceGroup.id === 'workingTree' && !multiDiffEditorOriginalUri;
 }
 
 function touches(a: LineRange, b: LineRange): boolean {
