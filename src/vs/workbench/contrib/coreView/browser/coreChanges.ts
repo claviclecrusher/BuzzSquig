@@ -2,7 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { ThrottledDelayer } from '../../../../base/common/async.js';
+import { ThrottledDelayer, timeout } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, observableValue } from '../../../../base/common/observable.js';
@@ -12,13 +12,16 @@ import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IAiReviewService } from '../../aiReview/common/aiReview.js';
+import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
+import { IAiReviewFile, IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { editedSymbols, IFileBefore, withChanges } from '../common/structureChanges.js';
 import { ISymbolFile } from '../common/symbolMap.js';
 
 /** Registered by the AI Assist extension. */
 const symbolMapWithoutCommand = '_aiAssist.symbolMapWithout';
+/** How long a decision may take to be saved, in steps of 100 ms. Files with unsaved changes of the user do not hold it up for longer. */
+const maxSaveSteps = 10;
 
 /** The structure of the project together with what the changes of the AI that wait for review add and remove. */
 export class CoreChanges extends Disposable {
@@ -47,12 +50,14 @@ export class CoreChanges extends Disposable {
 		return edited;
 	});
 
+	private _files: readonly URI[] = [];
 	private readonly _delayer = this._register(new ThrottledDelayer<void>(100));
 
 	constructor(
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@ICommandService private readonly _commandService: ICommandService,
+		@ITextFileService private readonly _textFileService: ITextFileService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -73,10 +78,22 @@ export class CoreChanges extends Disposable {
 		}));
 	}
 
+	/** Without the cells of notebooks, which are not in the map. */
+	private _pendingFiles(): IAiReviewFile[] {
+		return this._reviewService.pendingFiles.get().filter(file => isEqual(file.uri, file.resource));
+	}
+
 	private async _update(): Promise<void> {
-		// The cells of a notebook are not in the map.
-		const originals = this._reviewService.pendingFiles.get().filter(file => isEqual(file.uri, file.resource))
-			.map(file => ({ uri: file.uri.toJSON(), text: file.isNew.get() ? undefined : file.original.getValue() }));
+		// The map knows what is saved. Without what a rejection brings back, a class would be gone for a moment.
+		for (let step = 0; step < maxSaveSteps && [...this._files, ...this._pendingFiles().map(file => file.uri)].some(uri => this._textFileService.isDirty(uri)); step++) {
+			await timeout(100);
+			if (this._store.isDisposed) {
+				return;
+			}
+		}
+		const pending = this._pendingFiles();
+		this._files = pending.map(file => file.uri);
+		const originals = pending.map(file => ({ uri: file.uri.toJSON(), text: file.isNew.get() ? undefined : file.original.getValue() }));
 		if (!originals.length && !this._before.get().size || !CommandsRegistry.getCommand(symbolMapWithoutCommand)) {
 			return;
 		}

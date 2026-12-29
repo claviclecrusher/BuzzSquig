@@ -418,7 +418,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await nothing();
 		await button('Unfold only model.py').click().catch(() => { });
 		await send('Use flash attention');
-		await editor.until('added, removed and edited', async () => JSON.stringify([await colored('added'), await colored('removed'), await colored('edited')]) === JSON.stringify([['RMSNorm', 'crop'], ['LayerNorm'], ['Block', 'GPT', '__init__', '__init__']]), 2 * soon);
+		// Blocks far outside of the visible part are not there.
+		await editor.until('added, removed and edited', async () => await button('Fit Into the Window').click().then(() => true) && JSON.stringify([await colored('added'), await colored('removed'), await colored('edited')]) === JSON.stringify([['RMSNorm', 'crop'], ['LayerNorm'], ['Block', 'GPT', '__init__', '__init__']]), 2 * soon);
 		check([await lines('added'), await lines('removed')], [true, true], 'arrows');
 		await block('LayerNorm').locator('.core-region .ai-review-hunk-buttons').first().waitFor();
 		await picture('5-structure');
@@ -433,6 +434,7 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await names(), everything.filter(name => name !== 'LayerNorm').sort(), 'only what was accepted is different');
 		write('model.py', before!);
 		await shows(everything);
+		await core.getByRole('button', { name: 'Reset Zoom' }).click();
 	},
 	async 'let the AI mark code'() {
 		await send('Mark the important code');
