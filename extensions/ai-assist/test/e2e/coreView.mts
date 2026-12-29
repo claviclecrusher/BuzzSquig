@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// End-to-end test of the class view and the algorithm view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
+// End-to-end test of the structure view and the algorithm view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
 // computer or on one of a real SSH server. The model is the mock of mock.mjs.
 //
 //   node extensions/ai-assist/test/e2e/coreView.mts --app <editor executable> --out <empty folder for logs and screenshots>
@@ -111,14 +111,20 @@ def train(config):
 	model = GPT(config)
 	return model
 `,
-	'data.py': `class Dataset:
+	'utils/text/clean.py': `def clean(text):
+	return text.strip()
+`,
+	'data.py': `from utils.text.clean import clean
+
+
+class Dataset:
 	def __len__(self):
 		return 0
 
 
 class TextDataset(Dataset):
 	def __len__(self):
-		return 1
+		return len(clean('a'))
 `,
 };
 
@@ -155,8 +161,9 @@ if (isRemote) {
 }
 function write(name: string, text: string): void {
 	if (isRemote) {
-		ssh(`cat > '${root}/${name}'`, text);
+		ssh(`mkdir -p "$(dirname '${root}/${name}')" && cat > '${root}/${name}'`, text);
 	} else {
+		fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
 		fs.writeFileSync(path.join(root, name), text);
 	}
 }
@@ -223,6 +230,9 @@ if (isRemote) {
 const core = page.locator('.core-view:not(.algorithm-view)');
 const algorithms = page.locator('.algorithm-view');
 const block = (name: string) => core.locator('.core-block').filter({ has: page.locator('.core-block-header .name', { hasText: new RegExp(`^${name.replace('.', '\\.')}$`) }) });
+const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Functions of ${file}"]`);
+const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
+const button = (name: string) => core.getByRole('button', { name, exact: true });
 const names = async () => (await core.locator('.core-block-header .name').allInnerTexts()).sort();
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
@@ -271,7 +281,7 @@ async function command(name: string): Promise<void> {
 const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
 
 const steps: Record<string, () => Promise<void>> = {
-	async 'switch to the class view and back'() {
+	async 'switch to the structure view and back'() {
 		await open('model.py', lineOf('model.py', 'class Block'));
 		await page.locator('.editor-actions .codicon-core-view-icon').click();
 		await shows(everything);
@@ -285,17 +295,41 @@ const steps: Record<string, () => Promise<void>> = {
 		await shows(everything);
 	},
 	async 'fold and unfold'() {
-		await block('Block').locator('button', { hasText: 'Fold' }).click();
-		await shows(['LayerNorm', 'Block', 'GPT']);
-		await block('Block').locator('button', { hasText: 'Show 2 more' }).click();
+		check(await core.locator('.core-container-header .name').allInnerTexts(), ['utils/text', 'data.py', 'model.py', 'train.py'], 'folders and files');
+		await button('Fold model.py').click();
+		await shows([]);
+		await button('Unfold model.py').click();
 		await shows(everything);
-		await core.getByRole('button', { name: 'Show the whole project' }).click();
-		await shows([...everything, 'Dataset', 'TextDataset', 'train.py']);
+		await button('Unfold All').click();
+		await shows([...everything, 'Dataset', 'TextDataset']);
+		await functionsOf('train.py').waitFor();
+		await functionsOf('clean.py').waitFor();
 		await picture('2-all');
-		await core.getByRole('button', { name: 'Fold: only' }).click();
-		await shows(['GPT', 'Block', 'Dataset', 'TextDataset', 'CausalSelfAttention']);
-		await block('GPT').locator('button', { hasText: 'Fold' }).click();
-		await shows(['GPT', 'Dataset', 'TextDataset']);
+		await button('Fold All').click();
+		await shows([]);
+		check(await core.locator('.core-line.call').count(), 2, 'calls between closed blocks');
+		check((await container('model.py').innerText()).includes('5 classes'), true, 'a closed block says what is in it');
+		await container('train.py').locator('.core-container-subtitle').click();
+		await functionsOf('train.py').waitFor();
+	},
+	async 'calls of a function and relations of classes'() {
+		await button('Unfold only model.py').click();
+		await shows(everything);
+		await block('Block').locator('.member', { hasText: 'forward' }).click();
+		await editor.until('three calls', async () => await core.locator('.of-selection .core-line').count() === 3, soon);
+		check((await core.locator('.core-block:has(.core-block-row.is-related) .core-block-header .name').allInnerTexts()).sort(), ['CausalSelfAttention', 'LayerNorm', 'MLP'], 'what it calls stands out');
+		await picture('2-selected');
+		check(await core.locator('.core-line.has').count(), 0, 'no relations at first');
+		await core.getByRole('button', { name: 'Show which classes' }).click();
+		await editor.until('relations', async () => await core.locator('.core-line.has').count() === 5, soon);
+		await core.getByRole('button', { name: 'Show which classes' }).click();
+		await block('Block').locator('.member', { hasText: 'forward' }).focus();
+		await page.keyboard.press('Escape');
+		await editor.until('nothing is selected', async () => await core.locator('.of-selection .core-line, .is-selected, .is-related, .core-line.has').count() === 0, soon);
+		await block('GPT').locator('.member', { hasText: '__init__' }).dblclick();
+		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
+		await page.keyboard.press('Alt+KeyQ');
+		await shows(everything);
 	},
 	async 'mark code by hand'() {
 		await core.getByRole('button', { name: 'Go to the editor view' }).click();
@@ -307,13 +341,14 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the mark is saved', async () => JSON.parse(read('.agent/core.json')!).marks[0].endLine === attention + 1, soon);
 		await editor.until('and shown in the editor', async () => await page.locator('.core-view-mark-line').count() === 2, soon);
 		await page.keyboard.press('Alt+KeyQ');
-		await shows(['GPT', 'Dataset', 'TextDataset', 'CausalSelfAttention']);
-		check(await core.locator('.core-button.dots').count(), 1, 'the class between is left out');
+		await shows(everything);
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
 		await editor.until('only the marked lines are shown', async () => (await code(region)).length === 2, soon);
 		await picture('3-marked');
-		await core.locator('.core-button.dots').click();
-		await shows(['GPT', 'Dataset', 'TextDataset', 'Block', 'CausalSelfAttention']);
+		await button('Fold model.py').click();
+		await editor.until('a closed block says that there is important code', async () => await container('model.py').locator('.tag.important').innerText() === '1', soon);
+		await button('Unfold model.py').click();
+		await region.waitFor();
 	},
 	async 'edit in a block'() {
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
@@ -335,21 +370,22 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('chat panel', async () => !!await chat());
 		await send('Try SiLU');
 		await editor.until('two AI changes', async () => (await core.locator('.review .count').innerText()) === '2 AI changes', 2 * soon);
-		await block('MLP').waitFor();
-		await block('train.py').waitFor();
+		await block('MLP').locator('.core-region').waitFor();
+		check(await container('train.py').locator('.tag.ai').innerText(), '1 AI', 'a closed block says that there is a change');
 		await picture('5-ai-changes');
 		check(await core.locator('.ai-review-bar').count(), 0, 'no bar in the blocks');
 		await block('MLP').locator('.ai-review-hunk-buttons button', { hasText: 'Accept' }).click();
-		await editor.until('an accepted change disappears', async () => await block('MLP').count() === 0, 2 * soon);
+		await editor.until('an accepted change disappears', async () => await block('MLP').locator('.core-region').count() === 0, 2 * soon);
 		check(read('model.py')!.includes('nn.SiLU()'), true, 'and stays in the file');
 		await core.getByRole('button', { name: 'Next AI Change' }).click();
+		await functionsOf('train.py').locator('.core-region').waitFor();
 		await sleep(500);
 		await page.keyboard.press('Alt+KeyN');
-		await editor.until('a rejected change disappears', async () => await block('train.py').count() === 0, 2 * soon);
+		await editor.until('a rejected change disappears', async () => await functionsOf('train.py').locator('.core-region').count() === 0, 2 * soon);
 		await editor.until('and is undone', async () => read('train.py') === files['train.py'], soon);
 		await sleep(1500);
-		check(await block('MLP').count(), 0, 'the accepted change does not come back as an uncommitted one');
-		check(await block('CausalSelfAttention').count(), 1, 'important code stays');
+		check(await block('MLP').locator('.core-region').count(), 0, 'the accepted change does not come back as an uncommitted one');
+		check(await block('CausalSelfAttention').locator('.core-region').count(), 1, 'important code stays');
 	},
 	async 'let the AI mark code'() {
 		await send('Mark the important code');
@@ -368,7 +404,7 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'a new file is shown once git has it'() {
 		write('scratch.py', 'class Scratch:\n    pass\n');
 		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
-		await core.getByRole('button', { name: 'Show the whole project' }).click();
+		await button('Unfold scratch.py').click();
 		await block('Scratch').waitFor();
 		await sleep(1500);
 		check(await core.locator('.tag.own').count(), 0, 'its code is not shown');
@@ -380,7 +416,7 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
 		await editor.until('nothing is marked', async () => JSON.parse(read('.agent/core.json')!).marks.length === 0, soon);
-		await block('GPT').locator('.core-block-header .name').click();
+		await block('GPT').locator('.core-block-header .name').dblclick();
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('at the class', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class GPT')}`), soon);
 	},
@@ -480,5 +516,5 @@ for (const [name, step] of Object.entries(steps)) {
 }
 await editor.close(true);
 mock.close();
-console.log(failed ? 'Class view and algorithm view: FAILED' : 'Class view and algorithm view: passed');
+console.log(failed ? 'Structure view and algorithm view: FAILED' : 'Structure view and algorithm view: passed');
 process.exit(failed ? 1 : 0);

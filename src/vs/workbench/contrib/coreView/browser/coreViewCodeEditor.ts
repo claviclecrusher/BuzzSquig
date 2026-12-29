@@ -4,5 +4,5 @@
  *--------------------------------------------------------------------------------------------*/
 import { CodeEditorWidget } from '../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 
-/** A code editor in the class view or the algorithm view. A class of its own so that saving knows that the file of the editor is meant. */
+/** A code editor in the structure view or the algorithm view. A class of its own so that saving knows that the file of the editor is meant. */
 export class CoreViewCodeEditor extends CodeEditorWidget { }

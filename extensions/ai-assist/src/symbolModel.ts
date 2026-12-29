@@ -14,7 +14,7 @@ export interface Relation {
 	readonly target?: string;
 }
 
-/** The form in which the class view gets it, too. */
+/** The form in which the structure view gets it, too. */
 export interface MapSymbol {
 	/** Path, `#` and qualified name, such as `model.py#GPT.forward`; repeated names get `~2`, `~3`. */
 	readonly id: string;
@@ -30,8 +30,8 @@ export interface MapSymbol {
 	readonly has?: readonly (Relation & { readonly attribute: string })[];
 }
 
-const lastPart = (name: string) => name.slice(name.lastIndexOf('.') + 1);
-const outerPart = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf('.')));
+export const lastPart = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+export const outerPart = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf('.')));
 
 /** The ids of the symbols of a file, in their order. */
 function idsOf(path: string, file: RawFile): string[] {
@@ -50,7 +50,7 @@ interface ClassEntry {
 }
 
 /** What `imports` says about a name. */
-type Origin = { readonly kind: 'unknown' | 'external' } | { readonly kind: 'project'; readonly paths: readonly string[]; /** Without an alias. */ readonly name: string };
+export type Origin = { readonly kind: 'unknown' | 'external' } | { readonly kind: 'project'; readonly paths: readonly string[]; /** Without an alias. */ readonly name: string };
 
 export class SymbolModel {
 	private readonly raw = new Map<string /* path */, RawFile>();
@@ -64,6 +64,11 @@ export class SymbolModel {
 
 	get files(): ReadonlyMap<string, readonly MapSymbol[]> {
 		return this.resolved;
+	}
+
+	/** The files as they were parsed. */
+	get rawFiles(): ReadonlyMap<string, RawFile> {
+		return this.raw;
 	}
 
 	/** Takes over changed files (undefined: gone) and returns the paths whose symbols are different now, also because a name means something else. */
@@ -93,7 +98,7 @@ export class SymbolModel {
 		}
 		const changed: string[] = [];
 		for (const [path, file] of this.raw) {
-			if (!changes.has(path) && !(modulesChanged && file.imports) && !usesAny(file, dirty)) {
+			if (!changes.has(path) && !(modulesChanged && file.imports && isPython(path)) && !usesAny(file, dirty)) {
 				continue;
 			}
 			const symbols = this.resolve(path, file);
@@ -205,7 +210,8 @@ export class SymbolModel {
 		return [];
 	}
 
-	private origin(name: string, path: string, file: RawFile): Origin {
+	/** Where an imported name comes from. Known for Python only. */
+	origin(name: string, path: string, file: RawFile): Origin {
 		if (!isPython(path)) {
 			return { kind: 'unknown' };
 		}
@@ -220,7 +226,7 @@ export class SymbolModel {
 	}
 
 	/** The one class of the project that `name` means in the file at `path`. */
-	private find(name: string, path: string, file: RawFile, self?: string): string | undefined {
+	find(name: string, path: string, file: RawFile, self?: string): string | undefined {
 		const origin = this.origin(name, path, file);
 		if (origin.kind === 'external') {
 			return undefined;
@@ -280,7 +286,7 @@ export class SymbolModel {
 	}
 }
 
-function append<T>(map: Map<string, T[]>, key: string, value: T): void {
+export function append<T>(map: Map<string, T[]>, key: string, value: T): void {
 	const values = map.get(key);
 	if (values) {
 		values.push(value);
@@ -289,7 +295,7 @@ function append<T>(map: Map<string, T[]>, key: string, value: T): void {
 	}
 }
 
-const isPython = (path: string) => /\.pyi?$/.test(path);
+export const isPython = (path: string) => /\.pyi?$/.test(path);
 
 function usesAny(file: RawFile, names: ReadonlySet<string>): boolean {
 	return names.size > 0 && (Object.values(file.imports ?? {}).some(imported => names.has(lastPart(imported))) || file.symbols.some((symbol: RawSymbol) =>

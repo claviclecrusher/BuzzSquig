@@ -22,7 +22,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
   - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.agent` folder](#the-agent-folder).
-  - **Class view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the classes. See [The class view](#the-class-view).
+  - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
@@ -88,11 +88,14 @@ The symbol files are left out of git because they change with nearly every edit 
 
 It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, except what the project ignores, files over 1 MB and notebooks. Classes are matched by name, in Python with the help of the imports. When several classes fit, or a class is made while the program runs, the relation shows the name without a target.
 
-### The class view
+### The structure view
 
-The class view shows the classes of the project as blocks, with lines for what a class holds (diamond) and extends (triangle). Of the code it shows only what matters: important code, changes of the AI and your own uncommitted changes. It uses the symbol map, and no model is involved.
+The structure view shows the project as blocks: folders, the files in them, and the classes and functions in those. Arrows go from what calls to what is called. Of the code it shows only what matters: important code, changes of the AI and your own uncommitted changes. It uses the symbol map, and no model is involved.
 
-- **What is open.** It starts with the classes of the file you were in and the classes connected to them. `−` and `+` fold and unfold in steps by importance, which is the number of classes below a class. **All** shows the whole project. Each block opens or folds the classes below it. When code to show is in a class whose parents are folded, the classes between are left out and drawn as a dashed line with dots.
+- **What is open.** It starts with the outermost folders, and only the file you were in is unfolded. A click on a folder or file unfolds or folds it. The buttons at the top fold and unfold everything. A folded block tells how much important and changed code is in it.
+- **Calls.** An arrow joins the calls between two blocks next to each other and says in how many places they are. Click a class or a function to see its calls one by one, from function to function and across files; `Esc` ends that. A double click, or the button at the right of the name, opens the code.
+- **Which calls are known.** Only those that the code itself makes certain, such as `self.split(x)`, a function that the file imports, or a method of a class that a field holds. In Python, calling such a field (`self.attn(x)`) counts as a call of `forward`. Calls of objects in variables, parameters and lists are left out.
+- **Class Relations** adds lines for what a class holds (diamond) and extends (triangle), between classes that are shown.
 - **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.agent/core.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
 - **Uncommitted changes** of your own are shown until they are committed. The code of a new file is shown once it is added to git (`git add`). AI changes you accepted do not count as your own.
@@ -100,9 +103,9 @@ The class view shows the classes of the project as blocks, with lines for what a
 
 ### The algorithm view and important code
 
-`Alt+Q` goes from the editor to the class view, then to the algorithm view, and back to the editor. The buttons at the top right of the editor and at the top of the two views go straight to one.
+`Alt+Q` goes from the editor to the structure view, then to the algorithm view, and back to the editor. The buttons at the top right of the editor and at the top of the two views go straight to one.
 
-The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the class view.
+The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the structure view.
 
 In the editor, the star at the top right highlights the important code and opens a bar:
 
@@ -125,7 +128,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI, local servers and the Connector through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
-- `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The class view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view at first).
+- `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
@@ -148,7 +151,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the class view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the structure view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
 
 The end-to-end test needs no key and calls no real model.
 

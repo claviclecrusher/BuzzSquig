@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const { Parser, Language } = require('@vscode/tree-sitter-wasm');
 const { extract, languageOf } = require('../out/symbolExtract.js');
 const { SymbolModel } = require('../out/symbolModel.js');
+const { SymbolCalls } = require('../out/symbolCalls.js');
 const { listText, mapFiles, promptText, findText } = require('../out/symbolText.js');
 
 const grammars = path.dirname(require.resolve('@vscode/tree-sitter-wasm'));
@@ -202,4 +203,110 @@ test('What the model gets', async () => {
 		cut: '(1 of 2 shown. Narrow the query or the path to see others.)',
 		nothing: 'No symbol matches',
 	});
+});
+
+/** The calls between the symbols of a project, as `from > to` with the number of places when there are several. */
+async function callsOf(sources: Sources): Promise<string[]> {
+	const calls = new SymbolCalls();
+	const model = await mapOf(sources);
+	calls.update(model, model.files.keys());
+	return Object.keys(sources).flatMap(path => calls.of(path).map(({ from, to, count }: { from?: string; to: string; count: number }) => `${from ?? path} > ${to}${count > 1 ? ` ${count}` : ''}`));
+}
+
+test('Python: calls that are certain', async () => {
+	assert.deepStrictEqual(await callsOf({
+		'models/layers.py': `
+import torch.nn as nn
+class Attention(nn.Module):
+    def forward(self, x):
+        return self.split(x)
+    def split(self, x): return x
+class Fast(Attention):
+    def forward(self, x):
+        return super().forward(self.split(x))
+def init(module): pass
+`,
+		'models/gpt.py': `
+import torch
+from .layers import Attention, init as start
+from . import layers
+class Block(nn.Module):
+    def __init__(self):
+        self.attn = Attention()
+        self.fast = layers.Fast()
+        self.many = nn.ModuleList([Attention() for _ in range(3)])
+        self.apply(start)
+    def forward(self, x):
+        x = self.attn(x) + self.attn(x)
+        for layer in self.many: x = layer(x)
+        return self.many(torch.relu(self.fast.split(x)))
+def build(init, Block=None):
+    init()
+    layers.init(Block())
+`,
+		'train.py': `
+from models.gpt import Block, build
+import models.layers as L
+block = Block()
+build(None)
+L.init(open('x').get())
+print(Attention.forward(None))
+`,
+	}), [
+		'models/layers.py#Attention.forward > models/layers.py#Attention.split',
+		'models/layers.py#Fast.forward > models/layers.py#Attention.forward',
+		'models/layers.py#Fast.forward > models/layers.py#Attention.split',
+		'models/gpt.py#Block.__init__ > models/layers.py#Attention 2',
+		'models/gpt.py#Block.__init__ > models/layers.py#Fast',
+		'models/gpt.py#Block.forward > models/layers.py#Attention.forward 2',
+		'models/gpt.py#Block.forward > models/layers.py#Attention.split',
+		'models/gpt.py#build > models/layers.py#init',
+		'train.py > models/gpt.py#Block.__init__',
+		'train.py > models/gpt.py#build',
+		'train.py > models/layers.py#init',
+	]);
+});
+
+test('Other languages: calls that are certain', async () => {
+	assert.deepStrictEqual({
+		typescript: await callsOf({
+			'src/a.ts': `import { B, make as create } from './b'; import * as b from './b'; import { join } from 'path';
+class A extends B { constructor(private readonly other: B) { super(); } run() { this.other.go(); this.go(); create(); b.make(); join(); fetch(); const f = () => {}; f(); } }
+function f() { return new A(null); }`,
+			'src/b.ts': 'export class B { constructor() {} go() { helper(); } }\nexport function make() { return B.name; }\nconst helper = () => 1; export function join() {} export function fetch() {}',
+		}),
+		cpp: await callsOf({ 'a.cpp': 'struct B { void go() {} };\nstruct A { B* b; void f() { g(); this->g(); b->go(); h(); auto x = new B(); } void g() {} };\nint h() { return 0; }' }),
+		java: await callsOf({ 'A.java': 'class A { B b; A() {} void f() { g(); this.b.go(); new B(); B.make(); } void g() {} }\nclass B { void go() {} static void make() {} }' }),
+		go: await callsOf({ 'm/a.go': 'package m\ntype A struct { b B }\ntype B struct {}\nfunc (a *A) F() { a.G(); a.b.H(); help(); n.Out() }\nfunc (a *A) G() {}\nfunc (b B) H() {}\nfunc help() {}', 'n/b.go': 'package n\nfunc Out() {}\nfunc help() {}' }),
+		rust: await callsOf({ 'a.rs': 'struct A { b: B }\nstruct B {}\nimpl B { fn new() -> B { B {} } fn go(&self) {} }\nimpl A { fn f(&self) { self.g(); self.b.go(); B::new(); help(); Self::h(); } fn g(&self) {} fn h() {} }\nfn help() {}' }),
+	}, {
+		typescript: [
+			'src/a.ts#A.constructor > src/b.ts#B.constructor',
+			'src/a.ts#A.run > src/b.ts#B.go 2',
+			'src/a.ts#A.run > src/b.ts#make 2',
+			'src/a.ts#f > src/a.ts#A.constructor',
+			'src/b.ts#B.go > src/b.ts#helper',
+		],
+		cpp: ['a.cpp#A.f > a.cpp#A.g 2', 'a.cpp#A.f > a.cpp#B.go', 'a.cpp#A.f > a.cpp#h', 'a.cpp#A.f > a.cpp#B'],
+		java: ['A.java#A.f > A.java#A.g', 'A.java#A.f > A.java#B.go', 'A.java#A.f > A.java#B', 'A.java#A.f > A.java#B.make'],
+		go: ['m/a.go#A.F > m/a.go#A.G', 'm/a.go#A.F > m/a.go#B.H', 'm/a.go#A.F > m/a.go#help', 'm/a.go#A.F > n/b.go#Out'],
+		rust: ['a.rs#A.f > a.rs#A.g', 'a.rs#A.f > a.rs#B.go', 'a.rs#A.f > a.rs#B.new', 'a.rs#A.f > a.rs#help', 'a.rs#A.f > a.rs#A.h'],
+	});
+});
+
+test('Calls follow changes, also of other files', async () => {
+	const model = new SymbolModel();
+	const calls = new SymbolCalls();
+	const change = async (sources: Sources) => {
+		const files = await parse(sources);
+		model.update(files);
+		return calls.update(model, files.keys());
+	};
+	assert.deepStrictEqual(await change({ 'a.py': 'from b import f\ndef g(): f()', 'b.py': 'x = 1', 'c.py': 'def h(): pass' }), ['a.py', 'b.py', 'c.py']);
+	assert.deepStrictEqual(calls.of('a.py'), []);
+	assert.deepStrictEqual(await change({ 'b.py': 'def f(): pass' }), ['a.py']);
+	assert.deepStrictEqual(calls.of('a.py'), [{ from: 'a.py#g', to: 'b.py#f', count: 1 }]);
+	assert.deepStrictEqual(await change({ 'a.py': 'from b import f\n\ndef g(): f() + f()' }), ['a.py']);
+	model.update(new Map([['b.py', undefined]]));
+	assert.deepStrictEqual(calls.update(model, ['b.py']), ['b.py', 'a.py']);
 });

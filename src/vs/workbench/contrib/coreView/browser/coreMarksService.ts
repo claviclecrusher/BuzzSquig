@@ -25,7 +25,7 @@ import { ITextFileService } from '../../../services/textfile/common/textfiles.js
 import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
 
-export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the class view."));
+export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the structure view."));
 
 const markDecoration = ModelDecorationOptions.register({
 	description: 'core-view-mark',

@@ -343,7 +343,7 @@
 				button('Allow', 'run', 'Make this one change; you can still reject it afterwards', 'primary'),
 				button('Skip', 'skip', 'Do not change the file; the assistant goes on without it'),
 			] : asksForMark ? [
-				button('Mark', 'run', 'Mark this code as important; the class view then always shows it', 'primary'),
+				button('Mark', 'run', 'Mark this code as important; the structure view then always shows it', 'primary'),
 				button('Skip', 'skip', 'Do not mark this place; the assistant goes on with the others'),
 			] : [
 				button('Run', 'run', step.kind === 'background' ? 'Start this command; it goes on until it ends or you stop it, also when the window is closed' : 'Run this command once', 'primary'),

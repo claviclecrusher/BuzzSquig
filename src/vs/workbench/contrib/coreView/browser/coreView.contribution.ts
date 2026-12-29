@@ -49,7 +49,7 @@ registerSingleton(ICoreMarksService, CoreMarksService, InstantiationType.Delayed
 registerSingleton(ICoreAcceptedService, CoreAcceptedService, InstantiationType.Delayed);
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
-	EditorPaneDescriptor.create(CoreViewPane, CoreViewPane.ID, localize2('coreView', "Class View").value),
+	EditorPaneDescriptor.create(CoreViewPane, CoreViewPane.ID, localize2('coreView', "Structure View").value),
 	[new SyncDescriptor(CoreViewInput)],
 );
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
@@ -116,7 +116,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: CoreViewCommandId.Toggle,
-			title: { ...localize2('toggle', "Switch Between Editor View, Class View and Algorithm View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Class / Algorithm View").value },
+			title: { ...localize2('toggle', "Switch Between Editor View, Structure View and Algorithm View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Structure / Algorithm View").value },
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
@@ -149,10 +149,10 @@ function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof locali
 	});
 }
 registerShowView(CoreViewCommandId.ShowEditor, localize2('showEditor', "Go to Editor View"), 'editor');
-registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Class View"), 'classes', coreViewIcon, -10);
+registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Structure View"), 'classes', coreViewIcon, -10);
 registerShowView(CoreViewCommandId.ShowAlgorithms, localize2('showAlgorithms', "Go to Algorithm View"), 'algorithms', algorithmViewIcon, -9);
 
-/** The class view and the algorithm view take the place of all editors: with several groups their own is maximized as long as they are shown. */
+/** The structure view and the algorithm view take the place of all editors: with several groups their own is maximized as long as they are shown. */
 class CoreViewSwitch extends Disposable {
 
 	static readonly ID = 'workbench.contrib.coreViewSwitch';

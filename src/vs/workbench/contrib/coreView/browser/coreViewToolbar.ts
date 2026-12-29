@@ -14,7 +14,7 @@ import { AiReviewCommandId } from '../../aiReview/common/aiReview.js';
 import { CoreViewCommandId } from '../common/coreView.js';
 import { addButton, iconButton } from './coreViewBlocks.js';
 
-// What the class view and the algorithm view have in common.
+// What the structure view and the algorithm view have in common.
 
 type ViewCommand = CoreViewCommandId.ShowClasses | CoreViewCommandId.ShowAlgorithms;
 
@@ -26,7 +26,7 @@ export function renderViewSwitch(toolbar: HTMLElement, active: ViewCommand, comm
 		addButton(views, 'switch', label, isActive ? undefined : tip, () => isActive || commandService.executeCommand(command), store, hoverService).setAttribute('aria-pressed', String(isActive));
 	};
 	add(CoreViewCommandId.ShowEditor, localize('editorView', "Editor"), localize('toEditorView', "Go to the editor view"));
-	add(CoreViewCommandId.ShowClasses, localize('class', "Class"), localize('toClassView', "Go to the class view"));
+	add(CoreViewCommandId.ShowClasses, localize('structure', "Structure"), localize('toStructureView', "Go to the structure view"));
 	add(CoreViewCommandId.ShowAlgorithms, localize('algorithm', "Algorithm"), localize('toAlgorithmView', "Go to the algorithm view"));
 }
 

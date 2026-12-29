@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../base/common/observable.js';
+import { observableValue, transaction } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { ISymbolEntry, ISymbolFile, ISymbolMap } from '../common/symbolMap.js';
+import { ISymbolCall, ISymbolEntry, ISymbolFile, ISymbolMap } from '../common/symbolMap.js';
 
 /** Registered by the AI Assist extension. */
 export const symbolMapCommand = '_aiAssist.symbolMap';
@@ -21,6 +21,8 @@ export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapSe
 	readonly state = this._state;
 	private readonly _files = observableValue<ReadonlyMap<string, readonly ISymbolEntry[]>>(this, new Map());
 	readonly files = this._files;
+	private readonly _calls = observableValue<ReadonlyMap<string, readonly ISymbolCall[]>>(this, new Map());
+	readonly calls = this._calls;
 	/** Changes that came while the map was on its way. */
 	private _early: ISymbolFile[] = [];
 
@@ -56,7 +58,7 @@ export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapSe
 		this._early = [];
 		try {
 			const map = await this._commandService.executeCommand<ISymbolMap>(symbolMapCommand);
-			this._files.set(this._with(new Map(), [...map?.files ?? [], ...this._early]), undefined);
+			this._take([...map?.files ?? [], ...this._early], true);
 			this._state.set(SymbolMapState.Ready, undefined);
 		} catch (error) {
 			this._logService.error('[coreView] no symbol map', error);
@@ -70,20 +72,29 @@ export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapSe
 		if (this._state.get() === SymbolMapState.Loading) {
 			this._early.push(...files);
 		} else if (this._state.get() === SymbolMapState.Ready) {
-			this._files.set(this._with(this._files.get(), files), undefined);
+			this._take(files, false);
 		}
 	}
 
-	private _with(before: ReadonlyMap<string, readonly ISymbolEntry[]>, files: readonly ISymbolFile[]): ReadonlyMap<string, readonly ISymbolEntry[]> {
-		const result = new Map(before);
-		for (const { uri, symbols } of files) {
+	private _take(files: readonly ISymbolFile[], isAll: boolean): void {
+		const symbolsOf = new Map(isAll ? [] : this._files.get());
+		const callsOf = new Map(isAll ? [] : this._calls.get());
+		for (const { uri, symbols, calls } of files) {
 			const key = URI.revive(uri).toString();
 			if (symbols) {
-				result.set(key, symbols);
+				symbolsOf.set(key, symbols);
 			} else {
-				result.delete(key);
+				symbolsOf.delete(key);
+			}
+			if (symbols && calls?.length) {
+				callsOf.set(key, calls);
+			} else {
+				callsOf.delete(key);
 			}
 		}
-		return result;
+		transaction(tx => {
+			this._files.set(symbolsOf, tx);
+			this._calls.set(callsOf, tx);
+		});
 	}
 }

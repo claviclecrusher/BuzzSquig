@@ -5,8 +5,10 @@
 import './media/coreView.css';
 import { $, addDisposableListener, append, Dimension, EventType, getWindow, isHTMLElement, reset, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
 import { IMouseWheelEvent, StandardWheelEvent } from '../../../../base/browser/mouseEvent.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { clamp } from '../../../../base/common/numbers.js';
@@ -17,19 +19,20 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { ILayout, IPlacedNode, layoutBlocks, verticalGap } from '../common/coreViewLayout.js';
-import { around, closeBelow, elisions, openLess, openMore, stepsOf } from '../common/coreViewState.js';
-import { buildCoreGraph, CoreGraph, fileName } from '../common/symbolMap.js';
-import { addButton, blockEditorWidth, BlockView, estimateEditorHeight, IBlock, IBlockHost, iconButton, isBackground, maxEditorHeight, sizeOf } from './coreViewBlocks.js';
+import { ILayout, IPlacedNode, IRoute, layoutNested, Point, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
+import { buildCoreGraph, CoreGraph, fileName, ICoreCall } from '../common/symbolMap.js';
+import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
 import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
@@ -42,15 +45,22 @@ const overscan = 400;
 const maxLabelLength = 28;
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
+/** The blocks of a depth are over the lines between them, and those are over the blocks around them. Lines of relations cross all of these. */
+const relationDepth = -1;
+const relationLayer = 1000;
+const blockLayer = 1001;
+const selectionLayer = 1002;
+const relationsKey = 'coreView.showsRelations';
+
 interface ILine {
-	readonly from: string;
-	readonly to: string;
-	readonly kind: 'has' | 'inherits' | 'elided';
+	readonly kind: 'call' | 'has' | 'inherits';
+	readonly route: IRoute;
 	readonly label: string;
-	readonly hidden: readonly string[];
+	/** The blocks at this depth hide the line, those around them do not. */
+	readonly depth: number;
 }
 
-/** The classes of the project as a block diagram with the important and the changed code. */
+/** The folders, files, classes and functions of the project as a block diagram of what calls what, with the important and the changed code. */
 export class CoreViewPane extends EditorPane {
 
 	static readonly ID = coreViewEditorId;
@@ -61,26 +71,35 @@ export class CoreViewPane extends EditorPane {
 	private _scroller!: HTMLElement;
 	private _canvas!: HTMLElement;
 	private _content!: HTMLElement;
-	private _svg!: SVGSVGElement;
+	/** The lines between the blocks at each depth, from the outside. */
+	private readonly _svgs: SVGSVGElement[] = [];
+	/** The lines of what is selected, over the blocks. */
+	private _selectionSvg!: SVGSVGElement;
 	private _overflow!: HTMLElement;
 
 	private readonly _data = this._register(new MutableDisposable<DisposableStore>());
 	private _regions: CoreRegions | undefined;
 	private _graph = CoreGraph.empty;
+	private _structure = new Structure(CoreGraph.empty, () => undefined);
 	private _graphKey: { readonly files: unknown; readonly shown: string } | undefined;
-	/** The blocks that are open; those with code to show are there in addition. */
+	/** The folders and files that are open. */
 	private _open = new Set<string>();
 	/** The user chose what is open; a map that comes later does not change it. */
 	private _isChosen = false;
 	private _from: { readonly file: string; readonly line: number } | undefined;
+	/** The class or function whose calls are shown one by one. */
+	private _selected: { readonly node: string; readonly member?: string } | undefined;
+	private _showsRelations: boolean;
 	private readonly _allMembers = new Set<string>();
 	private readonly _heights = new Map<string, number>();
 
 	private _blocks = new Map<string, IBlock>();
+	private _containers = new Map<string, IContainerBlock>();
 	private _lines: readonly ILine[] = [];
+	private _selectedLines: readonly (readonly Point[])[] = [];
 	private _layout: ILayout = { nodes: new Map(), width: 0, height: 0 };
 	private readonly _views = this._register(new DisposableMap<string, BlockView>());
-	private readonly _lineStore = this._register(new DisposableStore());
+	private readonly _containerViews = this._register(new DisposableMap<string, ContainerView>());
 	private readonly _toolbarStore = this._register(new DisposableStore());
 	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
 	private _needsUpdate = false;
@@ -91,13 +110,13 @@ export class CoreViewPane extends EditorPane {
 	private readonly _zoom = observableValue(this, 1);
 	private _dimension = new Dimension(0, 0);
 	private _currentChange: string | undefined;
-	private readonly _host: IBlockHost;
+	private readonly _host: IBlockHost & { toggle(id: string): void };
 
 	constructor(
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
-		@IStorageService storageService: IStorageService,
+		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
@@ -105,17 +124,27 @@ export class CoreViewPane extends EditorPane {
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
+		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 	) {
-		super(CoreViewPane.ID, group, telemetryService, themeService, storageService);
+		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService);
+		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
 			editorWidth: blockEditorWidth,
 			maxEditorHeight,
 			openCode: (uri, line) => this._openCode(uri, line),
-			openBelow: id => this._choose(id, new Set([...this._open, id, ...this._graph.below(id).map(edge => edge.to)])),
-			closeBelow: id => this._choose(id, closeBelow(this._graph, this._open, id)),
-			openAbove: id => this._choose(id, new Set([...this._open, id, ...this._graph.above(id).map(edge => edge.from)])),
+			toggle: id => {
+				const open = new Set(this._open);
+				if (!open.delete(id)) {
+					open.add(id);
+				}
+				this._choose(id, open);
+			},
+			select: (node, member) => {
+				this._select({ node, member });
+				this._anchor = node;
+			},
 			toggleMembers: id => {
 				if (!this._allMembers.delete(id)) {
 					this._allMembers.add(id);
@@ -137,15 +166,15 @@ export class CoreViewPane extends EditorPane {
 
 	protected createEditor(parent: HTMLElement): void {
 		this._root = append(parent, $('.core-view', { tabindex: '-1' }));
-		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Class View") }));
+		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Structure View") }));
 		this._scroller = append(this._root, $('.core-view-scroller'));
 		this._message = append(this._root, $('.core-view-message'));
 		this._canvas = append(this._scroller, $('.core-view-canvas'));
 		this._content = append(this._canvas, $('.core-view-content'));
-		this._svg = this._content.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, 'svg'));
-		this._svg.classList.add('core-view-lines');
-		this._svg.setAttribute('aria-hidden', 'true');
-		this._svg.append(this._marker('core-view-has', 'M1 6L7 2L13 6L7 10Z'), this._marker('core-view-inherits', 'M1 6L12 1L12 11Z'));
+		this._selectionSvg = this._createSvg(selectionLayer);
+		this._selectionSvg.append(this._marker('core-view-call', 'M3 1L13 6L3 11Z', 12), this._marker('core-view-has', 'M1 6L7 2L13 6L7 10Z'), this._marker('core-view-inherits', 'M1 6L12 1L12 11Z'));
+		this._selectionSvg.append(this._marker('core-view-selected-call', 'M3 1L13 6L3 11Z', 12));
+		this._selectionSvg.classList.add('of-selection');
 		// Lists and hovers of the code editors. Not in the zoomed part, where they would be misplaced.
 		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
 
@@ -158,12 +187,28 @@ export class CoreViewPane extends EditorPane {
 				this._setZoom(this._zoom.get() * Math.pow(1.1, clamp(deltaY, -3, 3)), event);
 			}
 		}, { passive: false, capture: true }));
+		this._register(addDisposableListener(this._root, EventType.KEY_DOWN, event => {
+			const isInEditor = isHTMLElement(event.target) && event.target.closest('.monaco-editor');
+			if (this._selected && !isInEditor && new StandardKeyboardEvent(event).equals(KeyCode.Escape)) {
+				event.stopPropagation();
+				this._select(undefined);
+			}
+		}));
 		this._register(addDisposableListener(this._scroller, EventType.MOUSE_DOWN, event => this._startDrag(event)));
 	}
 
-	private _marker(id: string, path: string): SVGMarkerElement {
+	private _createSvg(layer: number): SVGSVGElement {
+		const svg = this._content.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, 'svg'));
+		svg.classList.add('core-view-lines');
+		svg.style.zIndex = String(layer);
+		svg.setAttribute('aria-hidden', 'true');
+		return svg;
+	}
+
+	/** `end` is the place in the shape that is at the end of the line. */
+	private _marker(id: string, path: string, end = 1): SVGMarkerElement {
 		const marker = this._root.ownerDocument.createElementNS(svgNamespace, 'marker');
-		for (const [name, value] of Object.entries({ id, viewBox: '0 0 14 12', refX: '1', refY: '6', markerWidth: '14', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' })) {
+		for (const [name, value] of Object.entries({ id, viewBox: '0 0 14 12', refX: String(end), refY: '6', markerWidth: '14', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' })) {
 			marker.setAttribute(name, value);
 		}
 		const shape = this._root.ownerDocument.createElementNS(svgNamespace, 'path');
@@ -190,7 +235,10 @@ export class CoreViewPane extends EditorPane {
 			this._scroller.scrollLeft = start.x - move.clientX;
 			this._scroller.scrollTop = start.y - move.clientY;
 		}));
-		store.add(addDisposableListener(window, EventType.MOUSE_UP, () => {
+		store.add(addDisposableListener(window, EventType.MOUSE_UP, up => {
+			if (Math.hypot(up.clientX - event.clientX, up.clientY - event.clientY) < 3) {
+				this._select(undefined);
+			}
 			this._scroller.classList.remove('dragging');
 			store.dispose();
 		}));
@@ -224,6 +272,7 @@ export class CoreViewPane extends EditorPane {
 		store.add(autorun(reader => {
 			this._symbolMapService.state.read(reader);
 			this._symbolMapService.files.read(reader);
+			this._symbolMapService.calls.read(reader);
 			this._reviewService.pendingFiles.read(reader);
 			this._zoom.read(reader);
 			this._schedule();
@@ -258,8 +307,11 @@ export class CoreViewPane extends EditorPane {
 	// --- what is open
 
 	private _blockOfOrigin(): { id: string } | undefined {
-		const node = this._from && this._graph.nodeAt(this._from.file, this._from.line);
-		return node && { id: node.id };
+		if (!this._from) {
+			return undefined;
+		}
+		const id = this._graph.nodeAt(this._from.file, this._from.line)?.id ?? containerOf(this._from.file);
+		return this._graph.nodes.has(id) || this._structure.containers.has(id) ? { id } : undefined;
 	}
 
 	private _choose(anchor: string | undefined, open: Set<string>): void {
@@ -269,6 +321,22 @@ export class CoreViewPane extends EditorPane {
 		this._schedule();
 	}
 
+	private _select(selected: { readonly node: string; readonly member?: string } | undefined): void {
+		if (this._selected?.node !== selected?.node || this._selected?.member !== selected?.member) {
+			this._selected = selected;
+			this._schedule();
+		}
+	}
+
+	/** Opens the folders and the file around a block. */
+	private _openAround(id: string): void {
+		const node = this._graph.nodes.get(id);
+		if (node) {
+			this._open = new Set([...this._open, ...this._structure.pathTo(node.file)]);
+			this._isChosen = true;
+		}
+	}
+
 	private _openCode(uri: URI, line: number): void {
 		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
 		this._editorService.openEditor({ resource: uri, options }, this.group);
@@ -276,16 +344,17 @@ export class CoreViewPane extends EditorPane {
 
 	/** Goes to the next or previous AI change. */
 	goToChange(direction: 'next' | 'previous'): void {
-		const changes = [...this._blocks.values()]
-			.flatMap(({ node, regions }) => regions.filter(region => region.hunks.length).map(region => ({ region, place: this._layout.nodes.get(node.id)! })))
-			.sort((a, b) => a.place.y - b.place.y || a.place.x - b.place.x);
+		const placeOf = (region: ICoreRegion) => this._layout.nodes.get(this._structure.shownFor(this._nodeOf(region), this._open));
+		const changes = (this._regions?.regions ?? []).filter(region => region.hunks.length && this._graph.nodes.has(this._nodeOf(region))).map(region => ({ region, y: placeOf(region)?.y ?? 0, x: placeOf(region)?.x ?? 0 }))
+			.sort((a, b) => a.y - b.y || a.x - b.x || (a.region.uri.toString() < b.region.uri.toString() ? -1 : 1) || a.region.startLine - b.region.startLine);
 		if (!changes.length) {
 			return;
 		}
 		const index = changes.findIndex(({ region }) => region.id === this._currentChange);
 		const next = changes[index < 0 ? (direction === 'next' ? 0 : changes.length - 1) : (index + (direction === 'next' ? 1 : changes.length - 1)) % changes.length].region;
 		this._currentChange = next.id;
-		this._reveal = { id: next.nodeId, region: next.id, focus: true };
+		this._openAround(this._nodeOf(next));
+		this._reveal = { id: this._nodeOf(next), region: next.id, focus: true };
 		this._schedule();
 	}
 
@@ -315,47 +384,77 @@ export class CoreViewPane extends EditorPane {
 		this._updateGraph(regions, notes);
 		const { _graph: graph } = this;
 
-		const byNode = new Map<string, { regions: ICoreRegion[]; notes: ICoreNote[] }>();
-		const at = (id: string) => {
-			let content = byNode.get(id);
-			if (!content) {
-				byNode.set(id, content = { regions: [], notes: [] });
-			}
-			return content;
-		};
-		regions.forEach(region => at(graph.nodes.has(region.nodeId) ? region.nodeId : region.uri.toString()).regions.push(region));
-		notes.forEach(note => at(note.nodeId).notes.push(note));
-
+		const structure = this._structure;
 		if (!this._isChosen) {
-			this._open = around(graph, this._from?.file);
+			// A single folder alone would say nothing.
+			this._open = new Set([...structure.tops.length === 1 ? structure.tops : [], ...this._from ? structure.pathTo(this._from.file) : []]);
 		}
-		const shown = new Set([...this._open, ...byNode.keys()].filter(id => graph.nodes.has(id)));
-		this._blocks = new Map([...shown].map((id): [string, IBlock] => {
-			const below = new Set(graph.below(id).map(edge => edge.to));
-			const above = new Set(graph.above(id).map(edge => edge.from));
-			const openBelow = [...below].filter(other => shown.has(other)).length;
-			return [id, {
-				node: graph.nodes.get(id)!,
-				regions: byNode.get(id)?.regions ?? [],
-				notes: byNode.get(id)?.notes ?? [],
-				closedBelow: below.size - openBelow,
-				openBelow,
-				closedAbove: [...above].filter(other => !shown.has(other)).length,
-				showsAllMembers: this._allMembers.has(id),
-			}];
-		}));
-		this._lines = [
-			...graph.edges.filter(edge => shown.has(edge.from) && shown.has(edge.to)).map((edge): ILine => ({ ...edge, hidden: [] })),
-			...elisions(graph, shown).map((elision): ILine => ({ ...elision, kind: 'elided', label: '' })),
-		];
+		if (this._selected && !graph.nodes.has(this._selected.node)) {
+			this._selected = undefined;
+		}
+		const known = new Map<string, string>();
+		const shownFor = (node: string) => {
+			let shown = known.get(node);
+			if (shown === undefined) {
+				known.set(node, shown = structure.shownFor(node, this._open));
+			}
+			return shown;
+		};
+		const { selected, single, related, rest } = this._splitCalls(shownFor);
+
+		const regionsOf = groupByShown(regions.filter(region => graph.nodes.has(this._nodeOf(region))), region => shownFor(this._nodeOf(region)));
+		const notesOf = groupByShown(notes.filter(note => graph.nodes.has(note.nodeId)), note => shownFor(note.nodeId));
+		this._blocks = new Map();
+		this._containers = new Map();
+		for (const id of structure.shown(this._open)) {
+			const container = structure.containers.get(id);
+			if (container) {
+				const inside = regionsOf.get(id) ?? [];
+				this._containers.set(id, {
+					container,
+					isOpen: this._open.has(id),
+					isRelated: related.has(id),
+					important: inside.filter(region => region.marks.length).length,
+					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0) + (notesOf.get(id) ?? []).filter(note => note.cells).length,
+					uncommitted: inside.filter(region => region.own.length).length,
+				});
+			} else {
+				this._blocks.set(id, {
+					node: graph.nodes.get(id)!,
+					regions: regionsOf.get(id) ?? [],
+					notes: notesOf.get(id) ?? [],
+					showsAllMembers: this._allMembers.has(id),
+					selected,
+					related,
+				});
+			}
+		}
 
 		const before = this._layout;
 		const zoom = this._zoom.get();
-		this._layout = layoutBlocks(
-			[...this._blocks].map(([id, block]) => ({ id, ...sizeOf(block, this._host) })),
-			this._lines,
+		// By all calls, so that the blocks stay where they are when something is selected.
+		this._layout = layoutNested(
+			structure.tops,
+			id => this._open.has(id) ? structure.containers.get(id)?.children : undefined,
+			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : containerSize,
+			callLines(graph.calls, structure, shownFor),
 			this._dimension.width / zoom - 2 * margin,
 		);
+		const relations = this._showsRelations ? graph.edges.filter(edge => this._blocks.has(edge.from) && this._blocks.has(edge.to)) : [];
+		const calls = callLines(rest, structure, shownFor);
+		const routes = routeLines([...calls, ...relations], this._layout.nodes);
+		this._lines = [
+			...calls.map(({ from, count }, index): ILine => ({ kind: 'call', route: routes[index], label: String(count), depth: structure.depthOf(from) })),
+			...relations.map(({ kind, label }, index): ILine => ({ kind, route: routes[calls.length + index], label, depth: relationDepth })),
+		];
+		this._selectedLines = single.map(({ from, to, fromMember, toMember }, index) => {
+			const row = (id: string, member: string | undefined) => this._blocks.has(id) ? rowOf(this._blocks.get(id)!, member) : 20;
+			return routeRows(this._layout.nodes.get(from)!, row(from, fromMember), this._layout.nodes.get(to)!, row(to, toMember), index);
+		});
+		const depth = Math.max(0, ...this._lines.map(line => line.depth === relationDepth ? 0 : line.depth));
+		while (this._svgs.length <= depth + 1) {
+			this._svgs.push(this._createSvg(this._svgs.length ? 2 * this._svgs.length - 1 : relationLayer));
+		}
 		this._applySize();
 		this._keepPlace(before);
 		this._renderToolbar();
@@ -368,6 +467,38 @@ export class CoreViewPane extends EditorPane {
 		}
 	}
 
+	/** The block for a region. The symbol map can be older than the region. */
+	private _nodeOf(region: ICoreRegion): string {
+		return this._graph.nodes.has(region.nodeId) ? region.nodeId : region.uri.toString();
+	}
+
+	/** Takes the calls of what is selected, one by one between what is shown, out of all others. */
+	private _splitCalls(shownFor: (node: string) => string): { selected: string | undefined; single: ICoreCall[]; related: Set<string>; rest: readonly ICoreCall[] } {
+		const selection = this._selected;
+		const related = new Set<string>();
+		if (!selection) {
+			return { selected: undefined, single: [], related, rest: this._graph.calls };
+		}
+		const rest: ICoreCall[] = [];
+		const single = new Map<string, ICoreCall>();
+		const isSelected = (node: string, member: string | undefined) => node === selection.node && (!selection.member || member === selection.member);
+		for (const call of this._graph.calls) {
+			const isFrom = isSelected(call.from, call.fromMember);
+			if (!isFrom && !isSelected(call.to, call.toMember)) {
+				rest.push(call);
+				continue;
+			}
+			const [from, to] = [shownFor(call.from), shownFor(call.to)];
+			const shown: ICoreCall = { from, to, count: call.count, fromMember: from === call.from ? call.fromMember : undefined, toMember: to === call.to ? call.toMember : undefined };
+			if (from === to && shown.fromMember === shown.toMember) {
+				continue;
+			}
+			single.set([from, shown.fromMember, to, shown.toMember].join('\n'), shown);
+			related.add(isFrom ? shown.toMember ?? to : shown.fromMember ?? from);
+		}
+		return { selected: selection.member ?? selection.node, single: [...single.values()], related, rest };
+	}
+
 	private _updateGraph(regions: readonly ICoreRegion[], notes: readonly ICoreNote[]): void {
 		const files = this._symbolMapService.files.get();
 		const alsoShown = new Set([...regions, ...notes].filter(({ nodeId, uri }) => nodeId === uri.toString()).map(({ nodeId }) => nodeId));
@@ -377,7 +508,11 @@ export class CoreViewPane extends EditorPane {
 		}
 		const isFirst = !this._graph.nodes.size;
 		this._graphKey = { files, shown };
-		this._graph = buildCoreGraph(files, alsoShown);
+		this._graph = buildCoreGraph(files, this._symbolMapService.calls.get(), alsoShown);
+		this._structure = new Structure(this._graph, file => {
+			const folder = this._workspaceService.getWorkspaceFolder(URI.parse(file));
+			return folder ? { uri: folder.uri.toString(), name: folder.name } : undefined;
+		});
 		if (isFirst) {
 			this._reveal ??= this._blockOfOrigin();
 		}
@@ -392,8 +527,10 @@ export class CoreViewPane extends EditorPane {
 		this._content.style.width = `${width}px`;
 		this._content.style.height = `${height}px`;
 		this._content.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
-		this._svg.setAttribute('width', String(width));
-		this._svg.setAttribute('height', String(height));
+		for (const svg of [...this._svgs, this._selectionSvg]) {
+			svg.setAttribute('width', String(width));
+			svg.setAttribute('height', String(height));
+		}
 	}
 
 	/** Scrolls so that what the user looks at stays where it is although the blocks moved. */
@@ -421,8 +558,8 @@ export class CoreViewPane extends EditorPane {
 		this._anchor = undefined;
 		const from = anchor && before.nodes.get(anchor);
 		const to = anchor && this._layout.nodes.get(anchor);
-		if (from && to && (from.x + from.width / 2 !== to.x + to.width / 2 || from.y !== to.y)) {
-			this._scroller.scrollLeft += (to.x + to.width / 2 - from.x - from.width / 2) * zoom;
+		if (from && to && (from.x !== to.x || from.y !== to.y)) {
+			this._scroller.scrollLeft += (to.x - from.x) * zoom;
 			this._scroller.scrollTop += (to.y - from.y) * zoom;
 		}
 	}
@@ -460,6 +597,39 @@ export class CoreViewPane extends EditorPane {
 				this._views.deleteAndDispose(id);
 			}
 		}
+		const put = ({ style }: HTMLElement, place: IPlacedNode) => {
+			style.left = `${place.x + margin}px`;
+			style.top = `${place.y + margin}px`;
+			style.width = `${place.width}px`;
+			style.height = `${place.height}px`;
+		};
+		const origin = this._blockOfOrigin()?.id;
+		for (const id of [...this._containerViews.keys()]) {
+			if (!this._containers.has(id) || !isVisible(this._layout.nodes.get(id)!)) {
+				this._containerViews.deleteAndDispose(id);
+			}
+		}
+		// From the outside, so that inner blocks are over outer ones. Their order in the page is the one of the tab key.
+		let last: HTMLElement | undefined;
+		for (const [id, block] of this._containers) {
+			const place = this._layout.nodes.get(id)!;
+			let view = this._containerViews.get(id);
+			if (!view && !isVisible(place)) {
+				continue;
+			}
+			if (!view) {
+				view = this._instantiationService.createInstance(ContainerView, this._host);
+				this._containerViews.set(id, view);
+				this._content.insertBefore(view.domNode, last ? last.nextSibling : this._content.firstChild);
+			}
+			last = view.domNode;
+			put(view.domNode, place);
+			view.domNode.classList.toggle('is-origin', origin === id);
+			const depth = this._structure.depthOf(id);
+			view.domNode.style.zIndex = String(2 * depth + 2);
+			view.domNode.style.setProperty('--core-depth', String(depth + 1));
+			view.update(block);
+		}
 		for (const [id, block] of this._blocks) {
 			const place = this._layout.nodes.get(id)!;
 			let view = this._views.get(id);
@@ -469,56 +639,55 @@ export class CoreViewPane extends EditorPane {
 			if (!view) {
 				view = this._instantiationService.createInstance(BlockView, this._host);
 				this._views.set(id, view);
+				view.domNode.style.zIndex = String(blockLayer);
 				this._content.append(view.domNode);
 			}
-			const { style } = view.domNode;
-			style.left = `${place.x + margin}px`;
-			style.top = `${place.y + margin}px`;
-			style.width = `${place.width}px`;
-			style.height = `${place.height}px`;
-			view.domNode.classList.toggle('is-origin', this._blockOfOrigin()?.id === id);
+			put(view.domNode, place);
+			view.domNode.classList.toggle('is-origin', origin === id);
 			view.update(block);
 		}
 		this._renderLines(isVisible);
 	}
 
 	private _renderLines(isVisible: (box: { x: number; y: number; width: number; height: number }) => boolean): void {
-		this._lineStore.clear();
-		for (const child of [...this._svg.children]) {
+		for (const child of [...this._svgs, this._selectionSvg].flatMap(svg => [...svg.children])) {
 			if (child.localName !== 'marker') {
 				child.remove();
 			}
 		}
-		for (const line of this._lines) {
-			const from = this._layout.nodes.get(line.from)!;
-			const to = this._layout.nodes.get(line.to)!;
-			const { points, middle, end } = route(from, to, line.kind);
+		const create = (parent: Element, name: string, attributes: Record<string, string | number>) => {
+			const element = parent.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, name));
+			for (const [key, value] of Object.entries(attributes)) {
+				element.setAttribute(key, String(value));
+			}
+			return element;
+		};
+		const draw = (svg: SVGSVGElement, points: readonly Point[], attributes: Record<string, string>) => {
 			const xs = points.map(point => point[0]);
 			const ys = points.map(point => point[1]);
 			const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs) + 1, height: Math.max(...ys) - Math.min(...ys) + 1 };
 			if (!isVisible(box)) {
+				return false;
+			}
+			create(svg, 'path', { d: points.map(([x, y], index) => `${index ? 'L' : 'M'}${x + margin} ${y + margin}`).join(''), ...attributes });
+			return true;
+		};
+		for (const { kind, route, label, depth } of this._lines) {
+			const svg = this._svgs[depth + 1];
+			if (!draw(svg, route.points, { class: `core-line ${kind}`, [kind === 'call' ? 'marker-end' : 'marker-start']: `url(#core-view-${kind})` }) || !label) {
 				continue;
 			}
-			const path = this._svg.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, 'path'));
-			path.setAttribute('d', points.map(([x, y], index) => `${index ? 'L' : 'M'}${x + margin} ${y + margin}`).join(''));
-			path.setAttribute('class', `core-line ${line.kind}`);
-			if (line.kind !== 'elided') {
-				path.setAttribute('marker-start', `url(#core-view-${line.kind})`);
+			const [x, y] = [route.label[0] + margin, route.label[1] + margin];
+			if (kind === 'call') {
+				const width = 10 + 6.5 * label.length;
+				create(svg, 'rect', { class: 'count', x: x - width / 2, y: y - 8, width, height: 16, rx: 8 });
+				create(svg, 'text', { class: 'count', x, y: y + 4 }).textContent = label;
+			} else {
+				create(svg, 'text', { x: x + 6, y }).textContent = label.length > maxLabelLength ? `${label.slice(0, maxLabelLength - 1)}…` : label;
 			}
-			if (line.label) {
-				const label = this._svg.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, 'text'));
-				label.setAttribute('x', String(end[0] + margin + 6));
-				label.setAttribute('y', String(end[1] + margin - 8));
-				label.textContent = line.label.length > maxLabelLength ? `${line.label.slice(0, maxLabelLength - 1)}…` : line.label;
-			}
-			if (line.kind === 'elided') {
-				// allow-any-unicode-next-line
-				const names = line.hidden.map(id => this._graph.nodes.get(id)?.name ?? id).join(' › ');
-				const dots = addButton(this._content, 'dots', '•'.repeat(Math.min(3, line.hidden.length)), localize('elided', "Show what is between: {0}", names), () => this._choose(line.to, new Set([...this._open, line.from, line.to, ...line.hidden])), this._lineStore, this._hoverService);
-				dots.style.left = `${middle[0] + margin}px`;
-				dots.style.top = `${middle[1] + margin}px`;
-				this._lineStore.add({ dispose: () => dots.remove() });
-			}
+		}
+		for (const points of this._selectedLines) {
+			draw(this._selectionSvg, points, { class: 'core-line', 'marker-end': 'url(#core-view-selected-call)' });
 		}
 	}
 
@@ -554,25 +723,25 @@ export class CoreViewPane extends EditorPane {
 
 		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
 
-		const total = this._graph.nodes.size;
-		if (total) {
+		if (this._structure.containers.size) {
 			const depth = append(this._toolbar, $('.core-view-group'));
-			const steps = stepsOf(total);
-			const less = iconButton(depth, Codicon.remove, localize('less', "Fold: only the most important classes"), () => this._choose(undefined, openLess(this._graph, this._open)), store, this._hoverService);
-			less.disabled = this._open.size <= steps[0] && [...this._open].every(id => this._graph.ranked.indexOf(id) < steps[0]);
-			append(depth, $('span.count')).textContent = localize('shownOf', "{0} of {1}", this._blocks.size, total);
-			const more = iconButton(depth, Codicon.add, localize('moreClasses', "Unfold: more classes, by importance"), () => this._choose(undefined, openMore(this._graph, this._open)), store, this._hoverService);
-			more.disabled = this._open.size >= total;
-			const all = addButton(depth, 'text', localize('all', "All"), localize('allTip', "Show the whole project"), () => this._choose(undefined, new Set(this._graph.nodes.keys())), store, this._hoverService);
-			all.disabled = this._open.size >= total;
+			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._choose(undefined, new Set()), store, this._hoverService).disabled = !this._open.size;
+			iconButton(depth, Codicon.expandAll, localize('unfoldAll', "Unfold All"), () => this._choose(undefined, new Set(this._structure.containers.keys())), store, this._hoverService)
+				.disabled = this._open.size >= this._structure.containers.size;
 			if (this._from) {
 				const name = fileName(this._from.file);
-				addButton(depth, 'text', localize('around', "Around {0}", name), localize('aroundTip', "Show the classes of {0} and what they are connected to", name), () => {
+				addButton(depth, 'text', localize('only', "Only {0}", name), localize('onlyTip', "Unfold only {0}", name), () => {
 					this._isChosen = false;
 					this._reveal = this._blockOfOrigin();
 					this._schedule();
 				}, store, this._hoverService).disabled = !this._isChosen;
 			}
+			const relations = addButton(append(this._toolbar, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
+				this._showsRelations = !this._showsRelations;
+				this._storageService.store(relationsKey, this._showsRelations, StorageScope.PROFILE, StorageTarget.USER);
+				this._schedule();
+			}, store, this._hoverService);
+			relations.setAttribute('aria-pressed', String(this._showsRelations));
 		}
 
 		append(this._toolbar, $('.core-view-space'));
@@ -593,24 +762,12 @@ export class CoreViewPane extends EditorPane {
 
 	private _renderMessage(): void {
 		const state = this._symbolMapService.state.get();
-		const text = state === SymbolMapState.Loading ? localize('loading', "Reading the classes of the project…")
-			: state === SymbolMapState.Missing ? localize('missing', "The classes are not known yet. AI Assist reads them once it runs in a folder you trust.")
-				: state === SymbolMapState.Failed ? localize('failed', "The classes of the project could not be read.")
-					: state === SymbolMapState.Ready && !this._blocks.size ? localize('nothing', "No classes or functions were found in this project.") : '';
+		const text = state === SymbolMapState.Loading ? localize('loading', "Reading the code of the project…")
+			: state === SymbolMapState.Missing ? localize('missing', "The structure is not known yet. AI Assist reads the code once it runs in a folder you trust.")
+				: state === SymbolMapState.Failed ? localize('failed', "The code of the project could not be read.")
+					: state === SymbolMapState.Ready && !this._containers.size ? localize('nothing', "No classes or functions were found in this project.") : '';
 		this._message.textContent = text;
 		this._message.classList.toggle('empty', !text);
-		this._message.classList.toggle('over', !this._blocks.size);
+		this._message.classList.toggle('over', !this._containers.size);
 	}
-}
-
-/** The way of a line from the bottom of the upper block to the top of the lower one. */
-function route(from: IPlacedNode, to: IPlacedNode, kind: ILine['kind']): { points: [number, number][]; middle: [number, number]; end: [number, number] } {
-	// The two kinds start at different places, so that their ends do not cover each other.
-	const start: [number, number] = [from.x + from.width / 2 + (kind === 'has' ? -10 : kind === 'inherits' ? 10 : 0), from.y + from.height];
-	const end: [number, number] = [to.x + to.width / 2 + (kind === 'inherits' ? 10 : kind === 'has' ? -10 : 0), to.y];
-	const isNext = end[1] - start[1] <= verticalGap * 1.5;
-	// A longer way goes down next to its end: under its start there usually is another block.
-	const turn = isNext ? end[1] - verticalGap / 2 : start[1] + verticalGap / 3;
-	const points: [number, number][] = Math.abs(start[0] - end[0]) < 2 ? [start, [start[0], end[1]]] : [start, [start[0], turn], [end[0], turn], end];
-	return { points, middle: [end[0], isNext ? end[1] - verticalGap / 4 : (Math.max(turn, end[1] - verticalGap) + end[1]) / 2], end };
 }

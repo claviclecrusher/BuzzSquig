@@ -9,7 +9,7 @@ import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IAcceptedChange, ICoreMark } from './coreMarks.js';
-import { ISymbolEntry } from './symbolMap.js';
+import { ISymbolCall, ISymbolEntry } from './symbolMap.js';
 
 export const coreViewEditorId = 'workbench.editor.coreView';
 export const algorithmViewEditorId = 'workbench.editor.algorithmView';
@@ -34,9 +34,9 @@ export const enum CoreViewCommandId {
 	PreviousMark = 'coreView.previousMark',
 }
 
-export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the class view or the algorithm view is the active editor"));
-/** Set around the code editors in the class view and the algorithm view. */
-export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the class view or the algorithm view"));
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the structure view or the algorithm view is the active editor"));
+/** Set around the code editors in the structure view and the algorithm view. */
+export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the structure view or the algorithm view"));
 export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));
 
 export const ctxCoreMarksShown = new RawContextKey<boolean>('coreMarksShown', false, localize('coreMarksShown', "Whether important code is highlighted in the editors"));
@@ -60,6 +60,8 @@ export interface ICoreSymbolMapService {
 	readonly state: IObservable<SymbolMapState>;
 	/** The symbols of each file, by its address. A new map after each change. */
 	readonly files: IObservable<ReadonlyMap<string, readonly ISymbolEntry[]>>;
+	/** What each file calls, by its address. Changes together with `files`. */
+	readonly calls: IObservable<ReadonlyMap<string, readonly ISymbolCall[]>>;
 	/** Asks for the map, unless that was done before. */
 	load(): void;
 }
