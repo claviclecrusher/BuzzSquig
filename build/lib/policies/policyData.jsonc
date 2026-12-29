@@ -1330,7 +1330,7 @@
             "localization": {
                 "description": {
                     "key": "updateMode",
-                    "value": "Configure whether you receive automatic updates. The updates are fetched from a Microsoft online service."
+                    "value": "Configure whether BuzzSquig looks for a newer version. Versions are fetched from its releases on GitHub."
                 },
                 "enumDescriptions": [
                     {
@@ -1352,7 +1352,7 @@
                 ]
             },
             "type": "string",
-            "default": "default",
+            "default": "start",
             "enum": [
                 "none",
                 "manual",
