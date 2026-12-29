@@ -170,8 +170,8 @@ const mock = await startMockServer({
 	claude: {
 		'Try SiLU': [
 			[
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.GELU()', replace: 'self.act = nn.SiLU()' } },
-				{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 200' } },
+				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.GELU()', replace: 'self.act = nn.SiLU()', reason: 'SiLU trains more stably in this model' } },
+				{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 200', reason: 'The loss jumps after 100 steps' } },
 			],
 			[{ text: 'Changed.' }],
 		],

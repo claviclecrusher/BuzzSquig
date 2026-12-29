@@ -52,8 +52,8 @@ export class PendingEdits implements vscode.Disposable {
 		return this.files;
 	}
 
-	/** Replaces `length` characters at `offset` of `document` with `newText`; the change waits for review. */
-	async propose(document: vscode.TextDocument, offset: number, length: number, newText: string, by: string): Promise<EditResult> {
+	/** Replaces `length` characters at `offset` of `document` with `newText`; the change waits for review, with `reason` next to it. */
+	async propose(document: vscode.TextDocument, offset: number, length: number, newText: string, by: string, reason?: string): Promise<EditResult> {
 		const start = document.positionAt(offset);
 		const end = document.positionAt(offset + length);
 		return vscode.commands.executeCommand<EditResult>('_aiReview.applyEdit', document.uri, {
@@ -61,22 +61,23 @@ export class PendingEdits implements vscode.Disposable {
 			oldText: document.getText(new vscode.Range(start, end)),
 			newText,
 			by,
+			reason,
 		});
 	}
 
 	/** Creates a file with `content`. Rejecting it deletes it again. */
-	async proposeFile(uri: vscode.Uri, content: string, by: string): Promise<EditResult> {
-		return vscode.commands.executeCommand<EditResult>('_aiReview.createFile', uri, content, by);
+	async proposeFile(uri: vscode.Uri, content: string, by: string, reason?: string): Promise<EditResult> {
+		return vscode.commands.executeCommand<EditResult>('_aiReview.createFile', uri, content, by, reason);
 	}
 
 	/** Adds a cell to a notebook, at `index` from 0. Rejecting it removes it again. */
-	async insertCell(notebook: vscode.Uri, index: number, isMarkdown: boolean, text: string, by: string): Promise<EditResult> {
-		return vscode.commands.executeCommand<EditResult>('_aiReview.insertCell', notebook, { index, isMarkdown, text, by });
+	async insertCell(notebook: vscode.Uri, index: number, isMarkdown: boolean, text: string, by: string, reason?: string): Promise<EditResult> {
+		return vscode.commands.executeCommand<EditResult>('_aiReview.insertCell', notebook, { index, isMarkdown, text, by, reason });
 	}
 
 	/** Empties a cell; accepting that removes it. */
-	async removeCell(cell: vscode.Uri, by: string): Promise<EditResult> {
-		return vscode.commands.executeCommand<EditResult>('_aiReview.removeCell', cell, by);
+	async removeCell(cell: vscode.Uri, by: string, reason?: string): Promise<EditResult> {
+		return vscode.commands.executeCommand<EditResult>('_aiReview.removeCell', cell, by, reason);
 	}
 
 	/** The file and what waits for review in it, for going back to it with `restore`. */

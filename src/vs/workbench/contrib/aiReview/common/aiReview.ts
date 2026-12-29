@@ -63,6 +63,19 @@ export interface IAiReviewFile {
 	readonly pending: IObservable<boolean>;
 	/** Who made the last change, for example `AI (claude-opus-5-6)`. */
 	readonly by: string;
+	/** Why the AI made `hunk`, in one line. Undefined when it did not say or the user closed the reason. */
+	reasonOf(hunk: DetailedLineRangeMapping, reader?: IReader): string | undefined;
+	/** Closes the reason of `hunk` for good. The change goes on waiting. */
+	dismissReason(hunk: DetailedLineRangeMapping): void;
+}
+
+/** Why the AI made a change, as plain data. */
+export interface IAiReviewReason {
+	/** The lines of the change in the file, both inclusive. */
+	readonly startLine: number;
+	readonly endLine: number;
+	readonly text: string;
+	readonly isDismissed?: boolean;
 }
 
 /** A change an AI wants to make: `newText` in place of `oldText` at `range`. */
@@ -72,6 +85,8 @@ export interface IAiReviewEdit {
 	readonly oldText: string;
 	readonly newText: string;
 	readonly by: string;
+	/** Why, in one line for the user. */
+	readonly reason?: string;
 }
 
 /** A cell an AI wants to add to a notebook. */
@@ -83,6 +98,7 @@ export interface IAiReviewNewCell {
 	readonly language?: string;
 	readonly text: string;
 	readonly by: string;
+	readonly reason?: string;
 }
 
 export type AiReviewEditResult =
@@ -99,6 +115,7 @@ export interface IAiReviewSnapshot {
 	/** Somebody other than the AI changed the new file as well. */
 	readonly isEdited?: boolean;
 	readonly by: string;
+	readonly reasons?: readonly IAiReviewReason[];
 	/** Of a notebook: its cells with changes that waited for review. */
 	readonly cells?: readonly IAiReviewCellState[];
 }
@@ -113,6 +130,7 @@ export interface IAiReviewCellState {
 	readonly isEdited?: boolean;
 	readonly isRemoved: boolean;
 	readonly by: string;
+	readonly reasons?: readonly IAiReviewReason[];
 }
 
 /** A file with changes that wait for review, for display outside the editor. */
@@ -147,9 +165,9 @@ export interface IAiReviewService {
 	getFile(uri: URI, reader?: IReader): IAiReviewFile | undefined;
 
 	applyEdit(uri: URI, edit: IAiReviewEdit): Promise<AiReviewEditResult>;
-	createFile(uri: URI, content: string, by: string): Promise<AiReviewEditResult>;
+	createFile(uri: URI, content: string, by: string, reason?: string): Promise<AiReviewEditResult>;
 	insertCell(notebook: URI, cell: IAiReviewNewCell): Promise<AiReviewEditResult>;
-	removeCell(cell: URI, by: string): Promise<AiReviewEditResult>;
+	removeCell(cell: URI, by: string, reason?: string): Promise<AiReviewEditResult>;
 
 	/** What `uri` is now, for going back to it with `restore`. */
 	snapshot(uri: URI): Promise<IAiReviewSnapshot>;

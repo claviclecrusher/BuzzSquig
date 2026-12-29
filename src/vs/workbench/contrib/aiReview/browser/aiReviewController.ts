@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/aiReview.css';
-import { $ } from '../../../../base/browser/dom.js';
+import { $, append } from '../../../../base/browser/dom.js';
+import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
@@ -15,6 +16,7 @@ import { ObservableCodeEditor, observableCodeEditor } from '../../../../editor/b
 import { LineSource, renderLines, RenderOptions } from '../../../../editor/browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js';
 import { diffAddDecoration, diffDeleteDecoration, diffLineAddDecorationBackground } from '../../../../editor/browser/widget/diffEditor/registrations.contribution.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
+import { CursorColumns } from '../../../../editor/common/core/cursorColumns.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
@@ -25,6 +27,7 @@ import { ModelDecorationOptions } from '../../../../editor/common/model/textMode
 import { InlineDecoration, InlineDecorationType } from '../../../../editor/common/viewModel/inlineDecorations.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { minimapGutterAddedBackground, minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerAddedForeground, overviewRulerDeletedForeground, overviewRulerModifiedForeground } from '../../scm/common/quickDiff.js';
 import { AiReviewCommandId, ctxAiReviewFilePending, IAiReviewFile, IAiReviewService } from '../common/aiReview.js';
@@ -100,6 +103,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@IHoverService private readonly _hoverService: IHoverService,
 	) {
 		super();
 		this._editorObs = observableCodeEditor(_editor);
@@ -193,7 +197,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		// A diff editor shows the changes itself.
 		const inDiffEditor = this._editor.getOption(EditorOption.inDiffEditor);
 		const isNew = file.isNew.get();
-		const zoneIds: string[] = [];
+		/** The change that a zone belongs to: its removed lines or its reason. */
+		const zones = new Map<string, DetailedLineRangeMapping>();
 		const zoneHeights = new Map<DetailedLineRangeMapping, number>();
 
 		if (!inDiffEditor) {
@@ -221,23 +226,18 @@ export class AiReviewController extends Disposable implements IEditorContributio
 			this._editor.changeViewZones(accessor => {
 				for (const hunk of hunks) {
 					if (isNew || hunk.original.isEmpty) {
-						zoneIds.push('');
 						continue;
 					}
 					const domNode = $('.ai-review-removed-lines.view-lines.line-delete.monaco-mouse-cursor-text');
 					const heightInLines = renderRemovedLines(this._editor, file.original, hunk, domNode);
 					zoneHeights.set(hunk, heightInLines);
-					zoneIds.push(accessor.addZone({ afterLineNumber: hunk.modified.startLineNumber - 1, heightInLines, domNode, marginDomNode: $('.gutter-delete'), ordinal: 50000 }));
+					zones.set(accessor.addZone({ afterLineNumber: hunk.modified.startLineNumber - 1, heightInLines, domNode, marginDomNode: $('.gutter-delete'), ordinal: 50000 }), hunk);
 				}
 			});
-			store.add(toDisposable(() => this._editor.changeViewZones(accessor => {
-				for (const id of zoneIds) {
-					if (id) {
-						accessor.removeZone(id);
-					}
-				}
-			})));
+			const removedIds = [...zones.keys()];
+			store.add(toDisposable(() => this._editor.changeViewZones(accessor => removedIds.forEach(id => accessor.removeZone(id)))));
 		}
+		this._renderReasons(file, hunks, zones, store);
 
 		// Accept and Reject of the change at the mouse or the cursor, or else of the first one.
 		this._hoveredHunk.set(undefined, undefined);
@@ -250,15 +250,15 @@ export class AiReviewController extends Disposable implements IEditorContributio
 			if (event.target.type === MouseTargetType.OVERLAY_WIDGET) {
 				return;
 			}
-			const zone = event.target.type === MouseTargetType.CONTENT_VIEW_ZONE || event.target.type === MouseTargetType.GUTTER_VIEW_ZONE ? zoneIds.indexOf(event.target.detail.viewZoneId) : -1;
-			this._hoveredHunk.set(zone >= 0 ? hunks[zone] : event.target.position ? hunkAt(event.target.position.lineNumber) : undefined, undefined);
+			const zone = event.target.type === MouseTargetType.CONTENT_VIEW_ZONE || event.target.type === MouseTargetType.GUTTER_VIEW_ZONE ? zones.get(event.target.detail.viewZoneId) : undefined;
+			this._hoveredHunk.set(zone ?? (event.target.position ? hunkAt(event.target.position.lineNumber) : undefined), undefined);
 		}));
 		store.add(this._editor.onMouseLeave(() => this._hoveredHunk.set(undefined, undefined)));
 		store.add(this._editor.onMouseDown(event => {
 			// The removed lines are not text: a click on them goes to their change.
-			const zone = event.target.type === MouseTargetType.CONTENT_VIEW_ZONE ? zoneIds.indexOf(event.target.detail.viewZoneId) : -1;
-			if (zone >= 0) {
-				this._editor.setPosition(new Position(hunkLines(hunks[zone], file.modified).first, 1));
+			const hunk = event.target.type === MouseTargetType.CONTENT_VIEW_ZONE ? zones.get(event.target.detail.viewZoneId) : undefined;
+			if (hunk) {
+				this._editor.setPosition(new Position(hunkLines(hunk, file.modified).first, 1));
 				this._editor.focus();
 			}
 		}));
@@ -276,6 +276,55 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}));
 	}
 
+	/** Says above each change why the AI made it, until the change is decided or the user closes that. */
+	private _renderReasons(file: IAiReviewFile, hunks: readonly DetailedLineRangeMapping[], zones: Map<string, DetailedLineRangeMapping>, store: DisposableStore): void {
+		for (const hunk of hunks) {
+			const reason = derived(this, reader => file.reasonOf(hunk, reader));
+			store.add(autorun(reader => {
+				const text = reason.read(reader);
+				if (!text) {
+					return;
+				}
+				const domNode = $('.ai-review-reason', { role: 'note', 'aria-label': localize('reasonLabel', "Why the AI made this change: {0}", text) });
+				const label = append(domNode, $('span.text'));
+				label.textContent = text;
+				reader.store.add(this._hoverService.setupDelayedHover(label, () => ({ content: text })));
+				const buttons = this._instantiationService.createInstance(ReviewButtons, () => this._editor.focus());
+				buttons.iconFor(domNode, reader.store, Codicon.close, localize('closeReason', "Close"), () => file.dismissReason(hunk));
+
+				// The zone makes room; what is in it lies below the text and gets no clicks, so the bubble is above it.
+				const widget = new ReasonBubble(this._editor, domNode, this._indentationOf(hunk, file));
+				this._editor.addOverlayWidget(widget);
+				let id = '';
+				this._editor.changeViewZones(accessor => {
+					id = accessor.addZone({
+						afterLineNumber: hunk.modified.startLineNumber - 1,
+						heightInPx: reasonHeight,
+						domNode: $('div'),
+						// Above the removed lines, also those of a diff editor.
+						ordinal: 1,
+						onDomNodeTop: top => widget.setTop(top),
+					});
+				});
+				zones.set(id, hunk);
+				reader.store.add(toDisposable(() => {
+					zones.delete(id);
+					this._editor.changeViewZones(accessor => accessor.removeZone(id));
+					this._editor.removeOverlayWidget(widget);
+				}));
+				reader.store.add(this._editor.onDidLayoutChange(() => this._editor.layoutOverlayWidget(widget)));
+			}));
+		}
+	}
+
+	/** Where the text of a change starts, in columns. */
+	private _indentationOf(hunk: DetailedLineRangeMapping, file: IAiReviewFile): number {
+		const [model, lines] = hunk.modified.isEmpty ? [file.original, hunk.original] : [file.modified, hunk.modified];
+		const { tabSize } = file.modified.getOptions();
+		const line = lines.mapToLineArray(line => model.getLineContent(line)).find(text => text.trim()) ?? '';
+		return CursorColumns.visibleColumnFromColumn(line, line.length - line.trimStart().length + 1, tabSize);
+	}
+
 	/** Whether `line` is folded or, in the core view, in another part of the file. */
 	private _isHidden(line: number): boolean {
 		return !!this._editor._getViewModel()?.getHiddenAreas().some(range => range.startLineNumber <= line && line <= range.endLineNumber);
@@ -290,7 +339,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		const reject = file?.isRemoved.get() ? localize('rejectRemoval', "Keep Cell") : isCell && file.isNew.get() ? localize('rejectCell', "Reject Cell") : localize('reject', "Reject");
 		buttons.text(domNode, store, AiReviewCommandId.AcceptHunk, accept, () => this.decide('accept', hunk), true);
 		buttons.text(domNode, store, AiReviewCommandId.RejectHunk, reject, () => this.decide('reject', hunk));
-		const widget = new HunkButtons(this._editor, hunk, removedLines, domNode);
+		const widget = new HunkButtons(this._editor, hunk, removedLines, () => this.file.get()?.reasonOf(hunk) ? reasonHeight : 0, domNode);
 		this._editor.addOverlayWidget(widget);
 		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
 		store.add(Event.any<unknown>(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => this._editor.layoutOverlayWidget(widget)));
@@ -333,6 +382,46 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	}
 }
 
+/** The bubble with its tip, and the space around it. */
+const reasonHeight = 34;
+
+/** Why the AI made a change, above it. */
+class ReasonBubble implements IOverlayWidget {
+
+	private static _lastId = 0;
+	private readonly _id = `aiReview.reason.${ReasonBubble._lastId++}`;
+	private _top = -1000;
+
+	constructor(
+		private readonly _editor: ICodeEditor,
+		private readonly _domNode: HTMLElement,
+		private readonly _indentation: number,
+	) { }
+
+	/** `top` is far outside when the zone is out of view. */
+	setTop(top: number): void {
+		this._top = top;
+		this._editor.layoutOverlayWidget(this);
+	}
+
+	getId(): string {
+		return this._id;
+	}
+
+	getDomNode(): HTMLElement {
+		return this._domNode;
+	}
+
+	getPosition(): IOverlayWidgetPosition {
+		const { contentLeft, contentWidth, verticalScrollbarWidth } = this._editor.getLayoutInfo();
+		const { spaceWidth } = this._editor.getOption(EditorOption.fontInfo);
+		// Deep in the code there is still room for some words.
+		const indentation = Math.min(this._indentation * spaceWidth, contentWidth / 3);
+		this._domNode.style.maxWidth = `${Math.max(0, contentWidth - indentation - 2 * verticalScrollbarWidth)}px`;
+		return { stackOrdinal: 0, preference: { top: this._top + 2, left: contentLeft + indentation } };
+	}
+}
+
 /** Accept and Reject at the top right of a change. They stay in view while any of the change is. */
 class HunkButtons implements IOverlayWidget {
 
@@ -343,6 +432,8 @@ class HunkButtons implements IOverlayWidget {
 		private readonly _editor: ICodeEditor,
 		private readonly _hunk: DetailedLineRangeMapping,
 		private readonly _removedLines: number,
+		/** How high the reason above the change is. */
+		private readonly _reasonHeight: () => number,
 		private readonly _domNode: HTMLElement,
 	) { }
 
@@ -365,7 +456,7 @@ class HunkButtons implements IOverlayWidget {
 		const start = this._hunk.modified.startLineNumber;
 		const removedHeight = this._removedLines * lineHeight;
 		const isAtEnd = start > model.getLineCount();
-		const textTop = (isAtEnd ? this._editor.getBottomForLineNumber(model.getLineCount()) + removedHeight : this._editor.getTopForLineNumber(start)) - scrollTop;
+		const textTop = (isAtEnd ? this._editor.getBottomForLineNumber(model.getLineCount()) + this._reasonHeight() + removedHeight : this._editor.getTopForLineNumber(start)) - scrollTop;
 		const top = textTop - removedHeight;
 		const bottom = this._hunk.modified.isEmpty ? textTop : this._editor.getBottomForLineNumber(this._hunk.modified.endLineNumberExclusive - 1) - scrollTop;
 		if (bottom <= 0 || top >= height) {
