@@ -12,14 +12,14 @@
 // With an SSH server the test writes ~/core-view-e2e and appends to ~/.profile of the user there: use one made for the test.
 // Playwright has to be resolvable (NODE_PATH works).
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import type { Frame, Locator } from 'playwright-core';
-import { Editor, Relay, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import type { Locator } from 'playwright-core';
+import { Editor, Relay, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
+import { chatOf, check, projectFolder, sshSettings, sshTo } from './shared.mts';
 
 const { values: options } = parseArgs({
 	options: {
@@ -131,41 +131,13 @@ class TextDataset(Dataset):
 const files = Object.fromEntries(Object.entries(sources).map(([name, text]) => [name, text.replace(/\t/g, '    ')]));
 fs.mkdirSync(out, { recursive: true });
 
-function ssh(command: string, input = ''): string {
-	return execFileSync('ssh', ['-i', path.resolve(options.key!), '-p', options.port!, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${path.join(out, 'known_hosts_of_the_test')}`, '-o', 'LogLevel=ERROR',
-		`${options.user}@127.0.0.1`, command], { input, encoding: 'utf8' });
-}
-
-function git(...args: string[]): void {
-	const all = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args];
-	if (isRemote) {
-		ssh(`cd '${root}' && git ${all.map(arg => `'${arg}'`).join(' ')}`);
-	} else {
-		execFileSync('git', all, { cwd: root });
-	}
-}
-
-/** What is on the disk, or undefined without a file. */
-function read(name: string): string | undefined {
-	if (isRemote) {
-		const text = ssh(`if [ -e '${root}/${name}' ]; then echo -n x; cat '${root}/${name}'; fi`);
-		return text ? text.slice(1) : undefined;
-	}
-	return fs.existsSync(path.join(root, name)) ? fs.readFileSync(path.join(root, name), 'utf8') : undefined;
-}
+const ssh = sshTo(options, out);
+const { read, write, git } = projectFolder(root, isRemote ? ssh : undefined);
 
 if (isRemote) {
 	ssh(`pkill -u "$(id -u)" -f '[.]ssh-e2e/core/' ; rm -rf ~/core-view-e2e; mkdir -p '${root}'`);
 } else {
 	fs.mkdirSync(root, { recursive: true });
-}
-function write(name: string, text: string): void {
-	if (isRemote) {
-		ssh(`mkdir -p "$(dirname '${root}/${name}')" && cat > '${root}/${name}'`, text);
-	} else {
-		fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
-		fs.writeFileSync(path.join(root, name), text);
-	}
 }
 for (const [name, text] of Object.entries(files)) {
 	write(name, text);
@@ -219,15 +191,7 @@ const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders':
 if (isRemote) {
 	const relay = new Relay(Number(options.port));
 	await relay.start();
-	const downloads = await startDownloads(options.server!);
-	const config = path.join(out, 'ssh_config');
-	fs.writeFileSync(config, `Host core-host\n  HostName 127.0.0.1\n  Port ${relay.port}\n  User ${options.user}\n  IdentityFile ${path.resolve(options.key!)}\n  IdentitiesOnly yes\n`);
-	Object.assign(settings, {
-		'remote.SSH.configFile': config,
-		'remote.SSH.serverDownloadUrlTemplate': `${downloads}/server/\${commit}/\${os}-\${arch}.tar.gz`,
-		'remote.SSH.verifyUnknownHosts': 'accept',
-		'remote.SSH.serverInstallPath': { '*': '~/.ssh-e2e/core' },
-	});
+	Object.assign(settings, await sshSettings('core-host', 'core', { ...options, port: String(relay.port) }, options.server!, out));
 	folder = `vscode-remote://ssh-remote+core-host${encodeURI(root)}`;
 	// Requests to the model leave from the server.
 	ssh(`echo 'export ANTHROPIC_BASE_URL=${mock.url} ANTHROPIC_API_KEY=mock-key' >> ~/.profile`);
@@ -255,14 +219,6 @@ const fit = async () => {
 };
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
-function check(actual: unknown, expected: unknown, what: string): void {
-	const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
-	if (a !== b) {
-		throw new Error(`${what}\n    is        ${a}\n    should be ${b}`);
-	}
-	console.log(`  ${what}`);
-}
-
 const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => {
 	const isShown = async () => JSON.stringify(await names()) === JSON.stringify([...expected].sort());
 	// In a small window some are too far outside.
@@ -279,17 +235,8 @@ async function open(name: string, line?: number): Promise<void> {
 	await page.locator('.tab.active', { hasText: name }).waitFor();
 }
 
-async function chat(): Promise<Frame> {
-	for (const frame of page.frames()) {
-		if (await frame.locator('.composer textarea').count().catch(() => 0)) {
-			return frame;
-		}
-	}
-	throw new Error('The chat panel is not there');
-}
-
 async function send(text: string): Promise<void> {
-	const input = (await chat()).locator('.composer textarea');
+	const input = (await chatOf(page)).locator('.composer textarea');
 	await input.fill(text);
 	await input.press('Enter');
 }
@@ -412,7 +359,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'review AI changes'() {
 		await page.keyboard.press('Control+Alt+KeyI');
-		await editor.until('chat panel', async () => !!await chat());
+		await editor.until('chat panel', async () => !!await chatOf(page));
 		await send('Try SiLU');
 		await editor.until('two AI changes', async () => (await core.locator('.review .count').innerText()) === '2 AI changes', 2 * soon);
 		await fit();
@@ -462,9 +409,9 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'let the AI mark code'() {
 		await send('Mark the important code');
-		const question = (await chat()).locator('.question');
+		const question = (await chatOf(page)).locator('.question');
 		await question.getByRole('button', { name: 'Mark', exact: true }).click();
-		await editor.until('the second place is asked for', async () => (await (await chat()).locator('.step.waiting').innerText()).includes('Imports'), 2 * soon);
+		await editor.until('the second place is asked for', async () => (await (await chatOf(page)).locator('.step.waiting').innerText()).includes('Imports'), 2 * soon);
 		await question.getByRole('button', { name: 'Skip' }).click();
 		await editor.until('only the first is marked', async () => JSON.stringify(JSON.parse(read('.nazar/core.json')!).marks.map((mark: { note?: string }) => mark.note)) === '["Attention score"]', soon);
 		await block('CausalSelfAttention').locator('.core-region-header .note', { hasText: 'Attention score' }).waitFor();
