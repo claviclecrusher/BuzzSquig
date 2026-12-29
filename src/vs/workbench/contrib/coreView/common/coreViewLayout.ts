@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Places the blocks of the diagram: connected blocks in layers from the top down, separate groups next to each other, and
+// Places the blocks of the diagram: connected blocks in layers from the top down or from the left to the right, separate groups next to each other, and
 // blocks in blocks. Finds the ways of the lines between them.
 
 export interface ILayoutNode {
@@ -28,8 +28,13 @@ export interface ILayout {
 	readonly height: number;
 }
 
+/** Where the blocks are that a block calls. */
+export type Direction = 'down' | 'right';
+
 export const horizontalGap = 32;
 export const verticalGap = 56;
+/** Between layers next to each other: the numbers of the lines are in it. */
+export const columnGap = 72;
 const groupGap = 48;
 /** A layer wider than this goes on in a further row. */
 const maxRowWidth = 3200;
@@ -44,7 +49,21 @@ interface IBox {
 	y: number;
 }
 
-export function layoutBlocks(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[], preferredWidth: number): ILayout {
+/** Exchanges the axes. Everything here is made for `down`. */
+const turnNode = ({ id, width, height }: ILayoutNode): ILayoutNode => ({ id, width: height, height: width });
+const turnPlaced = (node: IPlacedNode): IPlacedNode => ({ ...turnNode(node), x: node.y, y: node.x });
+const turnPoint = ([x, y]: Point): Point => [y, x];
+
+/** `preferredSize` is the width, or with `right` the height. */
+export function layoutBlocks(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[], preferredSize: number, direction: Direction = 'down'): ILayout {
+	if (direction === 'down') {
+		return layoutDown(nodes, edges, preferredSize, 1.6, verticalGap);
+	}
+	const { nodes: placed, width, height } = layoutDown(nodes.map(turnNode), edges, preferredSize, 1 / 1.6, columnGap);
+	return { nodes: new Map([...placed].map(([id, node]) => [id, turnPlaced(node)])), width: height, height: width };
+}
+
+function layoutDown(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[], preferredWidth: number, shape: number, layerGap: number): ILayout {
 	const byId = new Map(nodes.map(node => [node.id, node]));
 	const down = new Map<string, string[]>(nodes.map(node => [node.id, []]));
 	const up = new Map<string, string[]>(nodes.map(node => [node.id, []]));
@@ -56,11 +75,11 @@ export function layoutBlocks(nodes: readonly ILayoutNode[], edges: readonly ILay
 	}
 
 	const placed = new Map<string, IPlacedNode>();
-	const groups = connectedGroups(nodes, down, up).map(group => layoutGroup(group, down, up));
+	const groups = connectedGroups(nodes, down, up).map(group => layoutGroup(group, down, up, layerGap));
 	// Groups with connections first; what stands alone fills the rows after them.
 	const ordered = [...groups.filter(group => group.boxes.length > 1), ...groups.filter(group => group.boxes.length === 1)];
 	const area = ordered.reduce((sum, group) => sum + (group.width + groupGap) * (group.height + groupGap), 0);
-	const limit = Math.max(preferredWidth, Math.sqrt(area * 1.6), ...ordered.map(group => group.width));
+	const limit = Math.max(preferredWidth, Math.sqrt(area * shape), ...ordered.map(group => group.width));
 	let x = 0;
 	let y = 0;
 	let rowHeight = 0;
@@ -85,7 +104,7 @@ export function layoutBlocks(nodes: readonly ILayoutNode[], edges: readonly ILay
 export const inset = { top: 40, side: 16, bottom: 16 };
 
 /** Places blocks that can have blocks in them. All positions count from the corner of the diagram. `edges` are between blocks at any depth. */
-export function layoutNested(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], preferredWidth: number): ILayout {
+export function layoutNested(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], preferredSize: number, direction: Direction = 'down'): ILayout {
 	const parents = new Map<string, string>();
 	const register = (ids: readonly string[]) => ids.forEach(id => {
 		const children = childrenOf(id);
@@ -117,7 +136,7 @@ export function layoutNested(tops: readonly string[], childrenOf: (id: string) =
 		}
 	}
 	const inner = new Map<string, ILayout>();
-	const arrange = (ids: readonly string[], around: string | undefined, width: number): ILayout => layoutBlocks(ids.map(id => {
+	const arrange = (ids: readonly string[], around: string | undefined, size: number): ILayout => layoutBlocks(ids.map(id => {
 		const children = childrenOf(id);
 		const own = sizeOf(id);
 		if (!children) {
@@ -126,8 +145,8 @@ export function layoutNested(tops: readonly string[], childrenOf: (id: string) =
 		const layout = arrange(children, id, 0);
 		inner.set(id, layout);
 		return { id, width: Math.max(own.width, layout.width + 2 * inset.side), height: inset.top + layout.height + inset.bottom };
-	}), lifted.get(around) ?? [], width);
-	const outer = arrange(tops, undefined, preferredWidth);
+	}), lifted.get(around) ?? [], size, direction);
+	const outer = arrange(tops, undefined, preferredSize);
 	const nodes = new Map<string, IPlacedNode>();
 	const put = (layout: ILayout, x: number, y: number) => {
 		for (const node of layout.nodes.values()) {
@@ -208,7 +227,7 @@ function layersOf(group: readonly ILayoutNode[], down: Map<string, string[]>, up
 	return layers;
 }
 
-function layoutGroup(group: readonly ILayoutNode[], down: Map<string, string[]>, up: Map<string, string[]>): { boxes: IBox[]; width: number; height: number } {
+function layoutGroup(group: readonly ILayoutNode[], down: Map<string, string[]>, up: Map<string, string[]>, layerGap: number): { boxes: IBox[]; width: number; height: number } {
 	const layerOf = layersOf(group, down, up);
 	const layers: IBox[][] = [];
 	for (const node of group) {
@@ -238,13 +257,13 @@ function layoutGroup(group: readonly ILayoutNode[], down: Map<string, string[]>,
 	let y = 0;
 	for (const row of rows) {
 		row.forEach(box => box.y = y);
-		y += Math.max(...row.map(box => box.height)) + verticalGap;
+		y += Math.max(...row.map(box => box.height)) + layerGap;
 	}
 	const all = [...boxes.values()];
 	const left = all.reduce((min, box) => Math.min(min, box.x - box.width / 2), Infinity);
 	const right = all.reduce((max, box) => Math.max(max, box.x + box.width / 2), -Infinity);
 	all.forEach(box => box.x -= left);
-	return { boxes: all, width: right - left, height: y - verticalGap };
+	return { boxes: all, width: right - left, height: y - layerGap };
 }
 
 function mean(boxes: readonly IBox[]): number | undefined {
@@ -320,7 +339,10 @@ type Side = 'top' | 'bottom' | 'left' | 'right';
 const portGap = 26;
 
 /** The ways of lines between blocks. The ends at one side of a block are spread over it, so that lines do not cover each other. */
-export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<string, IPlacedNode>): IRoute[] {
+export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<string, IPlacedNode>, direction: Direction = 'down'): IRoute[] {
+	if (direction === 'right') {
+		return routeLines(lines, new Map([...places].map(([id, place]) => [id, turnPlaced(place)]))).map(({ points, label }) => ({ points: points.map(turnPoint), label: turnPoint(label) }));
+	}
 	interface IEnd { readonly place: IPlacedNode; readonly side: Side; readonly other: IPlacedNode; at: number }
 	const sides = new Map<string, IEnd[]>();
 	const end = (place: IPlacedNode, side: Side, other: IPlacedNode): IEnd => {
@@ -389,4 +411,28 @@ export function routeRows(from: IPlacedNode, fromY: number, to: IPlacedNode, toY
 	const between = to.y > from.y + from.height ? to.y - gap : to.y + to.height < from.y ? to.y + to.height + gap : undefined;
 	return between === undefined ? [[out, start], [into + inSide * gap, start], [into + inSide * gap, stop], [into, stop]]
 		: [[out, start], [out + outSide * gap, start], [out + outSide * gap, between], [into + inSide * gap, between], [into + inSide * gap, stop], [into, stop]];
+}
+
+/** The same for blocks that are placed to the right. Columns in between are crossed where none of `obstacles` is, if there is such a place. */
+export function routeAcross(from: IPlacedNode, fromY: number, to: IPlacedNode, toY: number, index: number, obstacles: readonly IPlacedNode[]): Point[] {
+	const gap = 14 + index % 4 * 5;
+	const [start, stop] = [from.y + fromY, to.y + toY];
+	const isRight = to.x >= from.x + from.width;
+	const isLeft = to.x + to.width <= from.x;
+	if (!isRight && !isLeft) {
+		// In the same column: around its side.
+		const side = Math.max(from.x + from.width, to.x + to.width) + gap;
+		return [[from.x + from.width, start], [side, start], [side, stop], [to.x + to.width, stop]];
+	}
+	const [out, into] = isRight ? [from.x + from.width, to.x] : [from.x, to.x + to.width];
+	const sign = isRight ? 1 : -1;
+	const [a, b] = [out + sign * gap, into - sign * gap];
+	const [left, right] = [Math.min(a, b), Math.max(a, b)];
+	const between = obstacles.filter(box => box !== from && box !== to && box.x < right && box.x + box.width > left);
+	const isFree = (y: number) => !between.some(box => box.y - 4 < y && y < box.y + box.height + 4);
+	const away = 8 + index % 4 * 4;
+	const cost = (y: number) => Math.abs(y - start) + Math.abs(y - stop);
+	const across = [stop, start, ...between.flatMap(box => [box.y - away, box.y + box.height + away])].filter(isFree).sort((x, y) => cost(x) - cost(y))[0] ?? stop;
+	const points: Point[] = [[out, start], [a, start], [a, across], [b, across], [b, stop], [into, stop]];
+	return points.filter((point, at) => !at || point[0] !== points[at - 1][0] || point[1] !== points[at - 1][1]);
 }

@@ -29,7 +29,7 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { ILayout, IPlacedNode, IRoute, layoutNested, Point, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { Direction, ILayout, IPlacedNode, IRoute, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
 import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
@@ -52,6 +52,9 @@ const relationLayer = 1000;
 const blockLayer = 1001;
 const selectionLayer = 1002;
 const relationsKey = 'coreView.showsRelations';
+const directionKey = 'coreView.direction';
+/** The height that a closed block has for each line at its side. */
+const lineHeight = 18;
 
 interface ILine {
 	readonly kind: 'call' | 'has' | 'inherits';
@@ -93,6 +96,7 @@ export class CoreViewPane extends EditorPane {
 	/** The class or function whose calls are shown one by one. */
 	private _selected: { readonly node: string; readonly member?: string } | undefined;
 	private _showsRelations: boolean;
+	private _direction: Direction;
 	private readonly _allMembers = new Set<string>();
 	private readonly _heights = new Map<string, number>();
 
@@ -131,6 +135,7 @@ export class CoreViewPane extends EditorPane {
 	) {
 		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
+		this._direction = _storageService.get(directionKey, StorageScope.PROFILE) === 'down' ? 'down' : 'right';
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
@@ -449,24 +454,36 @@ export class CoreViewPane extends EditorPane {
 		const before = this._layout;
 		const zoom = this._zoom.get();
 		// By all calls, so that the blocks stay where they are when something is selected.
+		const direction = this._direction;
+		const allCalls = callLines(graph.calls.map(call => ({ ...call, change: undefined })), structure, shownFor);
+		const outgoing = groupByShown(allCalls, ({ from }) => from);
+		const incoming = groupByShown(allCalls, ({ to }) => to);
+		const sizeOfContainer = (id: string) => direction === 'down' ? containerSize : {
+			width: containerSize.width,
+			height: Math.max(containerSize.height, (Math.max(outgoing.get(id)?.length ?? 0, incoming.get(id)?.length ?? 0) + 1) * lineHeight),
+		};
 		this._layout = layoutNested(
 			structure.tops,
 			id => this._open.has(id) ? structure.containers.get(id)?.children : undefined,
-			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : containerSize,
-			callLines(graph.calls.map(call => ({ ...call, change: undefined })), structure, shownFor),
-			this._dimension.width / zoom - 2 * margin,
+			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : sizeOfContainer(id),
+			allCalls,
+			(direction === 'down' ? this._dimension.width : this._scroller.clientHeight) / zoom - 2 * margin,
+			direction,
 		);
 		const relations = this._showsRelations ? graph.edges.filter(edge => this._blocks.has(edge.from) && this._blocks.has(edge.to)) : [];
 		// What changes is over the rest.
 		const calls = callLines(rest, structure, shownFor).sort((a, b) => Number(!!a.change) - Number(!!b.change));
-		const routes = routeLines([...calls, ...relations], this._layout.nodes);
+		const routes = routeLines([...calls, ...relations], this._layout.nodes, direction);
 		this._lines = [
 			...calls.map(({ from, count, change }, index): ILine => ({ kind: 'call', route: routes[index], label: `${change === 'added' ? '+' : change === 'removed' ? '\u2212' : ''}${count}`, change, depth: structure.depthOf(from) })),
 			...relations.map(({ kind, label }, index): ILine => ({ kind, route: routes[calls.length + index], label, depth: relationDepth })),
 		];
+		const obstacles = [...this._layout.nodes.values()].filter(({ id }) => !this._open.has(id));
 		this._selectedLines = single.map(({ from, to, fromMember, toMember, change }, index) => {
 			const row = (id: string, member: string | undefined) => this._blocks.has(id) ? rowOf(this._blocks.get(id)!, member) : 20;
-			return { points: routeRows(this._layout.nodes.get(from)!, row(from, fromMember), this._layout.nodes.get(to)!, row(to, toMember), index), change };
+			const [start, stop] = [this._layout.nodes.get(from)!, this._layout.nodes.get(to)!];
+			const [startRow, stopRow] = [row(from, fromMember), row(to, toMember)];
+			return { points: direction === 'down' ? routeRows(start, startRow, stop, stopRow, index) : routeAcross(start, startRow, stop, stopRow, index, obstacles), change };
 		});
 		const depth = Math.max(0, ...this._lines.map(line => line.depth === relationDepth ? 0 : line.depth));
 		while (this._svgs.length <= depth + 1) {
@@ -775,6 +792,12 @@ export class CoreViewPane extends EditorPane {
 					this._schedule();
 				}, store, this._hoverService).disabled = !this._isChosen;
 			}
+			const isDown = this._direction === 'down';
+			iconButton(depth, isDown ? Codicon.arrowDown : Codicon.arrowRight, isDown ? localize('goRight', "Arrange from Left to Right") : localize('goDown', "Arrange from Top to Bottom"), () => {
+				this._direction = isDown ? 'right' : 'down';
+				this._storageService.store(directionKey, this._direction, StorageScope.PROFILE, StorageTarget.USER);
+				this._schedule();
+			}, store, this._hoverService);
 			const relations = addButton(append(this._toolbar, $('.core-view-group')), 'text.toggle', localize('relations', "Class Relations"), localize('relationsTip', "Show which classes hold (diamond) and extend (triangle) others"), () => {
 				this._showsRelations = !this._showsRelations;
 				this._storageService.store(relationsKey, this._showsRelations, StorageScope.PROFILE, StorageTarget.USER);

@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { columnCount, fillColumns, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
-import { layoutBlocks, layoutNested, routeLines, routeRows } from '../../common/coreViewLayout.js';
+import { layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
 import { editedSymbols, withChanges } from '../../common/structureChanges.js';
 import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
@@ -197,6 +197,21 @@ suite('Structure view', () => {
 			assert.deepStrictEqual(routes.map(({ points }) => [points[0], points[points.length - 1]]), [
 				[[37, 50], [37, 200]], [[300, 225], [100, 225]], [[63, 200], [63, 50]], [[400, 225], [600, 225]],
 			]);
+		});
+
+		test('to the right: what is called is at the right, and lines cross a column between the blocks', () => {
+			const size = { width: 100, height: 60 };
+			const layout = layoutBlocks([{ id: 'a', ...size }, { id: 'b', ...size }, { id: 'c', ...size }], [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'a', to: 'c' }], 500, 'right');
+			const [a, b, c] = ['a', 'b', 'c'].map(id => layout.nodes.get(id)!);
+			const across = routeAcross(a, 30, c, 30, 0, [a, b, c]);
+			assert.deepStrictEqual({
+				size: [layout.width, layout.height],
+				x: [a.x, b.x, c.x],
+				line: routeLines([{ from: 'a', to: 'b' }], layout.nodes, 'right')[0].points,
+				ends: [across[0], across.at(-1)],
+				isFree: across.every(([x, y]) => x <= b.x || x >= b.x + b.width || y <= b.y || y >= b.y + b.height),
+				between: across.slice(1, -1).some(([, y]) => y < b.y || y > b.y + b.height),
+			}, { size: [444, 60], x: [0, 172, 344], line: [[100, 30], [172, 30]], ends: [[100, 30], [344, 30]], isFree: true, between: true });
 		});
 
 		test('lines between rows go around the blocks in between', () => {

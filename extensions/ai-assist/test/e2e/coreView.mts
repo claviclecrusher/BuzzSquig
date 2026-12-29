@@ -248,6 +248,11 @@ const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Func
 const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
 const button = (name: string) => core.getByRole('button', { name, exact: true });
 const names = async () => (await core.locator('.core-block-header .name').allInnerTexts()).sort();
+/** Blocks far outside of the visible part are not there. */
+const fit = async () => {
+	await button('Fit Into the Window').click();
+	await sleep(300);
+};
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
 function check(actual: unknown, expected: unknown, what: string): void {
@@ -335,6 +340,16 @@ const steps: Record<string, () => Promise<void>> = {
 		await container('train.py').locator('.core-container-subtitle').click();
 		await functionsOf('train.py').waitFor();
 	},
+	async 'change the direction'() {
+		await button('Fold All').click();
+		await shows([]);
+		const isAfter = async (axis: 'x' | 'y') => (await container('model.py').boundingBox())![axis] > (await container('train.py').boundingBox())![axis] + 50;
+		check([await isAfter('x'), await isAfter('y')], [true, false], 'what is called is at the right');
+		await button('Arrange from Top to Bottom').click();
+		await editor.until('or below', async () => await isAfter('y') && !await isAfter('x'), soon);
+		await button('Arrange from Left to Right').click();
+		await editor.until('and back', async () => await isAfter('x'), soon);
+	},
 	async 'calls of a function and relations of classes'() {
 		await button('Unfold only model.py').click();
 		await shows(everything);
@@ -393,6 +408,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('chat panel', async () => !!await chat());
 		await send('Try SiLU');
 		await editor.until('two AI changes', async () => (await core.locator('.review .count').innerText()) === '2 AI changes', 2 * soon);
+		await fit();
 		await block('MLP').locator('.core-region').waitFor();
 		check(await container('train.py').locator('.tag.ai').innerText(), '1 AI', 'a closed block says that there is a change');
 		await picture('5-ai-changes');
@@ -418,8 +434,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await nothing();
 		await button('Unfold only model.py').click().catch(() => { });
 		await send('Use flash attention');
-		// Blocks far outside of the visible part are not there.
-		await editor.until('added, removed and edited', async () => await button('Fit Into the Window').click().then(() => true) && JSON.stringify([await colored('added'), await colored('removed'), await colored('edited')]) === JSON.stringify([['RMSNorm', 'crop'], ['LayerNorm'], ['Block', 'GPT', '__init__', '__init__']]), 2 * soon);
+		await editor.until('added, removed and edited', async () => await fit().then(() => true) && JSON.stringify([await colored('added'), await colored('removed'), await colored('edited')]) === JSON.stringify([['RMSNorm', 'crop'], ['LayerNorm'], ['Block', 'GPT', '__init__', '__init__']]), 2 * soon);
 		check([await lines('added'), await lines('removed')], [true, true], 'arrows');
 		await block('LayerNorm').locator('.core-region .ai-review-hunk-buttons').first().waitFor();
 		await picture('5-structure');
@@ -434,7 +449,7 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await names(), everything.filter(name => name !== 'LayerNorm').sort(), 'only what was accepted is different');
 		write('model.py', before!);
 		await shows(everything);
-		await core.getByRole('button', { name: 'Reset Zoom' }).click();
+		await fit();
 	},
 	async 'let the AI mark code'() {
 		await send('Mark the important code');
@@ -453,7 +468,9 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'a new file is shown once git has it'() {
 		write('scratch.py', 'class Scratch:\n    pass\n');
 		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
+		await fit();
 		await button('Unfold scratch.py').click();
+		await fit();
 		await block('Scratch').waitFor();
 		await sleep(1500);
 		check(await core.locator('.tag.own').count(), 0, 'its code is not shown');
