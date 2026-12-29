@@ -5,6 +5,7 @@ import SSHConfig, { Directive, Line, Section } from 'ssh-config';
 import * as vscode from 'vscode';
 import { exists as fileExists, normalizeToSlash, untildify } from '../common/files';
 import { isWindows } from '../common/platform';
+import SSHDestination from './sshDestination';
 
 export type HostConfiguration = {
     // Only a few directives might return an array
@@ -25,6 +26,12 @@ export type HostConfiguration = {
     DynamicForward?: string[];
     CertificateFile?: string[];
 } & Record<string, string>;
+
+/** A host of the SSH configuration and where it leads to. */
+export interface ConfiguredServer {
+    readonly name: string;
+    readonly address: string;
+}
 
 const systemSSHConfig = isWindows ? path.resolve(process.env.ALLUSERSPROFILE || 'C:\\ProgramData', 'ssh\\ssh_config') : '/etc/ssh/ssh_config';
 export const defaultSSHConfigPath = path.resolve(os.homedir(), '.ssh/config');
@@ -193,6 +200,21 @@ export default class SSHConfiguration {
         }
 
         return [...hosts.keys()];
+    }
+
+    /**
+     * The hosts the Welcome page shows. Leaves out the ones that log in as `git`, such as GitHub: they have no shell
+     * to connect to. Commands of `Match exec` are not run just to show the page.
+     */
+    getServers(): ConfiguredServer[] {
+        return this.getAllConfiguredHosts()
+            .map(name => ({ name, config: this.sshConfig.compute(name, { matchExec: false }) as HostConfiguration }))
+            .filter(({ config }) => config.User !== 'git')
+            .map(({ name, config }) => {
+                const hostname = config.HostName ? SSHConfiguration.interpolate(config.HostName, { '%': '%', 'h': name }) : name;
+                const port = config.Port ? parseInt(config.Port, 10) : 22;
+                return { name, address: new SSHDestination(hostname, config.User, port === 22 ? undefined : port).toString() };
+            });
     }
 
     getHostConfiguration(host: string): HostConfiguration {

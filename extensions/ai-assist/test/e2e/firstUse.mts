@@ -298,6 +298,37 @@ const steps: Record<string, () => Promise<void>> = {
 		await picture('recent-servers');
 		await app.close();
 	},
+	async 'a server of the SSH configuration'() {
+		const config = path.join(home, '.ssh', 'config');
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, [
+			'Host github.com', '  User git',
+			'Host test-server', '  HostName 127.0.0.1', `  Port ${options.port}`, `  User ${options.user}`, '  PreferredAuthentications password,keyboard-interactive',
+			'Host gpu-*', '  User other',
+		].join('\n'));
+		try {
+			await launch('server-tiles');
+			const tiles = page.locator('.gettingStartedContainer .server');
+			await until('one tile, for the server', async () => (await tiles.allInnerTexts()).map(text => text.trim().split(/\s+/).join(' ')).join() === `test-server ${address}`, 40_000);
+			await picture('server-tiles');
+			await tiles.click();
+			await until('password prompt or question about the unknown server', async () => await password().isVisible() || await dialog().isVisible(), 60_000);
+			if (await dialog().isVisible()) {
+				await button('Connect').click();
+			}
+			await until('password prompt', () => password().isVisible());
+			await answer(password(), options.password);
+			await until('connected', async () => /test-server/.test(await status()) && !/Opening/.test(await status()), 150_000);
+			await sleep(5000);
+			await picture('connected-without-a-folder');
+			if (await input().isVisible() || await files().count()) {
+				throw new Error('It opened a folder or asks for one');
+			}
+			await app.close();
+		} finally {
+			fs.rmSync(config);
+		}
+	},
 	async 'no such server'() {
 		await launch('no-server');
 		await connectTo('me@no-such-server.invalid');
@@ -332,8 +363,8 @@ const steps: Record<string, () => Promise<void>> = {
 
 let failed = false;
 for (const [name, step] of Object.entries(steps)) {
-	// The steps on the way build on each other; the last two stand alone.
-	const isAlone = name === 'no such server' || name === 'a wrong password';
+	// The steps on the way build on each other; the last three stand alone.
+	const isAlone = ['a server of the SSH configuration', 'no such server', 'a wrong password'].includes(name);
 	if (options.part && isAlone !== (options.part === 'errors')) {
 		continue;
 	}
