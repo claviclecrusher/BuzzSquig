@@ -12,14 +12,14 @@
 // With an SSH server the test writes ~/ai-assist-e2e and appends to ~/.profile of the user there: use one made
 // for the test. Playwright has to be resolvable (NODE_PATH works).
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { Frame, Locator } from 'playwright-core';
-import { Editor, Relay, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import { Editor, Relay, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
+import { chatOf, check, projectFolder, sshSettings, sshTo } from './shared.mts';
 
 const { values: options } = parseArgs({
 	options: {
@@ -54,44 +54,14 @@ const files: Record<string, string> = {
 };
 const renamed = (text: string) => text.replace('greet(name)', 'hello(name)').replace('{ greet }', '{ hello }');
 
-function ssh(command: string, input?: string): string {
-	return execFileSync('ssh', ['-i', path.resolve(options.key!), '-p', options.port!, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${path.join(out, 'known_hosts_of_the_test')}`, '-o', 'LogLevel=ERROR',
-		`${options.user}@127.0.0.1`, command], { input: input ?? '', encoding: 'utf8' });
-}
-
+const ssh = sshTo(options, out);
 const root = isRemote ? `/home/${options.user}/ai-assist-e2e/${project}` : path.join(out, project);
 
-function write(relative: string, text: string): void {
-	if (isRemote) {
-		ssh(`mkdir -p "$(dirname '${root}/${relative}')" && cat > '${root}/${relative}'`, text);
-	} else {
-		fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
-		fs.writeFileSync(path.join(root, relative), text);
-	}
-}
-
-/** What is on the disk, or undefined without a file. */
-function read(relative: string): string | undefined {
-	if (isRemote) {
-		const text = ssh(`if [ -e '${root}/${relative}' ]; then echo -n x; cat '${root}/${relative}'; fi`);
-		return text ? text.slice(1) : undefined;
-	}
-	return fs.existsSync(path.join(root, relative)) ? fs.readFileSync(path.join(root, relative), 'utf8') : undefined;
-}
+const { read, write, git } = projectFolder(root, isRemote ? ssh : undefined);
 
 /** The source of the cells on the disk. */
 function cells(): string[] {
 	return (JSON.parse(read(notebook)!) as { cells: { source: string | string[] }[] }).cells.map(({ source }) => [source].flat().join(''));
-}
-
-/** Runs git in the folder. */
-function git(...args: string[]): void {
-	const all = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args];
-	if (isRemote) {
-		ssh(`cd '${root}' && git ${all.map(arg => `'${arg}'`).join(' ')}`);
-	} else {
-		execFileSync('git', all, { cwd: root });
-	}
 }
 
 // --- the model
@@ -188,15 +158,7 @@ const settings: Record<string, unknown> = {};
 if (isRemote) {
 	relay = new Relay(Number(options.port));
 	await relay.start();
-	const downloads = await startDownloads(options.server!);
-	const config = path.join(out, 'ssh_config');
-	fs.writeFileSync(config, `Host ai-host\n  HostName 127.0.0.1\n  Port ${relay.port}\n  User ${options.user}\n  IdentityFile ${path.resolve(options.key!)}\n  IdentitiesOnly yes\n`);
-	Object.assign(settings, {
-		'remote.SSH.configFile': config,
-		'remote.SSH.serverDownloadUrlTemplate': `${downloads}/server/\${commit}/\${os}-\${arch}.tar.gz`,
-		'remote.SSH.verifyUnknownHosts': 'accept',
-		'remote.SSH.serverInstallPath': { '*': '~/.ssh-e2e/ai' },
-	});
+	Object.assign(settings, await sshSettings('ai-host', 'ai', { ...options, port: String(relay.port) }, options.server!, out));
 	folder = `vscode-remote://ssh-remote+ai-host${encodeURI(root)}`;
 	// Requests to the model leave from the server.
 	ssh(`pkill -u "$(id -u)" -f '[.]ssh-e2e/ai/' ; rm -rf ~/ai-assist-e2e; echo 'export ANTHROPIC_BASE_URL=${mock.url}' >> ~/.profile`);
@@ -211,14 +173,6 @@ git('add', 'src');
 git('commit', '-q', '-m', 'Start');
 git('add', 'README.md');
 
-function check(actual: unknown, expected: unknown, what: string): void {
-	const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];
-	if (a !== b) {
-		throw new Error(`${what}\n    is        ${a}\n    should be ${b}`);
-	}
-	console.log(`  ${what}`);
-}
-
 class Assistant {
 	readonly editor: Editor;
 
@@ -226,14 +180,8 @@ class Assistant {
 		this.editor = editor;
 	}
 
-	/** The page of the chat panel. */
-	async chat(): Promise<Frame> {
-		for (const frame of this.editor.page.frames()) {
-			if (await frame.locator('.composer textarea').count().catch(() => 0)) {
-				return frame;
-			}
-		}
-		throw new Error('The chat panel is not there');
+	chat(): Promise<Frame> {
+		return chatOf(this.editor.page);
 	}
 
 	async command(name: string): Promise<void> {
@@ -643,6 +591,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.picture('connector-key');
 
 		await assistant.command('AI Assist: New Chat');
+		// A message sent before that would go to the chat that is being left.
+		await editor.until('the new chat', async () => (await assistant.chat()).locator('.messages .empty').isVisible());
 		const model = (await assistant.chat()).locator('.select.model select');
 		await editor.until('the chat uses its Opus model', async () => await model.inputValue() === 'connector:connector-opus', 20_000);
 		await assistant.send('Write with tabs');

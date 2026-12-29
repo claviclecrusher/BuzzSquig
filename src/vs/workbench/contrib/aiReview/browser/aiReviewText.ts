@@ -164,3 +164,7 @@ export function rangesOf(texts: readonly string[], separator: string): OffsetRan
 		return range;
 	});
 }
+
+export function normalizeEol(text: string): string {
+	return text.replace(/\r\n/g, '\n');
+}

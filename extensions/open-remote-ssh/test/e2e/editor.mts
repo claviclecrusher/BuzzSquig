@@ -17,6 +17,18 @@ const { _electron }: typeof import('playwright-core') = createRequire(import.met
 
 export const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** Waits until `condition` holds; an error in it counts as not yet. */
+export async function until(what: string, condition: () => Promise<boolean>, timeout = 30_000): Promise<void> {
+	const start = Date.now();
+	while (!await condition().catch(() => false)) {
+		if (Date.now() - start > timeout) {
+			throw new Error(`Not within ${timeout / 1000} s: ${what}`);
+		}
+		await sleep(250);
+	}
+	console.log(`  ${what} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
+}
+
 /** Forwards connections to the SSH server, and can cut them, stop their data, or refuse new ones. */
 export class Relay {
 	private readonly links = new Set<{ client: net.Socket; target: net.Socket; dead: boolean }>();
@@ -144,15 +156,8 @@ export class Editor {
 		return new Editor(name, options.out, app, await app.firstWindow());
 	}
 
-	async until(what: string, condition: () => Promise<boolean>, timeout = 60_000): Promise<void> {
-		const start = Date.now();
-		while (!await condition().catch(() => false)) {
-			if (Date.now() - start > timeout) {
-				throw new Error(`Not within ${timeout / 1000} s: ${what}`);
-			}
-			await sleep(250);
-		}
-		console.log(`  ${what} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
+	until(what: string, condition: () => Promise<boolean>, timeout = 60_000): Promise<void> {
+		return until(what, condition, timeout);
 	}
 
 	status(): Promise<string> {

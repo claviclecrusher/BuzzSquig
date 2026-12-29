@@ -6,27 +6,20 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { BackgroundCommands, describeBackground } from './background';
-import { maxCommandSeconds, runCommand } from './commands';
-import { ToolDefinition, ToolInput, ToolOutcome } from './model';
+import { runCommand } from './commands';
+import { Mark, Marks } from './marks';
+import { ToolInput, ToolOutcome } from './model';
 import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
-import { Mode, planName, tempPath } from './modes';
+import { planName, tempPath } from './modes';
 import { EditResult, PendingEdits } from './pendingEdits';
 import { protectedReason } from './protectedFiles';
 import { exists, tempFolder, writeTempFile } from './tempFiles';
 import { findUnique, keepEnds, numberedLines } from './textEdits';
+import { defaultOutputLines, maxLineLength, maxOutputLines, maxReadLines, maxWaitSeconds } from './toolDefinitions';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
 // editor reports, highlights, edits that wait for review, commands, and the questions and files of a plan.
-// The mode decides which of them the model has.
-
-/** A place the model highlighted for the user. */
-export interface Mark {
-	readonly uri: vscode.Uri;
-	readonly path: string;
-	readonly startLine: number;
-	readonly endLine: number;
-	readonly note: string;
-}
+// What the model is told about them is in toolDefinitions.ts.
 
 /** What one answer did, for the chat panel to show. */
 export interface ToolLog {
@@ -78,354 +71,24 @@ export interface ToolCall {
 	hasMessage(): boolean;
 }
 
-const maxReadLines = 2000;
 /** Longest text of one read. Data files can have lines that alone would fill the conversation. */
 const maxReadLength = 120_000;
-const maxLineLength = 2000;
 const maxListed = 500;
-/** What fits in a line next to a change. */
-const reasonLength = 80;
 const maxHits = 200;
 const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
 const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**', '**/.nazar/symbols/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
 
-const defaultOutputLines = 50;
-const maxOutputLines = 1000;
 /** Longest output of a background command in one look. */
 const maxOutputLength = 30_000;
-const maxWaitSeconds = 600;
 /** What a background command gets to fail at once, for example over a missing file. */
 const firstLookSeconds = 4;
-
-const readTools: ToolDefinition[] = [
-	{
-		name: 'list_files',
-		description: 'List files of the workspace, as paths relative to it. Files the project ignores (.gitignore) are left out.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				pattern: { type: 'string', description: 'Glob such as "src/**/*.ts". Default: every file.' },
-			},
-			required: [],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'read_file',
-		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file. A notebook (.ipynb) comes as numbered cells with their lines and the text they printed, not as JSON; start_line and end_line then count cells.`,
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path relative to the workspace.' },
-				start_line: { type: 'integer', description: 'First line, from 1. Default 1.' },
-				end_line: { type: 'integer', description: 'Last line, inclusive. Default: the end of the file.' },
-			},
-			required: ['path'],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'search',
-		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched. In notebooks (.ipynb) it finds lines of the JSON; use read_file to see the cells.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				query: { type: 'string', description: 'Text to find, or a regular expression (ripgrep syntax) when is_regex is true.' },
-				is_regex: { type: 'boolean', description: 'Treat query as a regular expression. Default false.' },
-				include: { type: 'string', description: 'Glob of the files to search, such as "**/*.py". Default: every file.' },
-			},
-			required: ['query'],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'find_symbols',
-		description: 'Look up classes, methods and top-level functions of the project by name, or list those of a file or folder: where each is, its parameters, what a class extends and which classes its fields hold. For a class with exactly the name it also tells which classes extend and hold it. Quicker than search for finding a definition or how classes relate. Covers Python, JavaScript, TypeScript, C, C++, Java, Go and Rust as saved on disk. Classes are matched by name, so a relation can be missing; a base class of another file of the project has that file in parentheses.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				query: { type: 'string', description: 'The name or a part of it, such as "GPT" or "GPT.forward". Leave it out to list everything in path.' },
-				path: { type: 'string', description: 'Only symbols of this file or folder.' },
-			},
-			required: [],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'get_problems',
-		description: 'The errors and warnings the editor reports (compilers, type checkers, linters), for one file or for the whole workspace. Use it after edits to see whether they introduced problems.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'File to report on. Default: every file with problems.' },
-			},
-			required: [],
-			additionalProperties: false,
-		},
-	},
-];
-
-/** Comes last, when the model has written the change. */
-const reasonProperty = {
-	type: 'string' as const,
-	description: `Why this change, for the user, who reads it in a bubble next to the change while deciding about it. One short line in plain text, at most about ${reasonLength} characters, in the language the user writes in. Say why it is needed or what goes wrong without it, not what the change does: the user sees that. It is not part of the file and does not take the place of a code comment.`,
-};
-
-const editTools: ToolDefinition[] = [
-	{
-		name: 'propose_edit',
-		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace. In a notebook (.ipynb) it changes text within one cell; the outputs stay until the cell is run again.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path relative to the workspace.' },
-				find: { type: 'string', description: 'The exact text to replace, copied from read_file without the line numbers. It must occur exactly once in the file: include enough lines to make it unique.' },
-				replace: { type: 'string', description: 'The text to put in its place.' },
-				reason: reasonProperty,
-			},
-			required: ['path', 'find', 'replace', 'reason'],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'create_file',
-		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. The content of a notebook (.ipynb) is its JSON.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path relative to the workspace.' },
-				content: { type: 'string', description: 'The whole content of the file.' },
-				reason: reasonProperty,
-			},
-			required: ['path', 'content', 'reason'],
-			additionalProperties: false,
-		},
-	},
-];
-
-const notebookTools: ToolDefinition[] = [
-	{
-		name: 'insert_cell',
-		description: 'Add a cell to a notebook (.ipynb). The user can reject it, which removes it. The cells after it get the next number.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
-				after_cell: { type: 'integer', description: 'The number of the cell it comes after, from read_file. 0 puts it at the top.' },
-				kind: { type: 'string', description: '"code" or "markdown".' },
-				content: { type: 'string', description: 'The text of the cell.' },
-				reason: reasonProperty,
-			},
-			required: ['path', 'after_cell', 'kind', 'content', 'reason'],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'delete_cell',
-		description: 'Remove a cell from a notebook (.ipynb). Until the user accepts that, the cell stays in its place without text, so the numbers of the others do not change.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
-				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
-				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
-				reason: reasonProperty,
-			},
-			required: ['path', 'cell', 'first_line', 'reason'],
-			additionalProperties: false,
-		},
-	},
-];
-
-const commandTool: ToolDefinition = {
-	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			command: { type: 'string', description: 'The command line.' },
-			background: { type: 'boolean', description: 'Let the command go on in the background. The call returns after a few seconds with a number for check_command and stop_command, and what it printed until then. Default false.' },
-			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}. Not for background commands: they have no limit.` },
-			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
-		},
-		required: ['command'],
-		additionalProperties: false,
-	},
-};
-
-const checkCommandTool: ToolDefinition = {
-	name: 'check_command',
-	description: 'See how a background command is doing: whether it still runs, its exit code, and the end of its output. Commands go on after your answer and over restarts of the editor; the user message lists them. Do not call it again and again to watch a long run: say how it stands and that the user can ask again.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			id: { type: 'integer', description: 'The number of the background command.' },
-			lines: { type: 'integer', description: `How many lines of the end of the output to return. Default ${defaultOutputLines}, at most ${maxOutputLines}.` },
-			wait_seconds: { type: 'integer', description: `Wait up to this long for the command to end before looking. Default 0, at most ${maxWaitSeconds}.` },
-		},
-		required: ['id'],
-		additionalProperties: false,
-	},
-};
-
-const stopCommandTool: ToolDefinition = {
-	name: 'stop_command',
-	description: 'End a background command with everything it started. It gets an interrupt first, as from Ctrl+C, and a few seconds to finish. The user is asked before, unless you started it for the current message.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			id: { type: 'integer', description: 'The number of the background command.' },
-		},
-		required: ['id'],
-		additionalProperties: false,
-	},
-};
-
-const markTool: ToolDefinition = {
-	name: 'mark',
-	description: 'Highlight a range of lines for the user and list it in the chat, with a short note saying why it is relevant. Call it once for each place you found.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			path: { type: 'string', description: 'Path relative to the workspace.' },
-			start_line: { type: 'integer', description: 'First line, from 1.' },
-			end_line: { type: 'integer', description: 'Last line, inclusive.' },
-			note: { type: 'string', description: 'One short sentence: what is here.' },
-		},
-		required: ['path', 'start_line', 'end_line', 'note'],
-		additionalProperties: false,
-	},
-};
-
-const askTool: ToolDefinition = {
-	name: 'ask_user',
-	description: 'Let the user decide one open point of the plan. They see the question with a button for each option, and can also write an answer of their own. The call returns their answer. One call for each point; ask points that do not depend on each other in the same turn.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			question: { type: 'string', description: 'The point to decide, as one short question.' },
-			explanation: { type: 'string', description: 'What is unclear in the request and why it matters here, in one to three sentences, with the places in the code as path:line.' },
-			options: {
-				type: 'array',
-				description: 'Two to four options that exclude each other. The one you recommend comes first.',
-				items: {
-					type: 'object',
-					properties: {
-						label: { type: 'string', description: 'The option in a few words.' },
-						detail: { type: 'string', description: 'What it leads to, in one sentence, with its drawback if it has one. Say here when you recommend it, and why.' },
-					},
-					required: ['label', 'detail'],
-					additionalProperties: false,
-				},
-			},
-		},
-		required: ['question', 'explanation', 'options'],
-		additionalProperties: false,
-	},
-};
-
-const savePlanTool: ToolDefinition = {
-	name: 'save_plan',
-	description: `Save the plan as a Markdown file in ${tempFolder}. It replaces the plan saved before in this conversation, so pass the whole plan each time. The file name comes from the editor.`,
-	input_schema: {
-		type: 'object',
-		properties: {
-			content: { type: 'string', description: 'The whole plan in Markdown.' },
-			new_plan: { type: 'boolean', description: 'True when this is about another request than the plan saved before in this conversation, which then stays as it is. Default false.' },
-		},
-		required: ['content'],
-		additionalProperties: false,
-	},
-};
-
-const tempFileTool: ToolDefinition = {
-	name: 'write_temp_file',
-	description: `Write a temporary file, such as a script to run, into ${tempFolder} in the workspace. It replaces a file of that name. Nothing outside that folder can be written. git ignores the folder.`,
-	input_schema: {
-		type: 'object',
-		properties: {
-			name: { type: 'string', description: `Name of the file, or its path within ${tempFolder}.` },
-			content: { type: 'string', description: 'The whole content of the file.' },
-		},
-		required: ['name', 'content'],
-		additionalProperties: false,
-	},
-};
-
-const importantTool: ToolDefinition = {
-	name: 'mark_important',
-	description: 'Mark a range of lines as important code of the project. The structure view of the editor, a block diagram of the folders, files and classes, and the algorithm view, a list of only such code, always show the code marked there. Only when the user asks for it: to mark, pick or choose important or core code. The user confirms each mark. Call it once for each place, with the lines that matter (at most a function, usually fewer) rather than whole classes.',
-	input_schema: {
-		type: 'object',
-		properties: {
-			path: { type: 'string', description: 'Path relative to the workspace.' },
-			start_line: { type: 'integer', description: 'First line, from 1.' },
-			end_line: { type: 'integer', description: 'Last line, inclusive.' },
-			note: { type: 'string', description: 'A few words on what the code does; shown next to it.' },
-		},
-		required: ['path', 'start_line', 'end_line', 'note'],
-		additionalProperties: false,
-	},
-};
 
 /** The reason of an edit, in one line. An edit without one is made all the same. */
 function reasonOf(input: ToolInput): string | undefined {
 	const reason = typeof input.reason === 'string' ? input.reason.replace(/\s+/g, ' ').trim() : '';
 	return reason || undefined;
-}
-
-/** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
-export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
-	const look = withCommands ? [checkCommandTool] : [];
-	const run = withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [];
-	switch (mode) {
-		case 'ask': return [...readTools, markTool, importantTool, ...look];
-		case 'plan': return [...readTools, askTool, savePlanTool, ...look];
-		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look];
-		case 'run': return [...readTools, tempFileTool, ...run];
-		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, ...run];
-	}
-}
-
-/** Yellow highlights of the places the model marked. */
-export class Marks implements vscode.Disposable {
-
-	private marks: Mark[] = [];
-	private readonly decoration = vscode.window.createTextEditorDecorationType({
-		isWholeLine: true,
-		backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
-		overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.findMatchForeground'),
-		overviewRulerLane: vscode.OverviewRulerLane.Center,
-	});
-	private readonly subscription = vscode.window.onDidChangeVisibleTextEditors(() => this.render());
-
-	dispose(): void {
-		this.decoration.dispose();
-		this.subscription.dispose();
-	}
-
-	add(mark: Mark): void {
-		this.marks.push(mark);
-		this.render();
-	}
-
-	clear(): void {
-		this.marks = [];
-		this.render();
-	}
-
-	private render(): void {
-		for (const editor of vscode.window.visibleTextEditors) {
-			const key = editor.document.uri.toString();
-			const last = editor.document.lineCount - 1;
-			editor.setDecorations(this.decoration, this.marks.filter(mark => mark.uri.toString() === key).map(mark => ({
-				range: new vscode.Range(Math.min(mark.startLine - 1, last), 0, Math.min(mark.endLine - 1, last), 0),
-				hoverMessage: mark.note,
-			})));
-		}
-	}
 }
 
 /** The workspace as the tools see it. */
@@ -733,22 +396,35 @@ export class WorkspaceTools {
 		return lines.join('\n') + (more ? `\n(… and ${more} more)` : '');
 	}
 
-	/** Makes a change to `uri` that the user can go back from, after asking them where that is needed. */
-	private async change(uri: vscode.Uri, text: string, call: ToolCall, make: () => Promise<EditResult>): Promise<EditResult> {
+	/**
+	 * Makes a change to `uri` that waits for review and that the user can go back from, after asking them where
+	 * that is needed. `describe` says what was done.
+	 */
+	private async change(uri: vscode.Uri, text: string, call: ToolCall, make: () => Promise<EditResult>, describe: (lines: { readonly startLine: number; readonly endLine: number }) => string): Promise<ToolOutcome> {
 		const reason = await protectedReason(uri);
 		if (reason && !await call.approve({ kind: 'change', reason, text })) {
-			return { ok: false, message: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
+			return { ok: false, text: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
 		}
 		const didNotChange = await call.willChange(uri);
 		let result: EditResult | undefined;
 		try {
 			result = await make();
-			return result;
 		} finally {
 			if (!result?.ok) {
 				await didNotChange();
 			}
 		}
+		if (!result.ok) {
+			return { ok: false, text: result.message };
+		}
+		this.lastChange = Date.now();
+		const isFirst = !call.log.edited.size;
+		call.log.edited.set(uri.toString(), uri);
+		if (isFirst) {
+			// The others are listed in the chat; opening each would take the user from file to file.
+			await this.pending.reveal(uri, true);
+		}
+		return { ok: true, text: describe(result) };
 	}
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -765,12 +441,8 @@ export class WorkspaceTools {
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		const result = await this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)));
-		if (!result.ok) {
-			return { ok: false, text: result.message };
-		}
-		await this.logEdit(uri, call.log);
-		return { ok: true, text: `Applied to ${this.display(document.uri)} (now lines ${result.startLine}-${result.endLine}). It waits for the user to accept or reject it.` };
+		return this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)),
+			({ startLine, endLine }) => `Applied to ${this.display(document.uri)} (now lines ${startLine}-${endLine}). It waits for the user to accept or reject it.`);
 	}
 
 	private async createFile(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -789,12 +461,8 @@ export class WorkspaceTools {
 			}
 			content = notebook.text;
 		}
-		const result = await this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)));
-		if (!result.ok) {
-			return { ok: false, text: result.message };
-		}
-		await this.logEdit(uri, call.log);
-		return { ok: true, text: `Created ${this.display(uri)}. It waits for the user to accept or reject it.` };
+		return this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)),
+			() => `Created ${this.display(uri)}. It waits for the user to accept or reject it.`);
 	}
 
 	private async insertCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -807,12 +475,8 @@ export class WorkspaceTools {
 		if (after < 0 || after > notebook.cellCount) {
 			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
 		}
-		const result = await this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by, reasonOf(input)));
-		if (!result.ok) {
-			return { ok: false, text: result.message };
-		}
-		await this.logEdit(uri, call.log);
-		return { ok: true, text: `Added as cell ${after + 1} of ${this.display(uri)}; the cells after it moved by one. It waits for the user to accept or reject it.` };
+		return this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by, reasonOf(input)),
+			() => `Added as cell ${after + 1} of ${this.display(uri)}; the cells after it moved by one. It waits for the user to accept or reject it.`);
 	}
 
 	private async deleteCell(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -831,27 +495,10 @@ export class WorkspaceTools {
 			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
 		}
 		const before = notebook.cellCount;
-		const result = await this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by, reasonOf(input)));
-		if (!result.ok) {
-			return { ok: false, text: result.message };
-		}
-		await this.logEdit(uri, call.log);
-		return {
-			ok: true,
-			text: notebook.cellCount < before
+		return this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by, reasonOf(input)),
+			() => notebook.cellCount < before
 				? `Removed cell ${number} of ${this.display(uri)}; the cells after it moved up by one.`
-				: `Cell ${number} of ${this.display(uri)} is empty now and goes away when the user accepts that. The numbers of the other cells stay.`,
-		};
-	}
-
-	/** Shows the first file a request changes. The others are listed in the chat; opening each would take the user from file to file. */
-	private async logEdit(uri: vscode.Uri, log: ToolLog): Promise<void> {
-		this.lastChange = Date.now();
-		const isFirst = !log.edited.size;
-		log.edited.set(uri.toString(), uri);
-		if (isFirst) {
-			await this.pending.reveal(uri, true);
-		}
+				: `Cell ${number} of ${this.display(uri)} is empty now and goes away when the user accepts that. The numbers of the other cells stay.`);
 	}
 
 	private async runCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {

@@ -1,9 +1,8 @@
 // From https://github.com/sanketbajoria/ssh2-promise
 
-import { EventEmitter } from 'events';
 import * as net from 'net';
 import * as fs from 'fs';
-import { Client, ClientChannel, ClientErrorExtensions, ExecOptions, ShellOptions, ConnectConfig } from 'ssh2';
+import { Client, ClientChannel, ClientErrorExtensions, ExecOptions, ConnectConfig } from 'ssh2';
 import { Server } from 'net';
 import socks from 'simple-socks';
 // eslint-disable-next-line no-duplicate-imports
@@ -11,16 +10,6 @@ import type { DestinationInfo, OriginInfo, ConnectionOptionsCallback } from 'sim
 import { isString } from '@zokugun/is-it-type';
 
 export interface SSHConnectConfig extends ConnectConfig {
-    /** Optional Unique ID attached to ssh connection. */
-    uniqueId?: string;
-    /** Automatic retry to connect, after disconnect. Default true */
-    reconnect?: boolean;
-    /** Number of reconnect retry, after disconnect. Default 10 */
-    reconnectTries?: number;
-    /** Delay after which reconnect should be done. Default 5000ms */
-    reconnectDelay?: number;
-    /** Path to private key */
-    identity?: string | Buffer;
     /** Returns whether a prompt waits for the user: that time does not count for `readyTimeout`. */
     isWaitingForUser?: () => boolean;
 }
@@ -39,64 +28,18 @@ export interface SSHTunnelConfig {
     name?: string;
 }
 
-const defaultOptions: Partial<SSHConnectConfig> = {
-    reconnect: false,
-    port: 22,
-    reconnectTries: 3,
-    reconnectDelay: 5000
-};
-
-const SSHConstants = {
-    'CHANNEL': {
-        SSH: 'ssh',
-        TUNNEL: 'tunnel',
-        X11: 'x11'
-    },
-    'STATUS': {
-        BEFORECONNECT: 'beforeconnect',
-        CONNECT: 'connect',
-        BEFOREDISCONNECT: 'beforedisconnect',
-        DISCONNECT: 'disconnect'
-    }
-};
-
-export default class SSHConnection extends EventEmitter {
-    public config: SSHConnectConfig;
+export default class SSHConnection {
 
     private activeTunnels: { [index: string]: SSHTunnelConfig & { server: Server } } = {};
     private __$connectPromise: Promise<SSHConnection> | null = null;
-    private __retries: number = 0;
     private __err: Error & ClientErrorExtensions & { code?: string } | null = null;
     private sshConnection: Client | null = null;
 
-    constructor(options: SSHConnectConfig) {
-        super();
-        this.config = Object.assign({}, defaultOptions, options);
-        this.config.uniqueId = this.config.uniqueId || `${this.config.username}@${this.config.host}`;
-    }
-
-    /**
-      * Emit message on this channel
-      */
-    override emit(channel: string, status: string, payload?: unknown): boolean {
-        super.emit(channel, status, this, payload);
-        return super.emit(`${channel}:${status}`, this, payload);
-    }
-
-    /**
-     * Get shell socket
-     */
-    shell(options: ShellOptions = {}): Promise<ClientChannel> {
-        return this.connect().then(() => {
-            return new Promise<ClientChannel>((resolve, reject) => {
-                this.sshConnection!.shell(options, (err, stream) => err ? reject(err) : resolve(stream));
-            });
-        });
-    }
+    constructor(private readonly config: SSHConnectConfig) { }
 
     /**
      * Start a command and return its channel as soon as it's opened, without
-     * waiting for it to finish. Unlike shell(), no pty is allocated, so there's
+     * waiting for it to finish. No pty is allocated, so there's
      * no local echo of anything written to the channel.
      */
     execChannel(cmd: string, options: ExecOptions = {}): Promise<ClientChannel> {
@@ -210,26 +153,15 @@ export default class SSHConnection extends EventEmitter {
     }
 
     /**
-     * Get a Socks Port
-     */
-    getSocksPort(localPort: number): Promise<number> {
-        return this.addTunnel({ name: '__socksServer', socks: true, localPort: localPort }).then((tunnel) => {
-            return tunnel.localPort!;
-        });
-    }
-
-    /**
      * Close SSH Connection
      */
     close(): Promise<void> {
-        this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.BEFOREDISCONNECT);
         // The connection goes first: a tunnel only finishes closing once the sockets that use it are closed
         const client = this.sshConnection;
         if (client) {
             client.end();
             // Without an answer from the other side (after sleep, or without network) `end` never finishes
             setTimeout(() => client.destroy(), 1000).unref();
-            this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.DISCONNECT);
         }
         return this.closeTunnel();
     }
@@ -237,27 +169,16 @@ export default class SSHConnection extends EventEmitter {
     /**
      * Connect the SSH Connection
      */
-    connect(c?: SSHConnectConfig): Promise<SSHConnection> {
-        this.config = Object.assign(this.config, c);
-        ++this.__retries;
-
+    connect(): Promise<SSHConnection> {
         if (this.__$connectPromise) {
             return this.__$connectPromise;
         }
 
         this.__$connectPromise = new Promise((resolve, reject) => {
-            this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.BEFORECONNECT);
-            if (!this.config || typeof this.config === 'function' || !(this.config.host || this.config.sock) || !this.config.username) {
+            if (!(this.config.host || this.config.sock) || !this.config.username) {
                 reject(`Invalid SSH connection configuration host/username can't be empty`);
                 this.__$connectPromise = null;
                 return;
-            }
-
-            if (this.config.identity) {
-                if (fs.existsSync(this.config.identity)) {
-                    this.config.privateKey = fs.readFileSync(this.config.identity);
-                }
-                delete this.config.identity;
             }
 
             //Start ssh server connection
@@ -265,27 +186,16 @@ export default class SSHConnection extends EventEmitter {
             const stopReadyTimer = this.startReadyTimer(client);
             client.on('ready', () => {
                 stopReadyTimer();
-                this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.CONNECT);
-                this.__retries = 0;
                 this.__err = null;
                 resolve(this);
             }).on('error', (err) => {
-                this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.DISCONNECT, { err: err });
                 // Ending a connection that took too long makes ssh2 report a general error
                 if (this.__err?.level !== 'client-timeout') {
                     this.__err = err;
                 }
             }).on('close', () => {
                 stopReadyTimer();
-                this.emit(SSHConstants.CHANNEL.SSH, SSHConstants.STATUS.DISCONNECT, { err: this.__err });
-                if (this.config.reconnect && this.__retries <= this.config.reconnectTries! && this.__err && this.__err.level !== 'client-authentication' && this.__err.code !== 'ENOTFOUND') {
-                    setTimeout(() => {
-                        this.__$connectPromise = null;
-                        resolve(this.connect());
-                    }, this.config.reconnectDelay);
-                } else {
-                    reject(this.__err ?? new Error('The connection was closed by the SSH server'));
-                }
+                reject(this.__err ?? new Error('The connection was closed by the SSH server'));
             }).connect({ ...this.config, readyTimeout: 0 });
         });
         return this.__$connectPromise;
@@ -317,21 +227,12 @@ export default class SSHConnection extends EventEmitter {
     }
 
     /**
-     * Get existing tunnel by name
-     */
-    getTunnel(name: string) {
-        return this.activeTunnels[name];
-    }
-
-    /**
      * Add new tunnel if not exist
      */
     addTunnel(SSHTunnelConfig: SSHTunnelConfig): Promise<SSHTunnelConfig & { server: Server }> {
         SSHTunnelConfig.name = SSHTunnelConfig.name || `${SSHTunnelConfig.remoteAddr}@${SSHTunnelConfig.remotePort || SSHTunnelConfig.remoteSocketPath}`;
-        this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.BEFORECONNECT, { SSHTunnelConfig: SSHTunnelConfig });
-        if (this.getTunnel(SSHTunnelConfig.name)) {
-            this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.CONNECT, { SSHTunnelConfig: SSHTunnelConfig });
-            return Promise.resolve(this.getTunnel(SSHTunnelConfig.name));
+        if (this.activeTunnels[SSHTunnelConfig.name]) {
+            return Promise.resolve(this.activeTunnels[SSHTunnelConfig.name]);
         } else {
             return new Promise((resolve, reject) => {
                 let server: net.Server;
@@ -340,7 +241,6 @@ export default class SSHConnection extends EventEmitter {
                         connectionOptions: (destination, origin, defaults, callback) => {
                             this.createSshForwardTarget(destination, origin, (err, target) => {
                                 if (err) {
-                                    this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.DISCONNECT, { SSHTunnelConfig: SSHTunnelConfig, err: err });
                                     return callback(err);
                                 }
 
@@ -350,8 +250,6 @@ export default class SSHConnection extends EventEmitter {
                                 });
                             });
                         },
-                    }).on('proxyError', (err: unknown) => {
-                        this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.DISCONNECT, { SSHTunnelConfig: SSHTunnelConfig, err: err });
                     });
                 } else {
                     server = net.createServer()
@@ -367,7 +265,6 @@ export default class SSHConnection extends EventEmitter {
                                 if (SSHTunnelConfig.remotePort) {
                                     this.sshConnection!.forwardOut('127.0.0.1', 0, SSHTunnelConfig.remoteAddr!, SSHTunnelConfig.remotePort!, (err, stream) => {
                                         if (err) {
-                                            this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.DISCONNECT, { SSHTunnelConfig: SSHTunnelConfig, err: err });
                                             socket.destroy();
                                             return;
                                         }
@@ -376,7 +273,6 @@ export default class SSHConnection extends EventEmitter {
                                 } else {
                                     this.sshConnection!.openssh_forwardOutStreamLocal(SSHTunnelConfig.remoteSocketPath!, (err, stream) => {
                                         if (err) {
-                                            this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.DISCONNECT, { SSHTunnelConfig: SSHTunnelConfig, err: err });
                                             socket.destroy();
                                             return;
                                         }
@@ -391,10 +287,8 @@ export default class SSHConnection extends EventEmitter {
                 server.on('listening', () => {
                     SSHTunnelConfig.localPort = (server.address() as net.AddressInfo).port;
                     this.activeTunnels[SSHTunnelConfig.name!] = Object.assign({}, { server }, SSHTunnelConfig);
-                    this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.CONNECT, { SSHTunnelConfig: SSHTunnelConfig });
                     resolve(this.activeTunnels[SSHTunnelConfig.name!]);
                 }).on('error', (err: unknown) => {
-                    this.emit(SSHConstants.CHANNEL.TUNNEL, SSHConstants.STATUS.DISCONNECT, { SSHTunnelConfig: SSHTunnelConfig, err: err });
                     server.close();
                     reject(err);
                     delete this.activeTunnels[SSHTunnelConfig.name!];
@@ -410,17 +304,7 @@ export default class SSHConnection extends EventEmitter {
         if (name && this.activeTunnels[name]) {
             return new Promise((resolve) => {
                 const tunnel = this.activeTunnels[name];
-                this.emit(
-                    SSHConstants.CHANNEL.TUNNEL,
-                    SSHConstants.STATUS.BEFOREDISCONNECT,
-                    { SSHTunnelConfig: tunnel }
-                );
                 tunnel.server.close(() => {
-                    this.emit(
-                        SSHConstants.CHANNEL.TUNNEL,
-                        SSHConstants.STATUS.DISCONNECT,
-                        { SSHTunnelConfig: this.activeTunnels[name] }
-                    );
                     delete this.activeTunnels[name];
                     resolve();
                 });
