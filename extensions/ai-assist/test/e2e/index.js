@@ -791,7 +791,10 @@ exports.run = async () => {
 
 	assert.strictEqual(vscode.workspace.getConfiguration('chat').get('disableAIFeatures'), true, 'the built-in AI features are not off by default');
 
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, completion, localSearch, askMode, planMode, runMode, inlineEdit, commitMessage, symbolMap };
+	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
+	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
+	// another message does not come after one that changes the model.
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

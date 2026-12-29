@@ -491,7 +491,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await box.fill('Say Hi');
 		await box.press('Enter');
 		await assistant.waitsFor(['app.js src +1 −1']);
-		// The change is listed before it is saved.
+		// It is listed before it is saved.
 		await editor.until('the line is rewritten on the disk', async () => read('src/app.js') === before.replace('Hello', 'Hi'), 10_000);
 		// The keys go to the box as long as it is there, a moment longer than the change takes to appear.
 		await box.waitFor({ state: 'detached' });
