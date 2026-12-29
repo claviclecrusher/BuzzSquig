@@ -1,0 +1,16 @@
+name: Install Nazar on Windows
+description: Installs the editor from the folder packages, and Playwright to control it. The program is in EDITOR_EXE.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the editor and Playwright
+      shell: pwsh
+      run: |
+        $setup = Get-ChildItem packages\NazarUserSetup-*.exe | Select-Object -First 1
+        $install = Start-Process -Wait -PassThru $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode', "/DIR=$PWD\editor", "/LOG=$PWD\install.log"
+        if ($install.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "the installer failed: $($install.ExitCode)" }
+        $exe = Get-ChildItem editor\*.exe | Where-Object Name -notmatch 'unins' | Select-Object -First 1
+        npm install --prefix "$env:RUNNER_TEMP\playwright" --ignore-scripts playwright-core@1.61.1
+        "NODE_PATH=$env:RUNNER_TEMP\playwright\node_modules" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "EDITOR_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
