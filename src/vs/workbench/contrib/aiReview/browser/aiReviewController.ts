@@ -190,12 +190,18 @@ export class AiReviewController extends Disposable implements IEditorContributio
 			return;
 		}
 		const { first } = hunkLines(hunk, file.modified);
-		const done = decision === 'accept' ? await this._reviewService.acceptHunk(file, hunk) : await this._reviewService.rejectHunk(file, hunk);
-		if (!done || this.file.get() !== file || !file.hunks.get().length || this._isInCoreView) {
-			return;
+		const goOn = () => {
+			if (this.file.get() !== file || !file.hunks.get().length || this._isInCoreView) {
+				return;
+			}
+			const next = file.hunks.get().find(other => hunkLines(other, file.modified).last >= first) ?? file.hunks.get()[0];
+			this.reveal(next);
+		};
+		if (decision === 'reject') {
+			await this._reviewService.rejectHunk(file, hunk, goOn);
+		} else if (await this._reviewService.acceptHunk(file, hunk)) {
+			goOn();
 		}
-		const next = file.hunks.get().find(other => hunkLines(other, file.modified).last >= first) ?? file.hunks.get()[0];
-		this.reveal(next);
 	}
 
 	// --- the changes in the text

@@ -176,7 +176,11 @@ export interface IAiReviewService {
 
 	/** Accepts one change. Returns false when the file changed since `hunk` was computed. */
 	acceptHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean>;
-	rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean>;
+	/**
+	 * Rejects one change and saves the file, which takes several round trips over SSH. Returns the same as `acceptHunk`.
+	 * `onDidReject` is called before the file is saved, unless that is deleted.
+	 */
+	rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping, onDidReject?: () => void): Promise<boolean>;
 	/** Accepts every change of a file on the disk, or of one cell. */
 	acceptFile(uri: URI): Promise<void>;
 	/** Rejects every change of a file on the disk, or of one cell. Asks first when that deletes a file with changes of the user. */

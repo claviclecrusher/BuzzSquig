@@ -124,8 +124,8 @@ export class Settings {
 
 	/** The provider that needs a key before the chat can start, if any. */
 	async missingKey(): Promise<Provider | undefined> {
-		const choices = await this.choices();
-		return choices.length && this.preferred('chat', choices).provider === 'claude' && !await this.key('claude') && !await this.hasClaudeCredentials() ? 'claude' : undefined;
+		const [choices, key] = await Promise.all([this.choices(), this.key('claude')]);
+		return choices.length && this.preferred('chat', choices).provider === 'claude' && !key && !await this.hasClaudeCredentials() ? 'claude' : undefined;
 	}
 
 	private configured(provider: Provider): string[] {
@@ -191,11 +191,12 @@ export class Settings {
 				out.push({ id: `${provider}:${model}`, provider, model, label: modelLabel(provider, model) });
 			}
 		};
+		// Each key comes from the computer of the user: over SSH, asking for one after the other takes a round trip each.
+		const [openaiKey, local, connector] = await Promise.all([this.key('openai'), this.local(), this.connector()]);
 		add('claude', this.configured('claude'));
-		if (await this.key('openai')) {
+		if (openaiKey) {
 			add('openai', this.configured('openai'));
 		}
-		const [local, connector] = await Promise.all([this.local(), this.connector()]);
 		add('local', local);
 		add('connector', connector);
 		return out;
