@@ -107,7 +107,12 @@ class Parser implements vscode.Disposable {
 
 	dispose(): void {
 		clearTimeout(this.idle);
-		this.worker?.terminate();
+		const worker = this.worker;
+		if (worker) {
+			// At once, not when the worker has ended: what is asked for until then needs a new one.
+			this.end(worker, new Error('The parser ended.'));
+			worker.terminate();
+		}
 	}
 }
 

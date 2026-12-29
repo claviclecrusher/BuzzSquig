@@ -591,9 +591,43 @@ async function localSearch() {
 			'Marked src/app.js:1-3.',
 		],
 	});
+
+	// While that server does not answer, nothing goes to a provider that costs money and that the user did not choose.
+	const config = vscode.workspace.getConfiguration('aiAssist');
+	const before = (await log('/log/claude')).length;
+	await config.update('local.baseUrl', 'http://127.0.0.1:9/v1', vscode.ConfigurationTarget.Global);
+	await vscode.commands.executeCommand('aiAssist.ask', 'And who calls it?');
+	await config.update('local.baseUrl', `${mock}/v1`, vscode.ConfigurationTarget.Global);
+	assert.strictEqual((await log('/log/claude')).length, before);
 }
 
 const unknown = (/** @type {string} */ name) => `Unknown tool: ${name}`;
+
+/** Nothing runs in a mode with more freedom than the one it was sent in, or than the one the user went back to. */
+async function modeOfEachMessage() {
+	const modes = async () => (await log('/log/claude')).at(-1).messages.filter((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user')
+		.map((/** @type {any} */ { content }) => `${/^\[Mode: (\w+)\]/.exec(content)?.[1]}: ${content.split('\n').at(-1)}`);
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Take your time', 'run');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Tell me why', 'ask');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Then do it', 'auto');
+	await answerCommand('run');
+	await done;
+	const lined = await modes();
+
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const continued = [];
+	for (const mode of ['auto', 'edit']) {
+		const { done } = await sendAndArrive('Never ends', 'auto');
+		// Goes back to the input box with the stop, and leaves its mode there.
+		await vscode.commands.executeCommand('aiAssist.ask', 'Wait', mode);
+		await vscode.commands.executeCommand('aiAssist.stop');
+		await done;
+		await vscode.commands.executeCommand('_aiAssist.continue');
+		continued.push((await modes()).at(-1));
+	}
+	assert.deepStrictEqual({ lined, continued }, { lined: ['run: Take your time', 'ask: Tell me why', 'auto: Then do it'], continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
+}
 
 async function askMode() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
@@ -794,7 +828,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();
