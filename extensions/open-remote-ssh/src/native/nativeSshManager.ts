@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { exists } from '../common/files';
-import { disposableTimeout, timeout, TimeoutTimer } from '../common/async';
+import { disposableTimeout, timeout } from '../common/async';
 import { ILogger } from '../common/logger';
 import { AUTH_CONFIRMED_RE, CommandRunner, LineParser } from './nativeSshParser';
 import { isWindows, platform, RemotePlatform } from '../common/platform';
@@ -366,7 +366,7 @@ export class NativeSshManager {
         }
 
         const controller = new AbortController();
-        const timer = new TimeoutTimer(() => controller.abort(), 90_000);
+        let timer = disposableTimeout(() => controller.abort(), 90_000);
 
         let localDownloadDispatched = false;
 
@@ -390,7 +390,8 @@ export class NativeSshManager {
                         throw new ServerInstallError('Failed parsing local download request');
                     }
 
-                    timer.cancelAndSet(() => controller.abort(), 300_000);
+                    timer.dispose();
+                    timer = disposableTimeout(() => controller.abort(), 300_000);
                     this.runLocalDownloadAndTransfer(installOptions, downloadRequest);
                 }
 

@@ -81,19 +81,6 @@ function filterEnvBySendEnv(sendEnvPatterns: string[]): Record<string, string> {
     return result;
 }
 
-class TunnelInfo implements vscode.Disposable {
-    constructor(
-        readonly localPort: number,
-        readonly remotePortOrSocketPath: number | string,
-        private disposables: vscode.Disposable[]
-    ) {
-    }
-
-    dispose() {
-        disposeAll(this.disposables);
-    }
-}
-
 /**
  * Split a ProxyCommand value into argv tokens.
  *
@@ -241,10 +228,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     private agentForwardSession: SSHExecChannel | undefined;
 
     private socksTunnel: SSHTunnelConfig | undefined;
-    private tunnels: TunnelInfo[] = [];
+    private tunnels: vscode.Disposable[] = [];
 
     private labelFormatterDisposable: vscode.Disposable | undefined;
-    private nativeSshKeepalive: vscode.Disposable | undefined;
 
     private nativeManager: NativeSshManager | undefined;
     private nativeAskpassServer: AskPassServer | undefined;
@@ -445,8 +431,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     localServerDownload
                 });
 
-                const tunnel = await this.openNativeTunnel(0, registryEntry.listeningOn, registryEntry.socksPort);
-                this.tunnels.push(tunnel);
+                if (!registryEntry.socksPort || typeof registryEntry.listeningOn !== 'number') {
+                    throw new Error('Tunnel without socks port not supported yet');
+                }
+                const localPort = await this.openSocksTunnel(registryEntry.socksPort, registryEntry.listeningOn);
 
                 for (const key of Object.keys(envVariables)) {
                     const value = registryEntry[key];
@@ -455,36 +443,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     }
                 }
 
-                this.context.environmentVariableCollection.persistent = false;
-                for (const [key, value] of Object.entries(envVariables)) {
-                    if (value) {
-                        this.context.environmentVariableCollection.replace(key, value);
-                    }
-                }
-
-                vscode.commands.executeCommand('setContext', 'forwardedPortsViewEnabled', true);
-
-                this.labelFormatterDisposable?.dispose();
-                this.labelFormatterDisposable = vscode.workspace.registerResourceLabelFormatter({
-                    scheme: 'vscode-remote',
-                    authority: `${REMOTE_SSH_AUTHORITY}+*`,
-                    formatting: {
-                        label: '${path}',
-                        separator: '/',
-                        tildify: true,
-                        workspaceSuffix: `SSH: ${destination.hostname}` +
-                            (destination.port && destination.port !== 22 ? `:${destination.port}` : ''),
-                    },
-                });
-
-                const resolvedResult: vscode.ResolverResult = new vscode.ResolvedAuthority(
-                    '127.0.0.1',
-                    tunnel.localPort,
-                    registryEntry.connectionToken,
-                );
-                resolvedResult.extensionHostEnv = envVariables;
-                return resolvedResult;
-
+                return this.connectedTo(destination, localPort, registryEntry.connectionToken, envVariables);
             } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : String(error);
                 this.logger.error('Native SSH bootstrap failed', message);
@@ -679,14 +638,6 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             onProgress
         );
 
-        // Update terminal env variables
-        this.context.environmentVariableCollection.persistent = false;
-        for (const [key, value] of Object.entries(envVariables)) {
-            if (value) {
-                this.context.environmentVariableCollection.replace(key, value);
-            }
-        }
-
         if (enableDynamicForwarding) {
             const socksPort = await findRandomPort();
             this.socksTunnel = await this.sshConnection!.addTunnel({
@@ -696,8 +647,19 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             });
         }
 
-        const tunnelConfig = await this.openTunnel(0, installResult.listeningOn);
-        this.tunnels.push(tunnelConfig);
+        const localPort = await this.openTunnel(installResult.listeningOn);
+        return this.connectedTo(destination, localPort, installResult.connectionToken, envVariables);
+    }
+
+    /** The end of a connection attempt, for both backends: the terminals, the views and the workbench get what they need. */
+    private connectedTo(destination: SSHDestination, localPort: number, connectionToken: string, envVariables: Record<string, string | null>): vscode.ResolverResult {
+        // Update terminal env variables
+        this.context.environmentVariableCollection.persistent = false;
+        for (const [key, value] of Object.entries(envVariables)) {
+            if (value) {
+                this.context.environmentVariableCollection.replace(key, value);
+            }
+        }
 
         // Enable ports view
         vscode.commands.executeCommand('setContext', 'forwardedPortsViewEnabled', true);
@@ -714,67 +676,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             }
         });
 
-        const resolvedResult: vscode.ResolverResult = new vscode.ResolvedAuthority('127.0.0.1', tunnelConfig.localPort, installResult.connectionToken);
+        const resolvedResult: vscode.ResolverResult = new vscode.ResolvedAuthority('127.0.0.1', localPort, connectionToken);
         resolvedResult.extensionHostEnv = envVariables;
         return resolvedResult;
-    }
-
-    private async openNativeTunnel(
-        localPort: number,
-        remotePortOrSocketPath: number | string,
-        socksPort: number | undefined
-    ): Promise<TunnelInfo> {
-        localPort = localPort > 0 ? localPort : await findRandomPort();
-
-        const disposables: vscode.Disposable[] = [];
-        const remotePort = typeof remotePortOrSocketPath === 'number' ? remotePortOrSocketPath : undefined;
-        // const remoteSocketPath = typeof remotePortOrSocketPath === 'string' ? remotePortOrSocketPath : undefined;
-        if (socksPort && remotePort) {
-            const forwardingServer = await new Promise<net.Server>((resolve, reject) => {
-                this.logger.trace(`Creating forwarding server ${localPort}(local) => ${socksPort}(socks) => ${remotePort}(remote)`);
-                const socksOptions: SocksClientOptions = {
-                    proxy: {
-                        host: '127.0.0.1',
-                        port: socksPort,
-                        type: 5
-                    },
-                    command: 'connect',
-                    destination: {
-                        host: '127.0.0.1',
-                        port: remotePort
-                    }
-                };
-                const server: net.Server = net.createServer()
-                    .on('error', reject)
-                    .on('connection', async (socket: net.Socket) => {
-                        try {
-                            // Without a listener, a reset connection (common on Windows) is an uncaught error
-                            socket.on('error', () => socket.destroy());
-                            const { socket: socksSocket } = await SocksClient.createConnection(socksOptions);
-                            socksSocket.on('error', () => socksSocket.destroy());
-                            socket.pipe(socksSocket);
-                            socksSocket.pipe(socket);
-                            socket.once('close', () => socksSocket.destroy());
-                            socksSocket.once('close', () => socket.destroy());
-                        } catch (error) {
-                            this.logger.error(`Error while creating SOCKS connection`, error);
-                            // So that the other side notices, instead of waiting for an answer
-                            socket.destroy();
-                        }
-                    })
-                    .on('listening', () => resolve(server))
-                    .listen(localPort, '127.0.0.1');
-            });
-            disposables.push({
-                dispose: () => forwardingServer.close(() => {
-                    this.logger.trace(`SOCKS forwading server closed`);
-                }),
-            });
-        } else {
-            throw new Error('Tunnel without socks port not supported yet');
-        }
-
-        return new TunnelInfo(localPort, remotePortOrSocketPath, disposables);
     }
 
     // @types/ssh2 predates the current runtime and types the key as a string;
@@ -998,71 +902,75 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         });
     }
 
-    private async openTunnel(localPort: number, remotePortOrSocketPath: number | string) {
-        localPort = localPort > 0 ? localPort : await findRandomPort();
-
-        const disposables: vscode.Disposable[] = [];
+    /** Forwards a local port to the port or socket of the server. Returns the local port. */
+    private async openTunnel(remotePortOrSocketPath: number | string): Promise<number> {
         const remotePort = typeof remotePortOrSocketPath === 'number' ? remotePortOrSocketPath : undefined;
-        const remoteSocketPath = typeof remotePortOrSocketPath === 'string' ? remotePortOrSocketPath : undefined;
         if (this.socksTunnel && remotePort) {
-            const forwardingServer = await new Promise<net.Server>((resolve, reject) => {
-                this.logger.trace(`Creating forwarding server ${localPort}(local) => ${this.socksTunnel!.localPort!}(socks) => ${remotePort}(remote)`);
-                const socksOptions: SocksClientOptions = {
-                    proxy: {
-                        host: '127.0.0.1',
-                        port: this.socksTunnel!.localPort!,
-                        type: 5
-                    },
-                    command: 'connect',
-                    destination: {
-                        host: '127.0.0.1',
-                        port: remotePort
-                    }
-                };
-                const server: net.Server = net.createServer()
-                    .on('error', reject)
-                    .on('connection', async (socket: net.Socket) => {
-                        try {
-                            // Without a listener, a reset connection (common on Windows) is an uncaught error
-                            socket.on('error', () => socket.destroy());
-                            const { socket: socksSocket } = await SocksClient.createConnection(socksOptions);
-                            socksSocket.on('error', () => socksSocket.destroy());
-                            socket.pipe(socksSocket);
-                            socksSocket.pipe(socket);
-                            socket.once('close', () => socksSocket.destroy());
-                            socksSocket.once('close', () => socket.destroy());
-                        } catch (error) {
-                            this.logger.error(`Error while creating SOCKS connection`, error);
-                            // So that the other side notices, instead of waiting for an answer
-                            socket.destroy();
-                        }
-                    })
-                    .on('listening', () => resolve(server))
-                    .listen(localPort, '127.0.0.1');
-            });
-            disposables.push({
-                dispose: () => forwardingServer.close(() => {
-                    this.logger.trace(`SOCKS forwading server closed`);
-                }),
-            });
-        } else {
-            this.logger.trace(`Opening tunnel ${localPort}(local) => ${remotePortOrSocketPath}(remote)`);
-            const tunnelConfig = await this.sshConnection!.addTunnel({
-                name: `ssh_tunnel_${localPort}_${remotePortOrSocketPath}`,
-                remoteAddr: '127.0.0.1',
-                remotePort,
-                remoteSocketPath,
-                localPort
-            });
-            disposables.push({
-                dispose: () => {
-                    this.sshConnection?.closeTunnel(tunnelConfig.name);
-                    this.logger.trace(`Tunnel ${tunnelConfig.name} closed`);
-                }
-            });
+            return this.openSocksTunnel(this.socksTunnel.localPort!, remotePort);
         }
 
-        return new TunnelInfo(localPort, remotePortOrSocketPath, disposables);
+        const localPort = await findRandomPort();
+        this.logger.trace(`Opening tunnel ${localPort}(local) => ${remotePortOrSocketPath}(remote)`);
+        const tunnelConfig = await this.sshConnection!.addTunnel({
+            name: `ssh_tunnel_${localPort}_${remotePortOrSocketPath}`,
+            remoteAddr: '127.0.0.1',
+            remotePort,
+            remoteSocketPath: typeof remotePortOrSocketPath === 'string' ? remotePortOrSocketPath : undefined,
+            localPort
+        });
+        this.tunnels.push({
+            dispose: () => {
+                this.sshConnection?.closeTunnel(tunnelConfig.name);
+                this.logger.trace(`Tunnel ${tunnelConfig.name} closed`);
+            }
+        });
+        return localPort;
+    }
+
+    /** Forwards a local port to a port of the remote, through the SOCKS server of the connection. Returns the local port. */
+    private async openSocksTunnel(socksPort: number, remotePort: number): Promise<number> {
+        const localPort = await findRandomPort();
+        const forwardingServer = await new Promise<net.Server>((resolve, reject) => {
+            this.logger.trace(`Creating forwarding server ${localPort}(local) => ${socksPort}(socks) => ${remotePort}(remote)`);
+            const socksOptions: SocksClientOptions = {
+                proxy: {
+                    host: '127.0.0.1',
+                    port: socksPort,
+                    type: 5
+                },
+                command: 'connect',
+                destination: {
+                    host: '127.0.0.1',
+                    port: remotePort
+                }
+            };
+            const server: net.Server = net.createServer()
+                .on('error', reject)
+                .on('connection', async (socket: net.Socket) => {
+                    try {
+                        // Without a listener, a reset connection (common on Windows) is an uncaught error
+                        socket.on('error', () => socket.destroy());
+                        const { socket: socksSocket } = await SocksClient.createConnection(socksOptions);
+                        socksSocket.on('error', () => socksSocket.destroy());
+                        socket.pipe(socksSocket);
+                        socksSocket.pipe(socket);
+                        socket.once('close', () => socksSocket.destroy());
+                        socksSocket.once('close', () => socket.destroy());
+                    } catch (error) {
+                        this.logger.error(`Error while creating SOCKS connection`, error);
+                        // So that the other side notices, instead of waiting for an answer
+                        socket.destroy();
+                    }
+                })
+                .on('listening', () => resolve(server))
+                .listen(localPort, '127.0.0.1');
+        });
+        this.tunnels.push({
+            dispose: () => forwardingServer.close(() => {
+                this.logger.trace(`SOCKS forwading server closed`);
+            }),
+        });
+        return localPort;
     }
 
     /** Runs a prompt. The time until the user answers does not count for the connection timeout. */
@@ -1265,7 +1173,6 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
      * connection can still look alive to this computer, for example after it slept.
      */
     private closeConnection() {
-        this.nativeSshKeepalive?.dispose();
         disposeAll(this.tunnels);
         this.agentForwardSession?.close();
         this.agentForwardSession = undefined;
