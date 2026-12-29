@@ -62,6 +62,7 @@ h2 {
 }
 
 .note, .result {
+	white-space: pre-line;
 	font-size: 0.92em;
 }
 

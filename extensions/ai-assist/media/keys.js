@@ -66,7 +66,7 @@
 
 	main.append(
 		el('h1', '', ['API Keys']),
-		el('p', 'lead', ['The keys AI Assist uses. They are kept in the secret storage of your computer, and each one is only sent to its own provider.']),
+		el('p', 'lead', ['The keys AI Assist uses. They are kept in the secret storage of your computer, and each one is only sent to its own provider, or to the address that its card shows.']),
 	);
 
 	window.addEventListener('message', ({ data }) => {

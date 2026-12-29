@@ -15,9 +15,9 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   | **Auto** | at once | at once | Changes, runs and repeats until the task is done. The changes stay marked, so you can accept or reject them afterwards |
 
   - The assistant gets only the tools of the mode, so it cannot do more than the mode allows. One thing is only an instruction to it: in Run mode, that a command you approve does not change the code of the project.
-  - A message sent while the assistant works in another mode waits for the end of that answer.
+  - A mode picked while the assistant works holds from the next step of that answer on, also for the messages that wait. A command that already asks for your word still waits for it.
   - **Plan** shows each open point with buttons for the options and a field for an answer of your own. What was decided is saved in `.nazar/tmp/plan_<date>.md` and updated as you decide more; a second plan on the same day gets `_2`. To carry it out, switch to Edit or Auto and ask for it.
-  - **Auto** asks before commands that could delete, end or publish something, such as `rm`, `git push` or `sudo`. It recognizes them by the words in the command, so it misses, for example, a script that deletes files. It also asks before the changes listed under "Files that need your word". It stops after `aiAssist.chat.maxToolRounds` rounds, and **Continue** lets it go on.
+  - **Auto** asks before commands that could delete, overwrite, end, publish or upload something, such as `rm`, `mv`, `sed -i`, `> file`, `git push`, `curl -d` or `sudo`. It recognizes them by the words in the command, so it misses, for example, a script that deletes files. It also asks before the changes listed under "Files that need your word". It stops after `aiAssist.chat.maxToolRounds` rounds, and **Continue** lets it go on.
   - `.nazar/tmp` is ignored by git. Nothing in it is deleted by itself.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
@@ -57,7 +57,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
 ## Setup
 
 1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local, Connector). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
-2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
+2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key, and the address it goes to when `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` leads elsewhere than to the provider, and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
 3. The **Connector** offers Claude Code on your own server as a model. It asks for its address and key and reports its models by itself. The first time, the chat changes to its Opus model; inline edits and commit messages keep theirs until you choose another. It does not take pictures. With a remote folder the SSH server has to reach the address.
 4. Adjust the model lists in Settings under **AI Assist**:
 

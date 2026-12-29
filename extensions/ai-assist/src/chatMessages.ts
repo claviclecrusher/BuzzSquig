@@ -84,8 +84,6 @@ export interface ChatMessage {
 /** A message that is ready to be sent. */
 export interface Draft {
 	readonly text: string;
-	/** The mode it was sent in. */
-	readonly mode: Mode;
 	readonly references: readonly Reference[];
 }
 
@@ -101,14 +99,7 @@ export function newAnswer(): ChatMessage {
 }
 
 export function joinDrafts(drafts: readonly Draft[]): Draft {
-	return { text: drafts.map(draft => draft.text).join('\n\n'), references: drafts.flatMap(draft => draft.references), mode: drafts[drafts.length - 1].mode };
-}
-
-/** Joins the first messages that are for the same mode. The others are for an answer of their own: what was sent in Ask must not run commands. */
-export function splitDrafts(drafts: readonly Draft[]): { readonly next: Draft; readonly rest: Draft[] } {
-	const other = drafts.findIndex(draft => draft.mode !== drafts[0].mode);
-	const count = other < 0 ? drafts.length : other;
-	return { next: joinDrafts(drafts.slice(0, count)), rest: drafts.slice(count) };
+	return { text: drafts.map(draft => draft.text).join('\n\n'), references: drafts.flatMap(draft => draft.references) };
 }
 
 /** The path of the plan that was saved last. */

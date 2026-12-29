@@ -78,6 +78,7 @@ const edits = (file: string) => [
 	[{ text: 'Renamed.' }],
 ];
 const show = isPowerShell ? 'Get-Content src/app.js -TotalCount 1; (Get-Location).Path; [Environment]::OSVersion.Platform' : 'head -1 src/app.js; pwd; uname -s';
+const pause = isPowerShell ? 'Start-Sleep 4' : 'sleep 4';
 const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
 const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 1 }' : 'for i in $(seq 600); do echo "epoch $i"; sleep 1; done';
 const claude: Record<string, object[][]> = {
@@ -115,6 +116,15 @@ const claude: Record<string, object[][]> = {
 		[{ tool: 'run_command', input: { command: show } }],
 		[{ text: 'Carried out.' }],
 	],
+	'Work in turns': [
+		[{ tool: 'run_command', input: { command: pause } }],
+		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Hi' } }, { tool: 'run_command', input: { command: show } }],
+		[{ text: 'Took turns.' }],
+	],
+	'Change it while I type': [
+		[{ text: 'Soon.' }, { wait: 3000 }, { tool: 'propose_edit', input: { path: 'src/dos.js', find: 'Hello', replace: 'Hi' } }],
+		[{ text: 'Changed meanwhile.' }],
+	],
 	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
 	'Start the training': [[{ tool: 'run_command', input: { command: train, background: true } }], [{ text: 'Training.' }]],
 	'How far is it': [[{ tool: 'check_command', input: { id: 1, lines: 1 } }], [{ text: 'Looked.' }]],
@@ -137,7 +147,7 @@ const tabbed = 'if (a) {\n\tb();\n}\n';
 const openai = [[{ text: 'Writing. ' }, { tool: 'create_file', input: { path: 'src/tabs.js', content: tabbed } }], [{ text: 'Written by the Connector.' }]];
 const mock = await startMockServer({ claude, openai, inlineEdit: '\treturn \'Hi \' + name;', commitMessage: [{ text: 'Add a readme\n\nIt has a title.' }] });
 
-interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[] }
+interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[]; readonly tools?: { name: string }[] }
 
 async function requests(): Promise<Request[]> {
 	return (await fetch(`${mock.url}/log/claude`)).json() as Promise<Request[]>;
@@ -205,10 +215,15 @@ class Assistant {
 
 	/** Sends a message in a mode of the menu. */
 	async send(text: string, mode = 'edit'): Promise<void> {
-		await (await this.chat()).locator('.select.mode select').selectOption(mode);
+		await this.pickMode(mode);
 		const input = (await this.chat()).locator('.composer textarea');
 		await input.fill(text);
 		await input.press('Enter');
+	}
+
+	/** Picks a mode without sending anything. */
+	async pickMode(mode: string): Promise<void> {
+		await (await this.chat()).locator('.select.mode select').selectOption(mode);
 	}
 
 	/** Waits for the answer that ends with `text`. */
@@ -348,6 +363,48 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.waitsFor(['app.js src +1 −1']);
 		await assistant.picture('auto');
 		await assistant.bar('Reject File');
+		await assistant.waitsFor([]);
+	},
+	async 'change the mode while it works'() {
+		/** What the last answer was told about the mode, and whether its commands ran. */
+		const seen = async () => ({
+			told: /\[Mode: \w+\]/.exec(JSON.stringify((await requests()).at(-2)!.messages.at(-1)!.content))?.[0],
+			results: (await results()).map(text => text.split(/\r?\n/)[0]),
+		});
+		await assistant.send('Work in turns', 'run');
+		await (await assistant.chat()).locator('.question button').first().waitFor({ timeout: 30_000 });
+		await assistant.pickMode('auto');
+		// This one already asks. After it nothing does.
+		await assistant.run();
+		await assistant.answered('Took turns.');
+		check(await seen(), { told: '[Mode: auto]', results: ['Applied to src/app.js (now lines 2-2). It waits for the user to accept or reject it.', 'Exit code 0.'] }, 'from Run to Auto');
+		await assistant.bar('Reject File');
+		await assistant.waitsFor([]);
+		await assistant.send('Work in turns', 'auto');
+		await (await assistant.chat()).locator('.message.live .step', { hasText: pause }).waitFor({ timeout: 20_000 });
+		await assistant.pickMode('ask');
+		await editor.until('the answer is complete', async () => await (await assistant.chat()).locator('.message.live').count() === 0, 30_000);
+		await assistant.answered('Took turns.');
+		check(await seen(), { told: '[Mode: ask]', results: ['Unknown tool: propose_edit', 'Unknown tool: run_command'] }, 'from Auto to Ask');
+		await assistant.waitsFor([]);
+	},
+	async 'typing goes on when the assistant changes another file'() {
+		const { page } = editor;
+		const active = () => page.locator('.tab.active').first().getAttribute('data-resource-name');
+		await assistant.send('Change it while I type');
+		await page.locator('.tab', { hasText: 'app.js' }).first().click();
+		await page.keyboard.press('Control+Digit1');
+		await page.keyboard.press('Control+Home');
+		const typed = `//${'x'.repeat(60)}`;
+		await page.keyboard.type(typed, { delay: 100 });
+		await assistant.waitsFor(['dos.js src +1 −1']);
+		check([await active(), (await page.locator('.editor-instance .view-line').first().innerText()).slice(0, typed.length)], ['app.js', typed], 'every key arrived where the user typed');
+		await assistant.answered('Changed meanwhile.');
+		await assistant.picture('typing');
+		await page.keyboard.press('Shift+Home');
+		await page.keyboard.press('Delete');
+		await page.keyboard.press('Control+s');
+		await (await assistant.chat()).locator('button', { hasText: 'Reject All' }).click();
 		await assistant.waitsFor([]);
 	},
 	...(isPowerShell ? {
@@ -539,6 +596,7 @@ const steps: Record<string, () => Promise<void>> = {
 		const shows = (what: string, text: RegExp, provider?: string) => editor.until(what, async () => text.test(await (await card(provider)).innerText()), 20_000);
 		await shows('the end of the stored key', /••••user/);
 		check((await (await frame()).locator('#keys').innerHTML()).includes('mock-key-from'), false, 'and no more of it');
+		await shows('the address the key really goes to', new RegExp(`goes to ${mock.url}, the address in ANTHROPIC_BASE_URL`));
 		await shows('a provider without a key', /No key/, 'openai');
 		await (await card()).getByRole('button', { name: 'Check' }).click();
 		await shows('the stored key is tried out', /The key works/);

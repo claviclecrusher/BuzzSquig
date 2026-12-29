@@ -81,6 +81,9 @@ export function renderRemovedLines(editor: ICodeEditor, original: ITextModel, hu
 	return renderLines(source, RenderOptions.fromEditor(editor), inline, domNode, true).heightInLines;
 }
 
+/** How long after a key the user still counts as typing. */
+const typingPause = 10_000;
+
 /** Shows the AI changes in an editor and lets the user go through them. */
 export class AiReviewController extends Disposable implements IEditorContribution {
 
@@ -96,6 +99,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	private readonly _editorObs: ObservableCodeEditor;
 	/** There an editor shows only a part of the file, and the changes are gone through from outside. */
 	private readonly _isInCoreView: boolean;
+	private _lastKeyTime = -Infinity;
 	private readonly _hoveredHunk = observableValue<DetailedLineRangeMapping | undefined>(this, undefined);
 
 	constructor(
@@ -107,6 +111,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	) {
 		super();
 		this._editorObs = observableCodeEditor(_editor);
+		this._register(_editor.onKeyDown(() => this._lastKeyTime = Date.now()));
 		this._isInCoreView = !!ctxInCoreView.getValue(contextKeyService);
 		this.file = derived(this, reader => {
 			const model = this._editorObs.model.read(reader);
@@ -166,6 +171,10 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}
 		this.reveal(target);
 		return true;
+	}
+
+	get isUserTyping(): boolean {
+		return Date.now() - this._lastKeyTime < typingPause;
 	}
 
 	reveal(hunk: DetailedLineRangeMapping): void {

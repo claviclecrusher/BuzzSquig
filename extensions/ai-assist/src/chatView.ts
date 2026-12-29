@@ -7,7 +7,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { setApiKey } from './apiKey';
 import { Attachments, Reference, referenceText } from './attachments';
-import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, newAnswer, splitDrafts, Step } from './chatMessages';
+import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, newAnswer, Step } from './chatMessages';
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
@@ -39,6 +39,8 @@ interface Run {
 	log: ToolLog;
 	/** Written while the answer was; goes to the model between two rounds. */
 	queue: Draft[];
+	/** The mode that the model knows of. */
+	toldMode: Mode;
 	/** The commands that wait for the user's answer. */
 	readonly questions: Map<Step, (allowed: boolean) => void>;
 	/** The open points of a plan that wait for the user's answer. */
@@ -101,6 +103,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private readonly loaded: Promise<void>;
 	private references: Reference[] = [];
 	private useActiveFile = true;
+	/** Also the answer that is being written goes by it, from its next step on. */
 	private mode: Mode;
 	private running: Run | undefined;
 	private lastStep = 0;
@@ -390,7 +393,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				if (run && drafts.length) {
 					run.source.cancel();
 					await run.end;
-					await this.startFirst(drafts);
+					await this.start(joinDrafts(drafts));
 				}
 				break;
 			}
@@ -600,7 +603,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (!text.trim() && !this.references.some(reference => reference.kind === 'image')) {
 			return;
 		}
-		const draft = { text: text.trim(), references: this.references, mode: this.mode };
+		const draft = { text: text.trim(), references: this.references };
 		this.references = [];
 		this.post({ type: 'references', references: [] });
 		if (this.running) {
@@ -630,21 +633,20 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			return;
 		}
 		const question = this.history[this.history.length - 2];
-		const asked = question?.role === 'user' ? toMode(question.mode) : this.mode;
-		// Whoever went from Auto to another mode wants to be asked again.
-		const mode = asked === 'auto' ? this.mode : asked;
 		if (!last.content.trim() && !last.parts?.length && question?.role === 'user') {
 			// Nothing came of it: the same again.
-			const again = { ...question, mode };
+			const again = { ...question, mode: this.mode };
 			this.history.splice(-2, 2, again);
 			await this.run(again);
 		} else {
-			await this.start({ text: vscode.l10n.t("Continue from where you stopped."), references: [], mode });
+			await this.start({ text: vscode.l10n.t("Continue from where you stopped."), references: [] });
 		}
 	}
 
 	private async userMessage(draft: Draft): Promise<ChatMessage> {
-		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode: draft.mode, references: await this.attachments.resolve(draft.references), context: await this.messageContext() };
+		const references = await this.attachments.resolve(draft.references);
+		const context = await this.messageContext();
+		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode: this.mode, references, context };
 	}
 
 	/** What the editor adds to a message by itself. */
@@ -655,13 +657,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return [...(editor ? [editor] : []), ...(commands.length ? [`<background_commands>\n${commands.join('\n')}\n</background_commands>`] : [])].join('\n') || undefined;
 	}
 
-	/** Sends the first of the messages that were written meanwhile, and lines up those for another mode after it. */
-	private startFirst(drafts: readonly Draft[]): Promise<void> {
-		const { next, rest } = splitDrafts(drafts);
-		return this.start(next, rest);
-	}
-
-	private async start(draft: Draft, after: readonly Draft[] = []): Promise<void> {
+	private async start(draft: Draft): Promise<void> {
 		const chat = this.chat;
 		const message = await this.userMessage(draft);
 		if (this.chat !== chat) {
@@ -669,16 +665,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}
 		if (this.running) {
 			// Another message was faster.
-			this.running.queue.push(draft, ...after);
+			this.running.queue.push(draft);
 			this.postQueue();
 			return;
 		}
 		this.history.push(message);
-		await this.run(message, after);
+		await this.run(message);
 	}
 
 	/** Has the model answer `question`, the last message of the conversation. */
-	private async run(question: ChatMessage, after: readonly Draft[] = []): Promise<void> {
+	private async run(question: ChatMessage): Promise<void> {
 		const run: Run = {
 			source: new vscode.CancellationTokenSource(),
 			history: this.history,
@@ -687,12 +683,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			messageId: question.id ?? '',
 			answer: newAnswer(),
 			log: newLog(),
-			queue: [...after],
+			queue: [],
+			toldMode: this.mode,
 			questions: new Map(),
 			choices: new Map(),
 		};
 		this.running = run;
-		run.end = this.answer(run, toMode(question.mode));
+		run.end = this.answer(run);
 		await run.end;
 		// Written after the model asked for messages for the last time. After a stop it goes back to the
 		// input: a stop is not a reason to start again.
@@ -703,12 +700,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				this.post({ type: 'references', references: this.references });
 				this.post({ type: 'draft', text: draft.text });
 			} else {
-				await this.startFirst(run.queue);
+				await this.start(joinDrafts(run.queue));
 			}
 		}
 	}
 
-	private async answer(run: Run, mode: Mode): Promise<void> {
+	private async answer(run: Run): Promise<void> {
 		await Promise.all([this.save(), this.postState()]);
 		const isCurrent = () => this.running === run;
 		const post = (message: object) => {
@@ -738,12 +735,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			await agentLoop({
 				pick,
 				system: chatPrompt,
-				workspace: [workspace, ...(withCommands && (mode === 'run' || mode === 'auto') ? [describeShell()] : []), ...(rules ? [rules.text] : []), ...(symbolMap ? [symbolMap] : [])].join('\n\n'),
+				workspace: [workspace, ...(withCommands ? [describeShell()] : []), ...(rules ? [rules.text] : []), ...(symbolMap ? [symbolMap] : [])].join('\n\n'),
 				turns: this.turns(),
-				tools: toolsFor(mode, withCommands),
+				tools: () => toolsFor(this.mode, withCommands),
 				maxRounds: this.settings.maxToolRounds,
-				runTool: (name, input) => this.runTool(run, mode, name, input, `AI (${pick.model})`, post),
-				takeMessage: () => this.takeQueued(run, mode, pick.model),
+				runTool: (name, input) => this.runTool(run, name, input, `AI (${pick.model})`, post),
+				takeMessage: () => this.takeQueued(run, pick.model),
+				takeNote: () => this.takeNewMode(run),
 				onText: delta => {
 					run.answer.content += delta;
 					add('text', delta);
@@ -801,9 +799,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	/** What the user wrote meanwhile, as the next message of the conversation; what follows is a new answer. */
-	private takeQueued(run: Run, mode: Mode, model: string): ChatTurn | undefined {
-		// What was sent in another mode has other tools, so it is for an answer of its own after this one.
-		if (!run.queue.length || this.running !== run || run.queue.some(draft => draft.mode !== mode)) {
+	private takeQueued(run: Run, model: string): ChatTurn | undefined {
+		if (!run.queue.length || this.running !== run) {
 			return undefined;
 		}
 		const draft = joinDrafts(run.queue.splice(0));
@@ -815,9 +812,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			role: 'user',
 			id: crypto.randomUUID(),
 			content: named.length ? `${draft.text}\n\n(${named.map(name => `@${name}`).join(' ')})` : draft.text,
-			mode,
+			mode: this.mode,
 			references,
 		};
+		run.toldMode = this.mode;
 		run.history.push(run.answer, message);
 		run.answer = { ...newAnswer(), model };
 		run.log = newLog();
@@ -828,7 +826,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return this.userTurn(message);
 	}
 
-	private async runTool(run: Run, mode: Mode, name: string, input: ToolInput, by: string, post: (message: object) => void): Promise<ToolOutcome> {
+	/** Tells the model that the user changed the mode since it heard of it last. */
+	private takeNewMode(run: Run): string | undefined {
+		if (run.toldMode === this.mode || this.running !== run) {
+			return undefined;
+		}
+		run.toldMode = this.mode;
+		return `[Mode: ${this.mode}]\nThe user changed to this mode while you were working. Go on with the task by its rules and with its tools; what it does not allow stays undone, also when the mode before did allow it.`;
+	}
+
+	private async runTool(run: Run, name: string, input: ToolInput, by: string, post: (message: object) => void): Promise<ToolOutcome> {
 		const step: Step = {
 			id: ++this.lastStep,
 			tool: name,
@@ -851,7 +858,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				step.folder = folder;
 				step.reason = reason;
 				step.text = text;
-				const allowed = await this.approve(run, mode, step, update);
+				const allowed = await this.approve(run, step, update);
 				step.text = undefined;
 				update();
 				return allowed;
@@ -923,8 +930,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return answer;
 	}
 
-	private async approve(run: Run, mode: Mode, step: Step, update: () => void): Promise<boolean> {
-		if (mode === 'auto' && canAlwaysRun(step) && !isRiskyCommand(step.command ?? '')) {
+	private async approve(run: Run, step: Step, update: () => void): Promise<boolean> {
+		if (this.mode === 'auto' && canAlwaysRun(step) && !isRiskyCommand(step.command ?? '')) {
 			return true;
 		}
 		// The folder counts too: the same command does something else elsewhere.
