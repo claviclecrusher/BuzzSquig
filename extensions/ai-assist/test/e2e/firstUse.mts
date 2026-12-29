@@ -15,14 +15,14 @@
 // It writes ~/first-use and appends to ~/.profile of the user there: use one made for the test. The key is only
 // used to prepare the folder. Playwright has to be resolvable (NODE_PATH works).
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { parseArgs } from 'node:util';
-import type { ElectronApplication, Frame, Locator, Page } from 'playwright-core';
-import { Relay, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import type { ElectronApplication, Locator, Page } from 'playwright-core';
+import { Relay, sleep, startDownloads, until } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
+import { chatOf, sshTo } from './shared.mts';
 
 const { _electron }: typeof import('playwright-core') = createRequire(import.meta.url)('playwright-core');
 
@@ -45,10 +45,7 @@ fs.mkdirSync(home, { recursive: true });
 
 // --- the server and the model
 
-function ssh(command: string, input = ''): string {
-	return execFileSync('ssh', ['-i', path.resolve(options.key), '-p', options.port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${path.join(out, 'known_hosts_of_the_test')}`, '-o', 'LogLevel=ERROR',
-		`${options.user}@127.0.0.1`, command], { input, encoding: 'utf8' });
-}
+const ssh = sshTo(options, out);
 
 const file = 'src/train.py';
 const before = 'import torch\n\n\ndef train(model, loader, lr=0.1):\n    optimizer = torch.optim.SGD(model.parameters(), lr=lr)\n    for x, y in loader:\n        loss = model.loss(x, y)\n        loss.backward()\n        optimizer.step()\n';
@@ -120,17 +117,6 @@ async function picture(name: string, wait = 800): Promise<void> {
 	await page.screenshot({ path: path.join(out, file) }).catch(() => console.log(`  no picture ${file}`));
 }
 
-async function until(what: string, condition: () => Promise<boolean>, timeout = 30_000): Promise<void> {
-	const start = Date.now();
-	while (!await condition().catch(() => false)) {
-		if (Date.now() - start > timeout) {
-			throw new Error(`Not within ${timeout / 1000} s: ${what}`);
-		}
-		await sleep(200);
-	}
-	console.log(`  ${what} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
-}
-
 const input = () => page.locator('.quick-input-widget input').first();
 const password = () => page.locator('.quick-input-widget input[type=password]');
 const row = (text: string) => page.locator('.quick-input-list .monaco-list-row', { hasText: text }).first();
@@ -153,15 +139,7 @@ async function command(name: string): Promise<void> {
 	await page.keyboard.press('Enter');
 }
 
-/** The page of the chat panel. */
-async function chat(): Promise<Frame> {
-	for (const frame of page.frames()) {
-		if (await frame.locator('.composer textarea').count().catch(() => 0)) {
-			return frame;
-		}
-	}
-	throw new Error('The chat panel is not there');
-}
+const chat = () => chatOf(page);
 
 async function send(text: string, mode = 'edit'): Promise<void> {
 	await (await chat()).locator('.select.mode select').selectOption(mode);

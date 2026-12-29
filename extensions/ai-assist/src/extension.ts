@@ -13,6 +13,7 @@ import { Completion } from './completion';
 import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
 import { KeysPanel } from './keysPanel';
+import { Marks } from './marks';
 import { hasClaudeCredentials, listModels } from './model';
 import { Mode } from './modes';
 import { PendingEdits } from './pendingEdits';
@@ -20,7 +21,7 @@ import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
 import { Settings } from './settings';
 import { SymbolMap } from './symbolMap';
-import { Marks, WorkspaceTools } from './tools';
+import { WorkspaceTools } from './tools';
 
 export function activate(context: vscode.ExtensionContext): void {
 	if (vscode.workspace.isTrusted) {

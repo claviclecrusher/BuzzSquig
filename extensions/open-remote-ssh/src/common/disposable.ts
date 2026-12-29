@@ -1,16 +1,18 @@
-import { createSingleCallFunction } from './functional';
-
 export interface IDisposable {
     dispose(): void;
 }
 
+/** Calls `fn` when it is disposed for the first time. */
 export function toDisposable(fn: () => void): IDisposable {
-    const self = {
-        dispose: createSingleCallFunction(() => {
-            fn();
-        }),
+    let isDisposed = false;
+    return {
+        dispose: () => {
+            if (!isDisposed) {
+                isDisposed = true;
+                fn();
+            }
+        },
     };
-    return self;
 }
 
 export function disposeAll(disposables: IDisposable[]): void {
@@ -42,9 +44,5 @@ export abstract class Disposable {
             this._disposables.push(value);
         }
         return value;
-    }
-
-    protected get isDisposed(): boolean {
-        return this._isDisposed;
     }
 }

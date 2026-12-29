@@ -12,13 +12,13 @@
 // The server needs what pythonServer.sh prepares; without conda there the steps with it are left out. The test writes ~/python-e2e and appends to ~/.profile of the user
 // there: use one made for the test. Playwright has to be resolvable (NODE_PATH works).
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseArgs } from 'node:util';
-import type { Frame, Page } from 'playwright-core';
-import { Editor, sleep, startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import type { Page } from 'playwright-core';
+import { Editor, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
+import { chatOf, sshSettings, sshTo } from './shared.mts';
 
 const { values } = parseArgs({
 	options: {
@@ -34,10 +34,7 @@ const options = values as Required<typeof values>;
 const out = path.resolve(options.out);
 fs.mkdirSync(out, { recursive: true });
 
-function ssh(command: string, input = ''): string {
-	return execFileSync('ssh', ['-i', path.resolve(options.key), '-p', options.port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=no', '-o', `UserKnownHostsFile=${path.join(out, 'known_hosts_of_the_test')}`, '-o', 'LogLevel=ERROR',
-		`${options.user}@127.0.0.1`, command], { input, encoding: 'utf8' });
-}
+const ssh = sshTo(options, out);
 
 // --- the folder
 
@@ -77,16 +74,9 @@ ssh(`sed -i /ANTHROPIC_BASE_URL/d ~/.profile; echo 'export ANTHROPIC_BASE_URL=${
 
 // --- the editor
 
-const config = path.join(out, 'ssh_config');
-fs.writeFileSync(config, `Host python-host\n  HostName 127.0.0.1\n  Port ${options.port}\n  User ${options.user}\n  IdentityFile ${path.resolve(options.key)}\n  IdentitiesOnly yes\n`);
 const editor = await Editor.open('python', {
 	app: options.app, out, folder: `vscode-remote://ssh-remote+python-host${root}`, env: { ANTHROPIC_BASE_URL: mock.url },
-	settings: {
-		'remote.SSH.configFile': config,
-		'remote.SSH.serverDownloadUrlTemplate': `${await startDownloads(options.server)}/server/\${commit}/\${os}-\${arch}.tar.gz`,
-		'remote.SSH.verifyUnknownHosts': 'accept',
-		'remote.SSH.serverInstallPath': { '*': '~/.ssh-e2e/python' },
-	}
+	settings: await sshSettings('python-host', 'python', options, options.server, out),
 });
 const page: Page = editor.page;
 
@@ -156,14 +146,7 @@ async function install(id: string): Promise<void> {
 	}, 180_000);
 }
 
-async function chat(): Promise<Frame> {
-	for (const frame of page.frames()) {
-		if (await frame.locator('.composer textarea').count().catch(() => 0)) {
-			return frame;
-		}
-	}
-	throw new Error('The chat panel is not there');
-}
+const chat = () => chatOf(page);
 
 /** The text of the outputs of the notebook, which are in web views. */
 async function outputs(): Promise<string> {

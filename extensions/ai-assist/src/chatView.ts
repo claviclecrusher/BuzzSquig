@@ -7,10 +7,12 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { setApiKey } from './apiKey';
 import { Attachments, Reference, referenceText } from './attachments';
+import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, newAnswer, Step } from './chatMessages';
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
-import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ProblemKind, ToolInput, ToolOutcome } from './model';
+import { Marks } from './marks';
+import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
 import { isRiskyCommand, Mode, toMode } from './modes';
 import { fileOf, isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
@@ -20,87 +22,10 @@ import { projectRules } from './rules';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { SymbolMap } from './symbolMap';
-import { Approval, Marks, Question, ToolLog, toolsFor, WorkspaceTools } from './tools';
+import { toolsFor } from './toolDefinitions';
+import { ToolLog, WorkspaceTools } from './tools';
 
 // The chat panel: a webview that shows the conversation, and the code that runs a message.
-
-interface MarkEntry {
-	readonly path: string;
-	readonly startLine: number;
-	readonly endLine: number;
-	readonly note: string;
-}
-
-/** One thing the assistant did. */
-interface Step {
-	readonly id: number;
-	readonly tool: string;
-	readonly label: string;
-	path?: string;
-	readonly line?: number;
-	/** The command line, for a command. */
-	command?: string;
-	/** What the user is asked. Missing: to run the command and wait for it. */
-	kind?: Approval['kind'];
-	/** Why the user is asked about a change to a file, or what the important code does. */
-	reason?: string;
-	/** The new text of that change or the code to mark, while the user is asked. */
-	text?: string;
-	/** Where the command runs, when that is not the workspace folder. */
-	folder?: string;
-	/** Of a command: the end of what it printed. */
-	output?: string;
-	/** What the user is asked to decide for a plan, and their answer. */
-	question?: Question;
-	answer?: string;
-	state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped';
-	/** Why it failed. */
-	problem?: string;
-}
-
-/** An answer in the order it came: text, remarks between tool calls, and tool calls. */
-type Part =
-	| { readonly kind: 'text' | 'progress'; text: string }
-	| { readonly kind: 'step'; readonly step: Step };
-
-interface ChatMessage {
-	readonly role: 'user' | 'assistant';
-	content: string;
-	/** User: names the state of the files before the message. */
-	readonly id?: string;
-	/** User: the mode the message was sent in. */
-	readonly mode?: Mode;
-	/** User: what was attached. */
-	readonly references?: readonly Reference[];
-	/** User: the files with project rules that went along, when they are others than before. */
-	rules?: readonly string[];
-	/** User: what the editor showed when the message was sent. */
-	readonly context?: string;
-	/** Assistant: the model that answered. */
-	model?: string;
-	/** Assistant: how the answer came about. Missing in conversations from before this was kept. */
-	parts?: Part[];
-	/** Assistant: files it changed. */
-	edited?: string[];
-	/** Assistant: places it marked. */
-	marks?: MarkEntry[];
-	/** Assistant: remarks from the app (cut off, stopped). */
-	notices?: string[];
-	/** Assistant: why the request failed. */
-	error?: string;
-	/** Assistant: what can be done about that. */
-	problem?: { readonly kind: ProblemKind; readonly provider: Provider };
-	/** Assistant: it ended before it was done, so it can go on. */
-	unfinished?: boolean;
-}
-
-/** A message that is ready to be sent. */
-interface Draft {
-	readonly text: string;
-	/** The mode it was sent in. */
-	readonly mode: Mode;
-	readonly references: readonly Reference[];
-}
 
 /** An answer that is being written. */
 interface Run {
@@ -118,6 +43,8 @@ interface Run {
 	readonly questions: Map<Step, (allowed: boolean) => void>;
 	/** The open points of a plan that wait for the user's answer. */
 	readonly choices: Map<Step, (answer: string | undefined) => void>;
+	/** Resolves when the answer is complete and saved. */
+	end?: Promise<void>;
 }
 
 const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'workbench.action.files.openFolder'] as const;
@@ -462,7 +389,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				const drafts = run?.queue.splice(0) ?? [];
 				if (run && drafts.length) {
 					run.source.cancel();
-					await this.finished(run);
+					await run.end;
 					await this.start(joinDrafts(drafts));
 				}
 				break;
@@ -735,13 +662,6 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		await this.run(message);
 	}
 
-	/** Runs that ended, for who waits for that. */
-	private readonly ends = new WeakMap<Run, Promise<void>>();
-
-	private async finished(run: Run): Promise<void> {
-		await this.ends.get(run);
-	}
-
 	/** Has the model answer `question`, the last message of the conversation. */
 	private async run(question: ChatMessage): Promise<void> {
 		const run: Run = {
@@ -757,9 +677,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			choices: new Map(),
 		};
 		this.running = run;
-		const end = this.answer(run, toMode(question.mode));
-		this.ends.set(run, end);
-		await end;
+		run.end = this.answer(run, toMode(question.mode));
+		await run.end;
 		// Written after the model asked for messages for the last time. After a stop it goes back to the
 		// input: a stop is not a reason to start again.
 		if (this.chat === run.chat && !this.running && run.queue.length) {
@@ -972,6 +891,23 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	// --- commands and changes that need the user's word
 
+	/** Shows that `step` waits, and has it among `waiting` until the user answers. A stop gives `stopped`. */
+	private async waitForUser<T>(run: Run, step: Step, update: () => void, waiting: Map<Step, (answer: T) => void>, stopped: T): Promise<T> {
+		step.state = 'waiting';
+		update();
+		const answer = await new Promise<T>(resolve => {
+			const cancellation = run.source.token.onCancellationRequested(() => resolve(stopped));
+			waiting.set(step, answer => {
+				cancellation.dispose();
+				resolve(answer);
+			});
+			this.updateBadge();
+		});
+		waiting.delete(step);
+		this.updateBadge();
+		return answer;
+	}
+
 	private async approve(run: Run, mode: Mode, step: Step, update: () => void): Promise<boolean> {
 		if (mode === 'auto' && canAlwaysRun(step) && !isRiskyCommand(step.command ?? '')) {
 			return true;
@@ -980,18 +916,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (canAlwaysRun(step) && this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(commandKey(step))) {
 			return true;
 		}
-		step.state = 'waiting';
-		update();
-		const allowed = await new Promise<boolean>(resolve => {
-			const cancellation = run.source.token.onCancellationRequested(() => resolve(false));
-			run.questions.set(step, allowed => {
-				cancellation.dispose();
-				resolve(allowed);
-			});
-			this.updateBadge();
-		});
-		run.questions.delete(step);
-		this.updateBadge();
+		const allowed = await this.waitForUser(run, step, update, run.questions, false);
 		step.state = allowed ? 'running' : 'skipped';
 		update();
 		return allowed;
@@ -1014,18 +939,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	/** Has the user decide a point of a plan. */
 	private async choose(run: Run, step: Step, update: () => void): Promise<string | undefined> {
-		step.state = 'waiting';
-		update();
-		const answer = await new Promise<string | undefined>(resolve => {
-			const cancellation = run.source.token.onCancellationRequested(() => resolve(undefined));
-			run.choices.set(step, answer => {
-				cancellation.dispose();
-				resolve(answer);
-			});
-			this.updateBadge();
-		});
-		run.choices.delete(step);
-		this.updateBadge();
+		const answer = await this.waitForUser(run, step, update, run.choices, undefined);
 		step.state = answer !== undefined || run.source.token.isCancellationRequested ? 'running' : 'skipped';
 		return answer;
 	}
@@ -1114,17 +1028,6 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 }
 
-/** A message without what the webview does not show: the text of the attached files. */
-function forWebview(message: ChatMessage): ChatMessage {
-	return message.references?.some(reference => reference.text !== undefined && reference.kind !== 'terminal')
-		? { ...message, references: message.references.map(reference => reference.kind === 'terminal' ? reference : { ...reference, text: undefined }) }
-		: message;
-}
-
-function newAnswer(): ChatMessage {
-	return { role: 'assistant', content: '', parts: [], notices: [] };
-}
-
 function newLog(): ToolLog {
 	return { edited: new Map(), marks: [], started: new Set() };
 }
@@ -1138,49 +1041,3 @@ function commandKey(step: Step): string {
 	return JSON.stringify([step.command, step.folder ?? '', ...(step.kind === 'background' ? ['background'] : [])]);
 }
 
-function joinDrafts(drafts: readonly Draft[]): Draft {
-	return { text: drafts.map(draft => draft.text).join('\n\n'), references: drafts.flatMap(draft => draft.references), mode: drafts[drafts.length - 1].mode };
-}
-
-/** The path of the plan that was saved last. */
-function currentPlan(history: readonly ChatMessage[]): string | undefined {
-	return history.flatMap(message => message.parts ?? []).flatMap(part => part.kind === 'step' ? [part.step] : []).findLast(step => step.tool === 'save_plan' && step.state === 'done')?.path;
-}
-
-/** What an answer did, for the model: later requests hold its text but not its tool calls. */
-function describeWork(message: ChatMessage): string[] {
-	const out: string[] = [];
-	const read = new Set<string>();
-	for (const part of message.parts ?? []) {
-		if (part.kind !== 'step') {
-			continue;
-		}
-		const { tool, command, kind, label, state, problem, path, question, answer } = part.step;
-		if (question) {
-			out.push(`Asked: ${question.text} ${answer === undefined ? '(not answered)' : `The user decided: ${answer}`}`);
-		} else if (kind === 'background' || tool === 'stop_command') {
-			out.push(`${label}${command ? ` \`${command}\`` : ''}: ${kind === 'background' && state === 'done' ? 'started' : problem ?? state}`);
-		} else if (command) {
-			out.push(`Ran \`${command}\`: ${state === 'done' ? 'exit code 0' : problem ?? state}`);
-		} else if (tool === 'save_plan' && state === 'done') {
-			out.push(`Saved the plan in ${path}`);
-		} else if (tool === 'write_temp_file' && state === 'done') {
-			out.push(`Wrote the temporary file ${path}`);
-		} else if (tool === 'read_file' && path) {
-			read.add(path);
-		}
-	}
-	if (read.size) {
-		out.unshift(`Read: ${[...read].join(', ')}`);
-	}
-	if (message.edited?.length) {
-		out.push(`Edited: ${message.edited.join(', ')}`);
-	}
-	if (message.marks?.length) {
-		out.push(`Marked: ${message.marks.map(mark => `${mark.path}:${mark.startLine}-${mark.endLine}`).join('; ')}`);
-	}
-	if (message.unfinished) {
-		out.push('This answer was ended before you were done.');
-	}
-	return out;
-}
