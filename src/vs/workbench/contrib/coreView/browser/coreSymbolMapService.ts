@@ -1,0 +1,89 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import { Disposable } from '../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
+import { ISymbolEntry, ISymbolFile, ISymbolMap } from '../common/symbolMap.js';
+
+/** Registered by the AI Assist extension. */
+export const symbolMapCommand = '_aiAssist.symbolMap';
+
+export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapService {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _state = observableValue(this, SymbolMapState.Idle);
+	readonly state = this._state;
+	private readonly _files = observableValue<ReadonlyMap<string, readonly ISymbolEntry[]>>(this, new Map());
+	readonly files = this._files;
+	/** Changes that came while the map was on its way. */
+	private _early: ISymbolFile[] = [];
+
+	constructor(
+		@ICommandService private readonly _commandService: ICommandService,
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		// The extension starts after the window, and only once the folder is trusted.
+		this._register(CommandsRegistry.onDidRegisterCommand(id => {
+			if (id === symbolMapCommand && this._state.get() !== SymbolMapState.Idle) {
+				this._load();
+			}
+		}));
+	}
+
+	load(): void {
+		const state = this._state.get();
+		if (state === SymbolMapState.Idle || state === SymbolMapState.Failed) {
+			this._load();
+		}
+	}
+
+	private async _load(): Promise<void> {
+		if (this._state.get() === SymbolMapState.Loading) {
+			return;
+		}
+		if (!CommandsRegistry.getCommand(symbolMapCommand)) {
+			this._state.set(SymbolMapState.Missing, undefined);
+			return;
+		}
+		this._state.set(SymbolMapState.Loading, undefined);
+		this._early = [];
+		try {
+			const map = await this._commandService.executeCommand<ISymbolMap>(symbolMapCommand);
+			this._files.set(this._with(new Map(), [...map?.files ?? [], ...this._early]), undefined);
+			this._state.set(SymbolMapState.Ready, undefined);
+		} catch (error) {
+			this._logService.error('[coreView] no symbol map', error);
+			this._state.set(SymbolMapState.Failed, undefined);
+		}
+		this._early = [];
+	}
+
+	/** Takes over the new entries of files that changed. */
+	update(files: readonly ISymbolFile[]): void {
+		if (this._state.get() === SymbolMapState.Loading) {
+			this._early.push(...files);
+		} else if (this._state.get() === SymbolMapState.Ready) {
+			this._files.set(this._with(this._files.get(), files), undefined);
+		}
+	}
+
+	private _with(before: ReadonlyMap<string, readonly ISymbolEntry[]>, files: readonly ISymbolFile[]): ReadonlyMap<string, readonly ISymbolEntry[]> {
+		const result = new Map(before);
+		for (const { uri, symbols } of files) {
+			const key = URI.revive(uri).toString();
+			if (symbols) {
+				result.set(key, symbols);
+			} else {
+				result.delete(key);
+			}
+		}
+		return result;
+	}
+}

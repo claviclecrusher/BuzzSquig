@@ -38,14 +38,14 @@ export interface ToolLog {
 
 /** Something the user has to agree to. */
 export interface Approval {
-	/** Run a command and wait for it, let one run in the background, stop one that does, or change a file. */
-	readonly kind: 'run' | 'background' | 'stop' | 'change';
+	/** Run a command and wait for it, let one run in the background, stop one that does, change a file, or mark important code. */
+	readonly kind: 'run' | 'background' | 'stop' | 'change' | 'important';
 	readonly command?: string;
 	/** Where it runs, when that is not the workspace folder. */
 	readonly folder?: string;
-	/** Why the user is asked about a change. */
+	/** Why the user is asked about a change, or why the code is important. */
 	readonly reason?: string;
-	/** The new text of a change. */
+	/** The new text of a change, or the code to mark. */
 	readonly text?: string;
 }
 
@@ -274,10 +274,26 @@ const markTool: ToolDefinition = {
 	},
 };
 
+const importantTool: ToolDefinition = {
+	name: 'mark_important',
+	description: 'Mark a range of lines as important code of the project. The core view of the editor, a block diagram of the classes, always shows the code marked there. Only when the user asks for it: to mark, pick or choose important or core code. The user confirms each mark. Call it once for each place, with the lines that matter (at most a function, usually fewer) rather than whole classes.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			path: { type: 'string', description: 'Path relative to the workspace.' },
+			start_line: { type: 'integer', description: 'First line, from 1.' },
+			end_line: { type: 'integer', description: 'Last line, inclusive.' },
+			note: { type: 'string', description: 'A few words on what the code does; shown next to it.' },
+		},
+		required: ['path', 'start_line', 'end_line', 'note'],
+		additionalProperties: false,
+	},
+};
+
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	switch (mode) {
-		case 'edit': return [...readTools, ...editTools, ...notebookTools, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
-		case 'read': return [...readTools, ...(withCommands ? [checkCommandTool] : [])];
+		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...(withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [])];
+		case 'read': return [...readTools, importantTool, ...(withCommands ? [checkCommandTool] : [])];
 		case 'search': return [...readTools, markTool];
 	}
 }
@@ -428,6 +444,7 @@ export class WorkspaceTools {
 			case 'check_command': return { label: vscode.l10n.t("Check background command {0}", String(input.id)) };
 			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
 			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
+			case 'mark_important': return { label: vscode.l10n.t("Mark as important"), path, line };
 			default: return { label: name };
 		}
 	}
@@ -447,6 +464,7 @@ export class WorkspaceTools {
 			case 'check_command': return this.checkCommand(input, call);
 			case 'stop_command': return this.stopCommand(input, call);
 			case 'mark': return this.mark(input, call.log);
+			case 'mark_important': return this.markImportant(input, call);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
 	}
@@ -797,6 +815,29 @@ export class WorkspaceTools {
 		}
 		await this.background.stop(id);
 		return { ...await this.look(id, 0, 20, call), ...(command ? { ok: true } : {}) };
+	}
+
+	private async markImportant(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const uri = this.resolve(String(input.path));
+		if (isNotebook(uri)) {
+			return { ok: false, text: 'Code in notebooks cannot be marked as important.' };
+		}
+		const document = await vscode.workspace.openTextDocument(uri);
+		const [first, last] = [Number(input.start_line), Number(input.end_line)];
+		if (!(first >= 1 && first <= last && last <= document.lineCount)) {
+			return { ok: false, text: `The file has the lines 1-${document.lineCount}.` };
+		}
+		const note = String(input.note).trim();
+		const text = document.getText(new vscode.Range(first - 1, 0, last - 1, document.lineAt(last - 1).text.length));
+		const version = document.version;
+		if (!await call.approve({ kind: 'important', reason: note, text })) {
+			return { ok: false, text: 'The user does not want this place marked. Go on with the others, if any.' };
+		}
+		if (document.version !== version) {
+			return { ok: false, text: 'The file changed while the user was asked. Read it again and call mark_important with the lines of now.' };
+		}
+		const done = await vscode.commands.executeCommand<boolean>('_coreView.addMark', uri, first, last, note);
+		return done ? { ok: true, text: `Marked ${this.display(uri)}:${first}-${last} as important.` } : { ok: false, text: 'It could not be marked.' };
 	}
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {

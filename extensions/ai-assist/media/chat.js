@@ -268,14 +268,15 @@
 			line.title = step.problem;
 		}
 		const asksForChange = step.kind === 'change' && step.state === 'waiting';
-		if (!step.command && !asksForChange) {
+		const asksForMark = step.kind === 'important' && step.state === 'waiting';
+		if (!step.command && !asksForChange && !asksForMark) {
 			return node;
 		}
 		node.classList.add('command');
-		if (asksForChange) {
+		if (asksForChange || asksForMark) {
 			node.append(el('div', { class: 'reason' }, [step.reason]));
 		}
-		const text = asksForChange ? step.text : step.command;
+		const text = asksForChange || asksForMark ? step.text : step.command;
 		if (text) {
 			node.append(el('pre', { class: 'command-line' }, [el('code', {}, [text])]));
 		}
@@ -292,6 +293,9 @@
 			] : asksForChange ? [
 				button('Allow', 'run', 'Make this one change; you can still reject it afterwards', 'primary'),
 				button('Skip', 'skip', 'Do not change the file; the assistant goes on without it'),
+			] : asksForMark ? [
+				button('Mark', 'run', 'Mark this code as important; the core view then always shows it', 'primary'),
+				button('Skip', 'skip', 'Do not mark this place; the assistant goes on with the others'),
 			] : [
 				button('Run', 'run', step.kind === 'background' ? 'Start this command; it goes on until it ends or you stop it, also when the window is closed' : 'Run this command once', 'primary'),
 				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),

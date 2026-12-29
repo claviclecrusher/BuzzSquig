@@ -41,9 +41,9 @@ interface Step {
 	command?: string;
 	/** What the user is asked. Missing: to run the command and wait for it. */
 	kind?: Approval['kind'];
-	/** Why the user is asked about a change to a file. */
+	/** Why the user is asked about a change to a file, or what the important code does. */
 	reason?: string;
-	/** The new text of that change, while the user is asked. */
+	/** The new text of that change or the code to mark, while the user is asked. */
 	text?: string;
 	/** Where the command runs, when that is not the workspace folder. */
 	folder?: string;
@@ -1075,7 +1075,7 @@ function newLog(): ToolLog {
 }
 
 function canAlwaysRun({ kind }: Step): boolean {
-	return kind !== 'stop' && kind !== 'change';
+	return kind !== 'stop' && kind !== 'change' && kind !== 'important';
 }
 
 /** What Always Run allows. In the background a command has no time limit, so that is allowed on its own. */

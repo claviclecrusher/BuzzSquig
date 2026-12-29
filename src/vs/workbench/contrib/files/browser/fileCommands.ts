@@ -36,6 +36,7 @@ import { basename, joinPath, isEqual } from '../../../../base/common/resources.j
 import { IDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
+import { CoreViewCodeEditor } from '../../coreView/browser/coreViewCodeEditor.js';
 import { EmbeddedCodeEditorWidget } from '../../../../editor/browser/widget/codeEditor/embeddedCodeEditorWidget.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -447,7 +448,7 @@ async function saveSelectedEditors(accessor: ServicesAccessor, options?: ISaveEd
 	// find it in our text file models. Currently, only textual editors
 	// support embedded editors.
 	const focusedCodeEditor = codeEditorService.getFocusedCodeEditor();
-	if (focusedCodeEditor instanceof EmbeddedCodeEditorWidget && !focusedCodeEditor.isSimpleWidget) {
+	if ((focusedCodeEditor instanceof EmbeddedCodeEditorWidget || focusedCodeEditor instanceof CoreViewCodeEditor) && !focusedCodeEditor.isSimpleWidget) {
 		const resource = focusedCodeEditor.getModel()?.uri;
 
 		// Check that the resource of the model was not saved already

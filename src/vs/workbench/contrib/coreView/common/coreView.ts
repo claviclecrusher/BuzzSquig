@@ -1,0 +1,82 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import { Event } from '../../../../base/common/event.js';
+import { IObservable } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
+import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { IAcceptedChange, ICoreMark } from './coreMarks.js';
+import { ISymbolEntry } from './symbolMap.js';
+
+export const coreViewEditorId = 'workbench.editor.coreView';
+
+export const enum CoreViewCommandId {
+	Toggle = 'coreView.toggle',
+	Mark = 'coreView.markSelection',
+	Unmark = 'coreView.unmarkSelection',
+	NextChange = 'coreView.nextChange',
+	PreviousChange = 'coreView.previousChange',
+}
+
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the core view is the active editor"));
+/** Set around the code editors in the core view. */
+export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the core view"));
+export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));
+
+// --- the symbol map
+
+export const enum SymbolMapState {
+	/** Nobody asked for it yet. */
+	Idle,
+	/** The assistant does not run (yet), or does not make a map. */
+	Missing,
+	Loading,
+	Ready,
+	Failed,
+}
+
+export const ICoreSymbolMapService = createDecorator<ICoreSymbolMapService>('coreSymbolMapService');
+
+export interface ICoreSymbolMapService {
+	readonly _serviceBrand: undefined;
+	readonly state: IObservable<SymbolMapState>;
+	/** The symbols of each file, by its address. A new map after each change. */
+	readonly files: IObservable<ReadonlyMap<string, readonly ISymbolEntry[]>>;
+	/** Asks for the map, unless that was done before. */
+	load(): void;
+}
+
+// --- important code
+
+export interface IPlacedMark extends ICoreMark {
+	readonly uri: URI;
+	/** The marked code was not found in the file any more. */
+	readonly isLost: boolean;
+}
+
+export const ICoreMarksService = createDecorator<ICoreMarksService>('coreMarksService');
+
+export interface ICoreMarksService {
+	readonly _serviceBrand: undefined;
+	readonly marks: IObservable<readonly IPlacedMark[]>;
+	whenReady(): Promise<void>;
+	/** Marks lines of a file. Returns false when it is outside of the workspace or the marks cannot be saved. */
+	add(uri: URI, startLine: number, endLine: number, note?: string): Promise<boolean>;
+	remove(ids: readonly string[]): Promise<void>;
+}
+
+// --- accepted AI changes
+
+export const ICoreAcceptedService = createDecorator<ICoreAcceptedService>('coreAcceptedService');
+
+/** Remembers what the user accepted from the AI until it is committed, to tell it from their own changes. */
+export interface ICoreAcceptedService {
+	readonly _serviceBrand: undefined;
+	readonly onDidChange: Event<void>;
+	get(uri: URI): readonly IAcceptedChange[];
+	/** Forgets what `keep` returns false for. */
+	prune(uri: URI, keep: (change: IAcceptedChange) => boolean): void;
+}

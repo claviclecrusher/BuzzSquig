@@ -28,9 +28,10 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { minimapGutterAddedBackground, minimapGutterDeletedBackground, minimapGutterModifiedBackground, overviewRulerAddedForeground, overviewRulerDeletedForeground, overviewRulerModifiedForeground } from '../../scm/common/quickDiff.js';
 import { AiReviewCommandId, ctxAiReviewFilePending, IAiReviewFile, IAiReviewService } from '../common/aiReview.js';
+import { ctxInCoreView } from '../../coreView/common/coreView.js';
 import { AiReviewBar, ReviewButtons } from './aiReviewBar.js';
 
-const lineAddDecoration = ModelDecorationOptions.createDynamic({ ...diffLineAddDecorationBackground, stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
+export const lineAddDecoration = ModelDecorationOptions.createDynamic({ ...diffLineAddDecorationBackground, stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 const addDecoration = ModelDecorationOptions.createDynamic({ ...diffAddDecoration, stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 
 function rulerDecoration(overviewRulerColor: string, minimapColor: string): ModelDecorationOptions {
@@ -62,6 +63,21 @@ function hasMarksWithinLines(hunk: DetailedLineRangeMapping): boolean {
 	return hunk.original.length === hunk.modified.length;
 }
 
+/** Fills `domNode` with the lines that `hunk` took away. Returns how many lines high that is. */
+export function renderRemovedLines(editor: ICodeEditor, original: ITextModel, hunk: DetailedLineRangeMapping, domNode: HTMLElement): number {
+	original.tokenization.forceTokenization(Math.max(1, hunk.original.endLineNumberExclusive - 1));
+	const source = new LineSource(
+		hunk.original.mapToLineArray(line => original.tokenization.getLineTokens(line)),
+		[],
+		original.mightContainNonBasicASCII(),
+		original.mightContainRTL(),
+	);
+	const inline = !hasMarksWithinLines(hunk) ? [] : (hunk.innerChanges ?? [])
+		.filter(change => !change.originalRange.isEmpty())
+		.map(change => new InlineDecoration(change.originalRange.delta(-(hunk.original.startLineNumber - 1)), diffDeleteDecoration.className!, InlineDecorationType.Regular));
+	return renderLines(source, RenderOptions.fromEditor(editor), inline, domNode, true).heightInLines;
+}
+
 /** Shows the AI changes in an editor and lets the user go through them. */
 export class AiReviewController extends Disposable implements IEditorContribution {
 
@@ -75,6 +91,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	readonly file: IObservable<IAiReviewFile | undefined>;
 
 	private readonly _editorObs: ObservableCodeEditor;
+	/** There an editor shows only a part of the file, and the changes are gone through from outside. */
+	private readonly _isInCoreView: boolean;
 	private readonly _hoveredHunk = observableValue<DetailedLineRangeMapping | undefined>(this, undefined);
 
 	constructor(
@@ -85,6 +103,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	) {
 		super();
 		this._editorObs = observableCodeEditor(_editor);
+		this._isInCoreView = !!ctxInCoreView.getValue(contextKeyService);
 		this.file = derived(this, reader => {
 			const model = this._editorObs.model.read(reader);
 			return model ? this._reviewService.getFile(model.uri, reader) : undefined;
@@ -104,7 +123,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}));
 
 		const isInMultiDiffEditor = !!EditorContextKeys.inMultiDiffEditor.getValue(contextKeyService);
-		if (!isInMultiDiffEditor) {
+		if (!isInMultiDiffEditor && !this._isInCoreView) {
 			this._register(autorun(reader => {
 				const file = this.file.read(reader);
 				// A notebook has one bar for all of its cells.
@@ -161,7 +180,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}
 		const { first } = hunkLines(hunk, file.modified);
 		const done = decision === 'accept' ? await this._reviewService.acceptHunk(file, hunk) : await this._reviewService.rejectHunk(file, hunk);
-		if (!done || this.file.get() !== file || !file.hunks.get().length) {
+		if (!done || this.file.get() !== file || !file.hunks.get().length || this._isInCoreView) {
 			return;
 		}
 		const next = file.hunks.get().find(other => hunkLines(other, file.modified).last >= first) ?? file.hunks.get()[0];
@@ -206,7 +225,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 						continue;
 					}
 					const domNode = $('.ai-review-removed-lines.view-lines.line-delete.monaco-mouse-cursor-text');
-					const heightInLines = this._renderRemovedLines(file.original, hunk, domNode);
+					const heightInLines = renderRemovedLines(this._editor, file.original, hunk, domNode);
 					zoneHeights.set(hunk, heightInLines);
 					zoneIds.push(accessor.addZone({ afterLineNumber: hunk.modified.startLineNumber - 1, heightInLines, domNode, marginDomNode: $('.gutter-delete'), ordinal: 50000 }));
 				}
@@ -248,7 +267,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 			const hovered = this._hoveredHunk.read(reader);
 			const current = this.currentHunk(reader);
 			// Away from all changes, as in a file that has just been opened, the first one shows what can be done.
-			const shown = new Set(hovered || current ? [hovered, current] : [hunks.at(0)]);
+			const shown = new Set(hovered || current ? [hovered, current] : [hunks.find(hunk => !this._isHidden(hunkLines(hunk, file.modified).first))]);
 			for (const hunk of shown) {
 				if (hunk && hunks.includes(hunk) && file.modified.getVersionId() === versionId) {
 					this._renderHunkButtons(hunk, zoneHeights.get(hunk) ?? 0, reader.store);
@@ -257,18 +276,9 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}));
 	}
 
-	private _renderRemovedLines(original: ITextModel, hunk: DetailedLineRangeMapping, domNode: HTMLElement): number {
-		original.tokenization.forceTokenization(Math.max(1, hunk.original.endLineNumberExclusive - 1));
-		const source = new LineSource(
-			hunk.original.mapToLineArray(line => original.tokenization.getLineTokens(line)),
-			[],
-			original.mightContainNonBasicASCII(),
-			original.mightContainRTL(),
-		);
-		const inline = !hasMarksWithinLines(hunk) ? [] : (hunk.innerChanges ?? [])
-			.filter(change => !change.originalRange.isEmpty())
-			.map(change => new InlineDecoration(change.originalRange.delta(-(hunk.original.startLineNumber - 1)), diffDeleteDecoration.className!, InlineDecorationType.Regular));
-		return renderLines(source, RenderOptions.fromEditor(this._editor), inline, domNode, true).heightInLines;
+	/** Whether `line` is folded or, in the core view, in another part of the file. */
+	private _isHidden(line: number): boolean {
+		return !!this._editor._getViewModel()?.getHiddenAreas().some(range => range.startLineNumber <= line && line <= range.endLineNumber);
 	}
 
 	private _renderHunkButtons(hunk: DetailedLineRangeMapping, removedLines: number, store: DisposableStore): void {

@@ -6,6 +6,7 @@
 import { raceTimeout, RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
@@ -31,7 +32,7 @@ import { IFilesConfigurationService } from '../../../services/filesConfiguration
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
-import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
 import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
 import { NotebookCellTextModel } from '../../notebook/common/model/notebookCellTextModel.js';
 import { NotebookTextModel } from '../../notebook/common/model/notebookTextModel.js';
@@ -108,9 +109,20 @@ class TrackedFile extends Disposable {
 	}
 }
 
+/** The text of `hunks`, before the decision about them. */
+function linesOf(file: AiReviewFile, hunks: readonly DetailedLineRangeMapping[]): IAiReviewAccepted['changes'] {
+	return hunks.map(hunk => ({
+		added: hunk.modified.mapToLineArray(line => file.modified.getLineContent(line)),
+		removed: hunk.original.mapToLineArray(line => file.original.getLineContent(line)),
+	}));
+}
+
 export class AiReviewService extends Disposable implements IAiReviewService, ITextModelContentProvider {
 
 	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidAccept = this._register(new Emitter<IAiReviewAccepted>());
+	readonly onDidAccept = this._onDidAccept.event;
 
 	private readonly _stores = new Map<TrackedFile, IDisposable>();
 	private readonly _tracked = observableValue<readonly TrackedFile[]>(this, []);
@@ -500,7 +512,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				await this._keepingSaved(tracked.uri, () => this._removeCell(tracked));
 				return true;
 			}
-			return tracked.acceptHunk(hunk);
+			const accepted = linesOf(tracked, [hunk]);
+			if (!tracked.acceptHunk(hunk)) {
+				return false;
+			}
+			this._onDidAccept.fire({ uri: tracked.uri, changes: accepted });
+			return true;
 		}) ?? false;
 	}
 
@@ -520,7 +537,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			const removed = files.filter(file => file.isRemoved.get());
 			for (const file of files) {
 				if (!removed.includes(file)) {
+					const accepted = linesOf(file, file.hunks.get());
 					file.acceptAll();
+					this._onDidAccept.fire({ uri: file.uri, changes: accepted });
 				}
 			}
 			if (removed.length) {
