@@ -15,6 +15,24 @@
 	display: none;
 }
 
+/* The start page in an editor group without editors, in place of the watermark */
+.monaco-workbench .part.editor > .content .editor-group-container.has-start-page {
+	position: relative;
+}
+
+.monaco-workbench .part.editor > .content .editor-group-container > .start-page {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%; /* inherited by the page */
+}
+
+.monaco-workbench .part.editor > .content .editor-group-container.has-start-page > .editor-group-watermark-wrapper > .editor-group-watermark,
+.monaco-workbench .part.editor > .content .editor-group-container:not(.empty) > .start-page {
+	display: none;
+}
+
 .monaco-workbench .part.editor > .content .gettingStartedContainer {
 	box-sizing: border-box;
 	line-height: 16px;
@@ -948,32 +966,12 @@
 	background: transparent;
 }
 
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .openAWalkthrough > button,
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .showOnStartup {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .openAWalkthrough > button {
 	text-align: center;
 	display: flex;
 	justify-content: center;
 	align-items: center;
 	gap: 8px;
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .showOnStartup {
-	padding: var(--vscode-spacing-size40);
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox {
-	color: inherit !important;
-	height: 18px;
-	width: 18px;
-	border: 1px solid transparent;
-	border-radius: 3px;
-	padding: 0;
-	margin-right: 9px;
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: 2px;
 }
 
 /* Don't show focus outline on mouse click. Instead only show outline on keyboard focus. */
@@ -986,10 +984,6 @@
 	outline-offset: 0;
 }
 
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox.codicon:not(.checked)::before {
-	opacity: 0;
-}
 
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer > .footer p {
 	margin: 0;
@@ -1037,7 +1031,7 @@
 	margin-bottom: var(--vscode-spacing-size80);
 }
 
-/* With room to spare, set the Agents window graphic and button apart from the startup checkbox, so that they don't read as one group. */
+/* With room to spare, set the Agents window graphic and button apart from the lists. */
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer.agents-window-graphic-shown.agents-window-graphic-spacious > .footer > .agents-banner {
 	margin-bottom: var(--vscode-spacing-size240);
 }
@@ -1484,18 +1478,6 @@
 
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-category .new-badge {
 	background-color: var(--vscode-activityBarBadge-background);
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox {
-	background-color: var(--vscode-checkbox-background) !important;
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox {
-	color: var(--vscode-checkbox-foreground) !important;
-}
-
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlide .getting-started-checkbox {
-	border-color: var(--vscode-checkbox-border) !important;
 }
 
 /* The first page: one compact column pair under a small title */

@@ -140,8 +140,8 @@ class RemoteEmptyWorkbenchPresentation extends Disposable implements IWorkbenchC
 		super();
 
 		function shouldShowExplorer(): boolean {
-			const startupEditor = configurationService.getValue<string>('workbench.startupEditor');
-			return startupEditor !== 'welcomePage' && startupEditor !== 'welcomePageInEmptyWorkbench';
+			// Without a startup editor, the start page offers what to open
+			return configurationService.getValue<string>('workbench.startupEditor') !== 'none';
 		}
 
 		function shouldShowTerminal(): boolean {

@@ -10,7 +10,7 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE } from '../../../../platform/workspace/common/workspace.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
@@ -18,7 +18,7 @@ import { Disposable, } from '../../../../base/common/lifecycle.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
-import { GettingStartedEditorOptions, GettingStartedInput, gettingStartedInputTypeId } from './gettingStartedInput.js';
+import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { getTelemetryLevel } from '../../../../platform/telemetry/common/telemetryUtils.js';
@@ -41,7 +41,6 @@ export const restoreWalkthroughsConfigurationKey = 'workbench.welcomePage.restor
 export type RestoreWalkthroughsConfigurationValue = { folder: string; category?: string; step?: string };
 
 const configurationKey = 'workbench.startupEditor';
-const oldConfigurationKey = 'workbench.welcome.enabled';
 const telemetryOptOutStorageKey = 'workbench.telemetryOptOutShown';
 
 export class StartupPageEditorResolverContribution extends Disposable implements IWorkbenchContribution {
@@ -58,7 +57,7 @@ export class StartupPageEditorResolverContribution extends Disposable implements
 			`${GettingStartedInput.RESOURCE.scheme}:/**`,
 			{
 				id: GettingStartedInput.ID,
-				label: localize('welcome.displayName', "Welcome Page"),
+				label: localize('walkthrough.displayName', "Walkthrough"),
 				priority: RegisteredEditorPriority.builtin,
 			},
 			{
@@ -104,12 +103,6 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 
 		this.tryShowOnboarding();
 		this.run().then(undefined, onUnexpectedError);
-		this._register(this.editorService.onDidCloseEditor((e) => {
-			if (e.editor instanceof GettingStartedInput) {
-				e.editor.selectedCategory = undefined;
-				e.editor.selectedStep = undefined;
-			}
-		}));
 	}
 
 	private async run() {
@@ -117,13 +110,13 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		// Wait for resolving startup editor until we are restored to reduce startup pressure
 		await this.lifecycleService.when(LifecyclePhase.Restored);
 
-		// Agents mode shows no startup editor; it closes the Welcome pages the window restored in the mode itself
+		// Agents mode shows no startup editor; it closes the walkthroughs the window restored in the mode itself
 		if (this.agentsModeService.isActive) {
 			return;
 		}
 
 		if (AuxiliaryBarMaximizedContext.getValue(this.contextKeyService)) {
-			// If the auxiliary bar is maximized, we do not show the welcome page.
+			// If the auxiliary bar is maximized, we do not show a startup editor.
 			return;
 		}
 
@@ -142,17 +135,15 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return;
 		}
 
-		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService);
+		const enabled = isStartupPageEnabled(this.configurationService, this.environmentService);
 		if (enabled && this.lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 
-			// Open the welcome even if we opened a set of default editors
+			// Open the startup editor even if we opened a set of default editors
 			if (!this.editorService.activeEditor || this.layoutService.openedDefaultEditors) {
 				const startupEditorSetting = this.configurationService.inspect<string>(configurationKey);
 
 				if (startupEditorSetting.value === 'readme') {
 					await this.openReadme();
-				} else if (startupEditorSetting.value === 'welcomePage' || startupEditorSetting.value === 'welcomePageInEmptyWorkbench') {
-					await this.openGettingStarted(true);
 				} else if (startupEditorSetting.value === 'terminal') {
 					this.commandService.executeCommand(TerminalCommandId.CreateTerminalEditor);
 				}
@@ -202,32 +193,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 					}),
 					this.editorService.openEditors(readmes.filter(readme => !isMarkDown(readme)).map(readme => ({ resource: readme, options: { preserveFocus: this.shouldPreserveFocus() } }))),
 				]);
-			} else {
-				// If no readme is found, default to showing the welcome page.
-				await this.openGettingStarted();
 			}
-		}
-	}
-
-	private async openGettingStarted(showTelemetryNotice?: boolean) {
-		const startupEditorTypeID = gettingStartedInputTypeId;
-		const editor = this.editorService.activeEditor;
-
-		// Ensure that the welcome editor won't get opened more than once
-		if (editor?.typeId === startupEditorTypeID || this.editorService.editors.some(e => e.typeId === startupEditorTypeID)) {
-			return;
-		}
-
-		if (startupEditorTypeID === gettingStartedInputTypeId) {
-			this.editorService.openEditor({
-				resource: GettingStartedInput.RESOURCE,
-				options: {
-					index: editor ? 0 : undefined,
-					pinned: false,
-					preserveFocus: this.shouldPreserveFocus(),
-					...{ showTelemetryNotice }
-				},
-			});
 		}
 	}
 
@@ -265,7 +231,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return; // onboarding already completed
 		}
 
-		// Show the onboarding overlay on top of the welcome page
+		// Show the onboarding overlay on top of the start page
 		this.onboardingService.show();
 
 		// Mark onboarding as completed when dismissed
@@ -275,21 +241,11 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 	}
 }
 
-function isStartupPageEnabled(configurationService: IConfigurationService, contextService: IWorkspaceContextService, environmentService: IWorkbenchEnvironmentService) {
+function isStartupPageEnabled(configurationService: IConfigurationService, environmentService: IWorkbenchEnvironmentService) {
 	if (environmentService.skipWelcome) {
 		return false;
 	}
 
 	const startupEditor = configurationService.inspect<string>(configurationKey);
-	if (!startupEditor.userValue && !startupEditor.workspaceValue) {
-		const welcomeEnabled = configurationService.inspect(oldConfigurationKey);
-		if (welcomeEnabled.value !== undefined && welcomeEnabled.value !== null) {
-			return welcomeEnabled.value;
-		}
-	}
-
-	return startupEditor.value === 'welcomePage'
-		|| startupEditor.value === 'readme'
-		|| (contextService.getWorkbenchState() === WorkbenchState.EMPTY && startupEditor.value === 'welcomePageInEmptyWorkbench')
-		|| startupEditor.value === 'terminal';
+	return startupEditor.value === 'readme' || startupEditor.value === 'terminal';
 }
