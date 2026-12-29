@@ -8,7 +8,7 @@ import { columnCount, fillColumns, refillColumns } from '../../common/algorithmL
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
 import { layoutBlocks, layoutNested, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
-import { withChanges } from '../../common/structureChanges.js';
+import { editedSymbols, withChanges } from '../../common/structureChanges.js';
 import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
 
 const model = 'file:///p/model.py';
@@ -135,6 +135,18 @@ suite('Structure view', () => {
 				],
 				{ 'Block.norm': 'added', 'Flash': 'added', 'Attention': 'removed', 'Block.old': 'removed', [train]: 'added', 'Trainer': 'added' },
 			]);
+		});
+
+		test('a class around a changed line is edited, but not by what is added to it', () => {
+			const symbols = [type('Block', 1, 9), method('Block.forward', 2), method('Block.norm', 4), type('MLP', 10, 20)];
+			assert.deepStrictEqual([[2], [4], [6, 4], [30]].map(lines => [...editedSymbols(symbols, lines, new Map([['Block.norm', 'added']]))]), [['Block.forward', 'Block'], [], ['Block'], []]);
+		});
+
+		test('calls that change have lines of their own', () => {
+			const files = new Map([[model, [type('A', 1, 2), type('B', 3, 4)]]]);
+			const graph = buildCoreGraph(files, new Map([[model, [{ from: 'A', to: 'B', count: 2 }, { from: 'A', to: 'B', count: 1, change: 'added' as const }]]]), [], new Map([['B', 'removed']]));
+			const structure = new Structure(graph, () => ({ uri: 'file:///p', name: 'p' }));
+			assert.deepStrictEqual([callLines(graph.calls, structure, id => id), graph.nodeAt(model, 3)], [[{ from: 'A', to: 'B', count: 2 }, { from: 'A', to: 'B', count: 1, change: 'added' }], undefined]);
 		});
 
 		test('nothing waits', () => {

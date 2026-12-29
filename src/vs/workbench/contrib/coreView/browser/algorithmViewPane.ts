@@ -158,7 +158,7 @@ export class AlgorithmViewPane extends EditorPane {
 	private _start(): void {
 		const store = new DisposableStore();
 		this._data.value = store;
-		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, true));
+		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, true, undefined));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
 			this._marksService.marks.read(reader);

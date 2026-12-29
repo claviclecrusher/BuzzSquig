@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CoreGraph, fileName, ICoreCall, push } from './symbolMap.js';
+import { CoreGraph, fileName, ICoreCall, push, StructureChange } from './symbolMap.js';
 
 // The folders and files around the classes and functions of the project, and which of them are open.
 
@@ -34,6 +34,7 @@ export interface ICallLine {
 	readonly from: string;
 	readonly to: string;
 	readonly count: number;
+	readonly change?: StructureChange;
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true });
@@ -156,28 +157,28 @@ export function containerOf(file: string): string {
 	return `file:${file}`;
 }
 
-/** Joins the calls between the same two blocks. Calls within one block are left out. */
+/** Joins the calls between the same two blocks, those that are added or removed apart from the others. Calls within one block are left out. */
 export function callLines(calls: Iterable<ICoreCall>, structure: Structure, shownFor: (node: string) => string): ICallLine[] {
-	const between = new Map<string, { from: string; to: string; count: number }>();
-	const add = (lines: typeof between, from: string, to: string, count: number) => {
-		const key = `${from}\n${to}`;
+	const between = new Map<string, { from: string; to: string; count: number; change?: StructureChange }>();
+	const add = (lines: typeof between, [from, to]: [string, string], count: number, change: StructureChange | undefined) => {
+		const key = `${from}\n${to}\n${change ?? ''}`;
 		const line = lines.get(key);
 		if (line) {
 			line.count += count;
 		} else {
-			lines.set(key, { from, to, count });
+			lines.set(key, { from, to, count, ...(change ? { change } : {}) });
 		}
 	};
 	for (const call of calls) {
 		const from = shownFor(call.from);
 		const to = shownFor(call.to);
 		if (from !== to) {
-			add(between, from, to, call.count);
+			add(between, [from, to], call.count, call.change);
 		}
 	}
 	const lines: typeof between = new Map();
-	for (const { from, to, count } of between.values()) {
-		add(lines, ...structure.joined(from, to), count);
+	for (const { from, to, count, change } of between.values()) {
+		add(lines, structure.joined(from, to), count, change);
 	}
 	return [...lines.values()];
 }

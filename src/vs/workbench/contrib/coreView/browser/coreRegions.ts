@@ -27,6 +27,7 @@ import { ISCMRepository, ISCMResource, ISCMService } from '../../scm/common/scm.
 import { ILineChange, isStillUncommitted, ownChanges } from '../common/coreMarks.js';
 import { ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
+import { CoreChanges } from './coreChanges.js';
 
 /** Files with uncommitted changes beyond this number are not looked at. */
 const maxUncommittedFiles = 200;
@@ -68,6 +69,8 @@ export interface ICoreNote {
 
 interface IPart {
 	readonly nodeId: string;
+	/** Of code that is removed. Otherwise it is the one at `anchor`. */
+	readonly symbol?: ISymbolEntry;
 	start: number;
 	end: number;
 	readonly anchor: number;
@@ -100,6 +103,8 @@ export class CoreRegions extends Disposable {
 	constructor(
 		/** Only marks and AI changes, by file: without the uncommitted changes of the user and without the classes. */
 		private readonly _isForReview: boolean,
+		/** Knows the classes that are removed, which have a block of their own. */
+		private readonly _changes: CoreChanges | undefined,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
@@ -112,6 +117,7 @@ export class CoreRegions extends Disposable {
 		this._register(autorun(reader => {
 			this._marksService.marks.read(reader);
 			this._symbolMapService.files.read(reader);
+			this._changes?.structure.read(reader);
 			for (const file of this._reviewService.pendingFiles.read(reader)) {
 				file.hunks.read(reader);
 			}
@@ -247,29 +253,32 @@ export class CoreRegions extends Disposable {
 	private _regionsOf(file: CoreFile, model: ITextModel, marks: readonly IPlacedMark[], review: IAiReviewFile | undefined): ICoreRegion[] {
 		const lineCount = model.getLineCount();
 		const parts: IPart[] = [];
-		const add = (start: number, end: number, around: number, content: Partial<Pick<IPart, 'marks' | 'hunks' | 'own'>>) => {
+		const add = (start: number, end: number, around: number, content: Partial<Pick<IPart, 'marks' | 'hunks' | 'own'>>, symbol?: ISymbolEntry) => {
 			let anchor = Math.min(start, lineCount);
 			while (anchor < Math.min(end, lineCount) && !model.getLineContent(anchor).trim()) {
 				anchor++;
 			}
 			parts.push({
-				nodeId: (this._isForReview ? undefined : file.classAt(anchor)?.id) ?? file.uri.toString(),
+				nodeId: symbol?.id ?? (this._isForReview ? undefined : file.classAt(anchor)?.id) ?? file.uri.toString(),
+				symbol,
 				anchor,
 				start: Math.max(1, Math.min(start, lineCount) - around),
 				end: Math.min(lineCount, Math.max(start, end) + around),
 				marks: [], hunks: [], own: [], ...content,
 			});
 		};
-		const addChange = (change: DetailedLineRangeMapping, content: Partial<Pick<IPart, 'hunks' | 'own'>>) => {
+		const addChange = (change: DetailedLineRangeMapping, content: Partial<Pick<IPart, 'hunks' | 'own'>>, symbol?: ISymbolEntry) => {
 			const { startLineNumber: start, endLineNumberExclusive: end } = change.modified;
-			add(start, Math.max(start, end - 1), context, content);
+			add(start, Math.max(start, end - 1), context, content, symbol);
 		};
 		for (const mark of marks) {
 			add(mark.startLine, mark.endLine, 0, { marks: [mark] });
 		}
 		const hunks = review?.hunks.get() ?? [];
+		const structure = this._changes?.structure.get();
+		const removed = structure?.files.get(file.uri.toString())?.filter(({ id, kind }) => kind === 'class' && structure.changes.get(id) === 'removed') ?? [];
 		for (const hunk of hunks) {
-			addChange(hunk, { hunks: [hunk] });
+			addChange(hunk, { hunks: [hunk] }, hunk.modified.isEmpty ? removed.find(symbol => hunk.original.contains(symbol.startLine)) : undefined);
 		}
 		for (const own of file.ownChanges()) {
 			// A change on top of it by the AI is what is to be decided first.
@@ -318,7 +327,7 @@ export class CoreRegions extends Disposable {
 				model,
 				startLine: part.start,
 				endLine: part.end,
-				symbol: file.symbolAt(part.anchor),
+				symbol: part.symbol ?? file.symbolAt(part.anchor),
 				marks: part.marks,
 				hunks: part.hunks,
 				own: part.own,

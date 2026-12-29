@@ -73,6 +73,8 @@ export interface ICoreNode {
 	readonly members: readonly ISymbolEntry[];
 	/** Base classes that are not in the project, or not clear. */
 	readonly otherBases: readonly string[];
+	/** Of the whole class or file. The lines of what is removed are those from before. */
+	readonly change?: StructureChange;
 }
 
 /** How two classes belong together, from the upper to the lower one. */
@@ -120,10 +122,13 @@ export class CoreGraph {
 		return this._byFile.get(file) ?? [];
 	}
 
-	/** The smallest class around `line` of `file`, or else the block of the file. */
+	/** The smallest class around `line` of `file`, or else the block of the file. Not one that is removed. */
 	nodeAt(file: string, line: number): ICoreNode | undefined {
 		let found: ICoreNode | undefined;
 		for (const node of this.inFile(file)) {
+			if (node.change === 'removed') {
+				continue;
+			}
 			if (node.kind === 'file') {
 				found ??= node;
 			} else if (node.startLine <= line && line <= node.endLine && (!found || found.kind === 'file' || node.endLine - node.startLine < found.endLine - found.startLine)) {
@@ -152,9 +157,11 @@ export function fileName(file: string): string {
 
 /**
  * Builds the graph. `files` maps the address of each file to its symbols. The files in `alsoShown` get a block
- * even when they have nothing outside of classes, because something in them has to be shown.
+ * even when they have nothing outside of classes, because something in them has to be shown. `changes` has the ids of
+ * classes and functions, and the addresses of files, that are added or removed.
  */
-export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[]>, callsOf: ReadonlyMap<string, readonly ISymbolCall[]>, alsoShown: Iterable<string> = []): CoreGraph {
+export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[]>, callsOf: ReadonlyMap<string, readonly ISymbolCall[]>, alsoShown: Iterable<string> = [], changes: ReadonlyMap<string, StructureChange> = new Map()): CoreGraph {
+	const changeOf = (id: string) => changes.has(id) ? { change: changes.get(id) } : {};
 	const nodes: ICoreNode[] = [];
 	const edges = new Map<string, { from: string; to: string; kind: ICoreEdge['kind']; attributes: string[] }>();
 	const classes = new Set<string>();
@@ -216,6 +223,7 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 				endLine: symbol.endLine,
 				members: members.get(symbol.id) ?? [],
 				otherBases: bases.filter(base => !base.target || !classes.has(base.target)).map(base => base.name),
+				...changeOf(symbol.id),
 			});
 			for (const base of bases) {
 				if (base.target) {
@@ -227,7 +235,7 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 			}
 		}
 		if (functions.length || shown.has(file)) {
-			nodes.push({ id: file, kind: 'file', name: fileName(file), file, startLine: 1, endLine: Number.MAX_SAFE_INTEGER, members: functions, otherBases: [] });
+			nodes.push({ id: file, kind: 'file', name: fileName(file), file, startLine: 1, endLine: Number.MAX_SAFE_INTEGER, members: functions, otherBases: [], ...changeOf(file) });
 		}
 	}
 	const calls: ICoreCall[] = [];

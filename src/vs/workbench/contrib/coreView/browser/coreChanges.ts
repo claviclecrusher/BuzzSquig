@@ -6,13 +6,15 @@ import { ThrottledDelayer } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, observableValue } from '../../../../base/common/observable.js';
+import { LineRange } from '../../../../editor/common/core/ranges/lineRange.js';
+import { ITextModel } from '../../../../editor/common/model.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { IFileBefore, withChanges } from '../common/structureChanges.js';
+import { editedSymbols, IFileBefore, withChanges } from '../common/structureChanges.js';
 import { ISymbolFile } from '../common/symbolMap.js';
 
 /** Registered by the AI Assist extension. */
@@ -24,6 +26,26 @@ export class CoreChanges extends Disposable {
 	private readonly _before = observableValue<ReadonlyMap<string, IFileBefore>>(this, new Map());
 	/** Anew after each change of the map or of what waits for review. */
 	readonly structure = derived(this, reader => withChanges(this._symbolMapService.files.read(reader), this._symbolMapService.calls.read(reader), this._before.read(reader)));
+
+	/** The ids of the classes and functions that are neither added nor removed, but have other content. */
+	readonly edited = derived(this, reader => {
+		const { changes } = this.structure.read(reader);
+		const files = this._symbolMapService.files.read(reader);
+		const before = this._before.read(reader);
+		const edited = new Set<string>();
+		for (const file of this._reviewService.pendingFiles.read(reader)) {
+			const key = file.uri.toString();
+			const hunks = file.hunks.read(reader);
+			const symbols = files.get(key) ?? [];
+			for (const id of [
+				...editedSymbols(symbols, linesWithText(file.modified, hunks.map(({ modified }) => modified)), changes),
+				...editedSymbols(before.get(key)?.symbols ?? symbols, linesWithText(file.original, hunks.map(({ original }) => original)), changes),
+			]) {
+				edited.add(id);
+			}
+		}
+		return edited;
+	});
 
 	private readonly _delayer = this._register(new ThrottledDelayer<void>(100));
 
@@ -69,4 +91,9 @@ export class CoreChanges extends Disposable {
 			this._before.set(new Map(), undefined);
 		}
 	}
+}
+
+function linesWithText(model: ITextModel, ranges: readonly LineRange[]): number[] {
+	const last = model.isDisposed() ? 0 : model.getLineCount();
+	return ranges.flatMap(range => range.mapToLineArray(line => line)).filter(line => line <= last && model.getLineContent(line).trim());
 }

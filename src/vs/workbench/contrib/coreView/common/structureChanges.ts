@@ -58,6 +58,31 @@ export function withChanges(files: ReadonlyMap<string, readonly ISymbolEntry[]>,
 	return { files: allFiles, calls: allCalls, changes };
 }
 
+/**
+ * The classes and functions with other content that are neither added nor removed: those around `lines`, which are lines
+ * with text that changed. What is added or removed as a whole does not make the class around it an edited one.
+ */
+export function editedSymbols(symbols: readonly ISymbolEntry[], lines: Iterable<number>, changes: ReadonlyMap<string, StructureChange>): Set<string> {
+	const byId = new Map(symbols.map(symbol => [symbol.id, symbol]));
+	const edited = new Set<string>();
+	for (const line of lines) {
+		let inner: ISymbolEntry | undefined;
+		for (const symbol of symbols) {
+			if (symbol.startLine <= line && line <= symbol.endLine && (!inner || symbol.endLine - symbol.startLine < inner.endLine - inner.startLine)) {
+				inner = symbol;
+			}
+		}
+		const around: string[] = [];
+		for (let symbol = inner; symbol; symbol = symbol.parent === undefined ? undefined : byId.get(symbol.parent)) {
+			around.push(symbol.id);
+		}
+		if (!around.some(id => changes.has(id))) {
+			around.forEach(id => edited.add(id));
+		}
+	}
+	return edited;
+}
+
 function compareCalls(now: readonly ISymbolCall[], old: readonly ISymbolCall[]): ISymbolCall[] {
 	const keyOf = ({ from, to }: ISymbolCall) => `${from ?? ''}\n${to}`;
 	const oldCounts = new Map(old.map(call => [keyOf(call), call.count]));

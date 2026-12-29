@@ -229,6 +229,36 @@
 	text-anchor: middle;
 }
 
+.core-view-lines .core-line.added {
+	stroke: var(--vscode-gitDecoration-addedResourceForeground);
+	stroke-opacity: 1;
+	stroke-width: 2;
+}
+
+.core-view-lines #core-view-added path,
+.core-view-lines text.count.added {
+	fill: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.core-view-lines rect.count.added {
+	stroke: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.core-view-lines .core-line.removed {
+	stroke: var(--vscode-gitDecoration-deletedResourceForeground);
+	stroke-opacity: 1;
+	stroke-width: 2;
+}
+
+.core-view-lines #core-view-removed path,
+.core-view-lines text.count.removed {
+	fill: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.core-view-lines rect.count.removed {
+	stroke: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
 .core-view .core-button.toggle[aria-pressed="true"] {
 	background-color: var(--vscode-inputOption-activeBackground);
 	color: var(--vscode-inputOption-activeForeground);
@@ -435,6 +465,62 @@
 
 .core-block-regions {
 	padding: 0 8px;
+}
+
+/* --- what changes of the AI add and remove */
+
+.core-container.is-added:not(.is-related),
+.core-block.is-added:not(.is-related, .is-selected) {
+	border-color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.core-block.is-added,
+.core-block-row.is-added {
+	background-color: color-mix(in srgb, var(--vscode-gitDecoration-addedResourceForeground) 12%, var(--vscode-editorWidget-background));
+}
+
+.core-block.is-added:not(.is-selected) .core-block-header .name,
+.core-block-row.is-added:not(.is-selected) .member,
+.core-container-subtitle .tag.added {
+	color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.core-container.is-removed:not(.is-related),
+.core-block.is-removed:not(.is-related, .is-selected) {
+	border-color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.core-block.is-removed,
+.core-block-row.is-removed {
+	background-color: color-mix(in srgb, var(--vscode-gitDecoration-deletedResourceForeground) 12%, var(--vscode-editorWidget-background));
+}
+
+.core-block.is-removed:not(.is-selected) .core-block-header .name,
+.core-block-row.is-removed:not(.is-selected) .member,
+.core-container-subtitle .tag.removed {
+	color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.core-block.is-removed .core-block-header .name > span,
+.core-block-row.is-removed .member > span {
+	text-decoration: line-through;
+}
+
+.core-block.is-edited:not(.is-related, .is-selected) {
+	border-color: var(--vscode-charts-yellow);
+}
+
+.core-block.is-edited {
+	background-color: color-mix(in srgb, var(--vscode-charts-yellow) 7%, var(--vscode-editorWidget-background));
+}
+
+.core-block-row.is-edited {
+	background-color: color-mix(in srgb, var(--vscode-charts-yellow) 12%, var(--vscode-editorWidget-background));
+}
+
+.core-block.is-edited:not(.is-selected) .core-block-header .name,
+.core-block-row.is-edited:not(.is-selected) .member {
+	color: var(--vscode-charts-yellow);
 }
 
 .core-region {
