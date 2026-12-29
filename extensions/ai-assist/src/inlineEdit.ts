@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { complete, friendly, isCancellation } from './model';
 import { PendingEdits } from './pendingEdits';
 import { editMessage, editPrompt } from './prompts';
-import { ModelPick, Settings } from './settings';
+import { ModelChoice, ModelPick, Settings } from './settings';
 import { cleanOutput } from './textEdits';
 
 const contextLines = 40;
@@ -97,18 +97,21 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 	let value: string | undefined;
 	let error: string | undefined;
 	for (; ;) {
-		value = await vscode.commands.executeCommand<string | undefined>('_aiInlinePrompt.open', {
+		const answer: { value: string; model: string } | undefined = await vscode.commands.executeCommand('_aiInlinePrompt.open', {
 			range: { startLineNumber: range.start.line + 1, startColumn: 1, endLineNumber: range.end.line + 1, endColumn: 1 },
-			model: pick.label,
+			model: { id: pick.id, label: pick.label },
+			selectModelCommand: 'aiAssist.selectEditModel',
 			value,
 			error,
 		});
-		if (!value) {
+		if (!answer) {
 			return;
 		}
+		value = answer.value;
 		const source = new vscode.CancellationTokenSource();
 		vscode.commands.executeCommand('_aiInlinePrompt.cancelled').then(() => source.cancel());
 		try {
+			pick = await settings.resolve('edit', answer.model);
 			await rewrite(pending, pick, document, range, value, source.token);
 			await vscode.commands.executeCommand('_aiInlinePrompt.close');
 			return;
@@ -164,13 +167,13 @@ async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.
 	}
 }
 
-/** Lets the user pick the model for `purpose`. */
-export async function selectModel(settings: Settings, purpose: 'edit' | 'completion'): Promise<void> {
+/** Lets the user pick the model for `purpose`. Returns undefined when they do not. */
+export async function selectModel(settings: Settings, purpose: 'edit' | 'completion'): Promise<ModelChoice | undefined> {
 	settings.refresh();
 	const choices = await settings.choices();
 	if (!choices.length) {
 		vscode.window.showWarningMessage(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
-		return;
+		return undefined;
 	}
 	const current = await settings.current(purpose);
 	const picked = await vscode.window.showQuickPick(
@@ -180,4 +183,5 @@ export async function selectModel(settings: Settings, purpose: 'edit' | 'complet
 	if (picked) {
 		await settings.remember(purpose, picked.id);
 	}
+	return choices.find(choice => choice.id === picked?.id);
 }

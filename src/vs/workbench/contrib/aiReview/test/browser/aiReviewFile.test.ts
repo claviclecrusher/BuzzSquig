@@ -15,7 +15,8 @@ import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffC
 import { EndOfLineSequence, ITextModel, TrackedRangeStickiness } from '../../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
-import { AiReviewFile } from '../../browser/aiReviewFile.js';
+import { EditSources } from '../../../../../editor/common/textModelEditSource.js';
+import { AiReviewFile, ILostChanges } from '../../browser/aiReviewFile.js';
 
 suite('AiReviewFile', () => {
 
@@ -516,5 +517,98 @@ suite('AiReviewFile', () => {
 			}
 		}
 		assert.deepStrictEqual(failures, []);
+	});
+
+	suite('another program writes the file', () => {
+
+		/** As a file is read again: one change from the first to the last difference. */
+		async function write(file: AiReviewFile, text: string) {
+			const { modified } = file;
+			const old = modified.getValue();
+			let start = 0;
+			while (start < Math.min(old.length, text.length) && old[start] === text[start]) {
+				start++;
+			}
+			let end = 0;
+			while (end < Math.min(old.length, text.length) - start && old[old.length - 1 - end] === text[text.length - 1 - end]) {
+				end++;
+			}
+			const range = Range.fromPositions(modified.getPositionAt(start), modified.getPositionAt(old.length - end));
+			modified.pushStackElement();
+			modified.pushEditOperations([], [EditOperation.replace(range, text.substring(start, text.length - end))], () => [], undefined, EditSources.reloadFromDisk());
+			modified.pushStackElement();
+			await file.settled();
+		}
+
+		function createWithLost(text = base) {
+			const { file, model } = create(text);
+			let lost: ILostChanges[] = [];
+			store.add(file.onDidLose(changes => lost.push(changes)));
+			const bringBack = async () => {
+				lost = lost.flatMap(changes => file.bringBack(changes) ?? []);
+				await file.settled();
+			};
+			return { file, model, bringBack, lost: () => lost.length };
+		}
+
+		test('changes wait again when they are back, with their reasons and without those of the user', async () => {
+			const { file, model, bringBack, lost } = createWithLost();
+			await type(file, 1, 4, ', mine');
+			await aiEdit(file, 'three', 'THREE', 'third');
+			await type(file, 5, 5, ', mine');
+			await aiEdit(file, 'seven\n', '', 'seventh');
+			const text = model.getValue();
+			await write(file, base);
+			const without = { changes: reasons(file), lost: lost() };
+			await bringBack();
+			const stillWithout = reasons(file);
+			await write(file, text);
+			await bringBack();
+			const back = { changes: reasons(file), lost: lost() };
+			file.rejectAll();
+			await file.settled();
+			assert.deepStrictEqual({ without, stillWithout, back, text: model.getValue() }, {
+				without: { changes: [], lost: 1 },
+				stillWithout: [],
+				back: { changes: ['three -> THREE: third', 'seven -> : seventh'], lost: 0 },
+				text: base.replace('one', 'one, mine').replace('five', 'five, mine'),
+			});
+		});
+
+		test('changes wait again in a text that is another one by now, those that are not in it do not', async () => {
+			const { file, model, bringBack, lost } = createWithLost();
+			await aiEdit(file, 'two', 'TWO', 'second');
+			await aiEdit(file, 'five', 'five\nand a half', 'fifth');
+			await write(file, base);
+			await write(file, base.replace('one', 'zero\none\nand a bit').replace('five', 'five\nand a half').replace('eight', 'EIGHT'));
+			await bringBack();
+			const first = { changes: reasons(file), lost: lost() };
+			file.acceptAll();
+			await write(file, model.getValue().replace('two', 'TWO'));
+			await bringBack();
+			assert.deepStrictEqual({ first, second: { changes: reasons(file), lost: lost() } }, {
+				first: { changes: [' -> and a half: fifth'], lost: 1 },
+				second: { changes: ['two -> TWO: second'], lost: 0 },
+			});
+		});
+
+		test('a line like the one that the AI added is not taken for it', async () => {
+			const { file, bringBack } = createWithLost('a\nend\nb\nend\nc');
+			await aiEdit(file, 'b\nend', 'b\nend\nend');
+			await write(file, 'a\nend\nb\nend\nc');
+			await write(file, 'new\na\nend\nb\nend\nc');
+			await bringBack();
+			const without = changes(file);
+			await write(file, 'a\nend\nb\nend\nend\nc');
+			await bringBack();
+			assert.deepStrictEqual({ without, back: changes(file) }, { without: [], back: [' -> end'] });
+		});
+
+		test('a change that another program formats goes on waiting', async () => {
+			const { file, model } = create();
+			await aiEdit(file, 'three', 'x=3');
+			await write(file, model.getValue().replace('x=3', 'x = 3').replace('one', '1'));
+			assert.deepStrictEqual(changes(file), ['three -> x = 3']);
+		});
 	});
 });

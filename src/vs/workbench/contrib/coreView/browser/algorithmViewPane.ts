@@ -20,7 +20,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { AiReviewController, hunkLines } from '../../aiReview/browser/aiReviewController.js';
+import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
 import { algorithmViewEditorId, CoreViewCommandId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
@@ -163,8 +163,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		}
 	}
 
-	/** Goes to the next or previous AI change. */
-	goToChange(direction: 'next' | 'previous'): void {
+	goToChange(direction: 'next' | 'previous', keepsFocus = false): void {
 		const changes = this._places.flatMap(({ region }, piece) => region.hunks.map((hunk): IChange => {
 			return { piece, startLine: hunkLines(hunk, region.model).first, region, hunk };
 		}));
@@ -179,7 +178,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		this._render();
 		const view = this._views.get(next.region.id);
 		if (view) {
-			AiReviewController.get(view.editor)?.reveal(next.hunk);
+			this._revealChange(view.editor, next.hunk, keepsFocus);
 			// Its editor is as high as the code: what scrolls is the view.
 			const top = place.top + regionHeaderHeight + view.editor.getTopForLineNumber(next.startLine) - view.editor.getScrollTop();
 			this._scrollTo(Math.max(place.top, top - this._scroller.clientHeight / 3));

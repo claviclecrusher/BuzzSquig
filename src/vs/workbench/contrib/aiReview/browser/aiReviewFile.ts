@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { commonPrefixLength, commonSuffixLength, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -20,7 +21,7 @@ import { IEditorWorkerService } from '../../../../editor/common/services/editorW
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { IAiReviewFile, IAiReviewReason, resourceOf } from '../common/aiReview.js';
-import { applyUserEdit, IReviewedText, pieces, withText } from './aiReviewText.js';
+import { applyUserEdit, divide, IReviewedText, overlaps, pieces, withEol, withText } from './aiReviewText.js';
 
 /** One difference between the original and the file, by its place in both. */
 interface IStoredDifference {
@@ -56,6 +57,13 @@ interface INewEdit {
 	/** Follows what the edit made different, and all of what it replaced. */
 	readonly decorationIds: readonly [string, string];
 	readonly reason: string | undefined;
+}
+
+/** Changes that waited in the file until another program took them away. */
+export interface ILostChanges {
+	readonly reviewed: IReviewedText;
+	/** By the lines of `reviewed.text`. */
+	readonly reasons: readonly IAiReviewReason[];
 }
 
 const reasonDecoration = ModelDecorationOptions.register({ description: 'ai-review-reason', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
@@ -96,6 +104,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	/** At most one for each hunk. Those of decided changes stay, for when undo brings the change back. */
 	private readonly _reasons = observableValue<readonly IReason[]>(this, []);
 	private _newEdits: INewEdit[] = [];
+	/** Those of the changes in `hunks`, by the lines they had then. */
+	private _knownReasons: readonly IAiReviewReason[] = [];
+
+	private readonly _onDidLose = this._register(new Emitter<ILostChanges>());
+	/** Another program, such as `git stash`, wrote the file without changes that waited. `bringBack` makes them wait again once they are back. */
+	readonly onDidLose = this._onDidLose.event;
 
 	private _diffId = 0;
 	/** The diff that `hunks` comes from. */
@@ -288,10 +302,42 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 * What changed in the file since `edit` led from the original to it, for example by a git pull while no
 	 * window was open, counts as changed by the user.
 	 */
-	takeOver(edit: StringEdit): void {
+	takeOver(edit: StringEdit, reasons: readonly IAiReviewReason[] = []): void {
 		const original = this.original.getValue();
-		this._isEdited ||= edit.apply(original) !== this.modified.getValue();
-		this.adopt(withText({ text: edit.apply(original), original, edit, isNew: this._isNew.get() }, this.modified.getValue()));
+		const text = this.modified.getValue();
+		const before: IReviewedText = { text: edit.apply(original), original, edit, isNew: this._isNew.get() };
+		this._isEdited ||= before.text !== text;
+		const { rest, kept } = divide(before, text);
+		this.adopt(withText(kept, text));
+		// A new file waits as a whole, whatever is in it now.
+		if (rest && !before.isNew) {
+			this._onDidLose.fire({ reviewed: rest, reasons });
+		}
+	}
+
+	/** Makes those of `lost` wait again that are in the text as it is now. Returns the others. */
+	bringBack({ reviewed, reasons }: ILostChanges): ILostChanges | undefined {
+		const text = this.modified.getValue();
+		const lost = withEol(reviewed, this.modified.getEOL());
+		const { found, rest } = divide(lost, text);
+		if (!found.length) {
+			return { reviewed, reasons };
+		}
+		const current = this.reviewed;
+		const waiting = current.edit.inverse(current.original).replacements;
+		// A new file waits as a whole already.
+		const added = current.isNew ? [] : found.filter(({ back }) => !waiting.some(({ replaceRange }) => overlaps(replaceRange, back.replaceRange) || overlaps(back.replaceRange, replaceRange)));
+		if (added.length) {
+			const toOriginal = new StringEdit([...waiting, ...added.map(({ back }) => back)].sort((a, b) => a.replaceRange.start - b.replaceRange.start || a.replaceRange.endExclusive - b.replaceRange.endExclusive));
+			this.adopt({ text, original: toOriginal.apply(text), edit: toOriginal.inverse(text), isNew: lost.isNew && !waiting.length });
+			const back = added.flatMap(({ range, back }) => {
+				const [first, last] = linesOf(lost.text, range);
+				const reason = reasons.find(({ startLine, endLine }) => startLine <= last && first <= endLine);
+				return reason ? [this._reasonAt(linesOf(text, back.replaceRange), reason.text, !!reason.isDismissed)] : [];
+			});
+			this._reasons.set([...this._reasons.get(), ...back], undefined);
+		}
+		return rest && { reviewed: rest, reasons };
 	}
 
 	/** Makes what waits for review in the text as it is now what `reviewed` says. */
@@ -475,6 +521,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._storeUserState(previousVersion);
 		}
 
+		if (event.detailedReasons.some(({ metadata }) => metadata.source === 'reloadFromDisk') && !event.isFlush && !this._originalIsStale && this.pending.get()) {
+			// It comes as one change from the first to the last difference, with what the AI and the user changed in one.
+			this.takeOver(this._edit, this._knownReasons);
+			return;
+		}
+
 		if (event.isUndoing || event.isRedoing) {
 			const own = this._storedStates.get(this._version);
 			const stored = own ?? this._userStates.get(this._version);
@@ -631,5 +683,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._takeNewEdits(hunks, tx);
 			this._hunks.set(hunks, tx);
 		});
+		this._knownReasons = this.getReasons();
 	}
+}
+
+/** The first and the last line that `range` of `text` is in. */
+function linesOf(text: string, { start, endExclusive }: OffsetRange): [number, number] {
+	const lineAt = (offset: number) => text.substring(0, offset).split('\n').length;
+	return [lineAt(start), lineAt(Math.max(start, endExclusive - 1))];
 }

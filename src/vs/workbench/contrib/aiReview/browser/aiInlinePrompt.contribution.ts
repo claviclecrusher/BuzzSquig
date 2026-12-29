@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/aiInlinePrompt.css';
-import { $, addDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventType, reset } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getCodeEditor, ICodeEditor, IOverlayWidget } from '../../../../editor/browser/editorBrowser.js';
@@ -15,17 +17,33 @@ import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { IEditorContribution, ScrollType } from '../../../../editor/common/editorCommon.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { localize } from '../../../../nls.js';
-import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 
 // The box in the editor in which the user says how the AI should change some lines. It opens above
 // the lines, stays while the extension waits for the model, and shows what went wrong.
 
+interface IModelChoice {
+	readonly id: string;
+	readonly label: string;
+}
+
+interface IAiInlinePromptAnswer {
+	/** What the user asks for. */
+	readonly value: string;
+	/** The id of the model. */
+	readonly model: string;
+}
+
 interface IAiInlinePromptOptions {
 	/** The lines to change. */
 	readonly range: IRange;
-	/** Who is asked, for example a model. */
-	readonly model: string;
+	/** The model that is asked. */
+	readonly model: IModelChoice;
+	/** Lets the user choose another model. Returns the choice, or undefined when they keep the one there is. */
+	readonly selectModelCommand: string;
 	readonly value?: string;
 	readonly error?: string;
 }
@@ -44,7 +62,9 @@ class AiInlinePrompt extends Disposable {
 	private readonly _input = append(this._domNode, $<HTMLTextAreaElement>('textarea'));
 	private readonly _message = append(this._domNode, $('.message'));
 	private readonly _submit: HTMLButtonElement;
-	private readonly _answer = new DeferredPromise<string | undefined>();
+	private readonly _modelButton: HTMLButtonElement;
+	private _model: IModelChoice;
+	private readonly _answer = new DeferredPromise<IAiInlinePromptAnswer | undefined>();
 	/** Resolves with what the user asks for, or undefined when the box was closed. */
 	readonly answer = this._answer.p;
 
@@ -60,6 +80,8 @@ class AiInlinePrompt extends Disposable {
 		/** Closes the box. */
 		private readonly _close: () => void,
 		private readonly _onCancelWork: () => void,
+		@ICommandService private readonly _commandService: ICommandService,
+		@IHoverService hoverService: IHoverService,
 	) {
 		super();
 		this._domNode.setAttribute('role', 'dialog');
@@ -70,7 +92,10 @@ class AiInlinePrompt extends Disposable {
 		this._input.value = _options.value ?? '';
 
 		const footer = append(this._domNode, $('.footer'));
-		append(footer, $('span.model')).textContent = _options.model;
+		this._model = _options.model;
+		this._modelButton = this._button(append(footer, $('.model')), '', () => this._selectModel());
+		this._register(hoverService.setupDelayedHover(this._modelButton, { content: localize('selectModel', "Choose the model for inline edits and commit messages") }));
+		this._showModel();
 		this._button(footer, localize('cancel', "Cancel"), () => this.cancel());
 		this._submit = this._button(footer, localize('edit', "Edit"), () => this._accept());
 		this._submit.classList.add('primary');
@@ -123,10 +148,28 @@ class AiInlinePrompt extends Disposable {
 		this._isBusy = true;
 		this._input.readOnly = true;
 		this._submit.disabled = true;
+		this._modelButton.disabled = true;
 		this._domNode.classList.add('busy');
 		this._setMessage(localize('working', "Editing…"), false);
 		this._layout();
-		this._answer.complete(value);
+		this._answer.complete({ value, model: this._model.id });
+	}
+
+	private async _selectModel(): Promise<void> {
+		const chosen = await this._commandService.executeCommand<IModelChoice>(this._options.selectModelCommand);
+		if (this._store.isDisposed) {
+			return;
+		}
+		if (chosen && !this._isBusy) {
+			this._model = chosen;
+			this._showModel();
+		}
+		this._input.focus();
+	}
+
+	private _showModel(): void {
+		reset(this._modelButton, $('span.label', undefined, this._model.label), renderIcon(Codicon.chevronDown));
+		this._modelButton.setAttribute('aria-label', localize('model', "Model: {0}", this._model.label));
 	}
 
 	private _onKeyDown(event: KeyboardEvent): void {
@@ -209,15 +252,18 @@ class AiInlinePromptController extends Disposable implements IEditorContribution
 	private readonly _prompt = this._register(new MutableDisposable<AiInlinePrompt>());
 	private _work: DeferredPromise<void> | undefined;
 
-	constructor(private readonly _editor: ICodeEditor) {
+	constructor(
+		private readonly _editor: ICodeEditor,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+	) {
 		super();
 	}
 
 	/** Opens the box, in place of one that is open. */
-	open(options: IAiInlinePromptOptions): Promise<string | undefined> {
+	open(options: IAiInlinePromptOptions): Promise<IAiInlinePromptAnswer | undefined> {
 		this._work?.complete();
 		const work = this._work = new DeferredPromise<void>();
-		const prompt = new AiInlinePrompt(this._editor, options, () => {
+		const prompt = this._instantiationService.createInstance(AiInlinePrompt, this._editor, options, () => {
 			if (this._prompt.value === prompt) {
 				this._prompt.clear();
 			}

@@ -87,6 +87,90 @@ function afterLastLine(edit: StringEdit, newRanges: readonly OffsetRange[], chan
 	return isAtEnd ? StringReplacement.insert(offset, change.newText.substring(eol.length) + eol) : change;
 }
 
+/** Where `after` is different from `before`, in whole lines. */
+function lineChanges(before: string, after: string): StringEdit {
+	const offsetsBefore = new PositionOffsetTransformer(before);
+	const offsetsAfter = new PositionOffsetTransformer(after);
+	const linesBefore = splitLines(before);
+	const linesAfter = splitLines(after);
+	const { changes } = linesDiffComputers.getDefault().computeDiff(linesBefore, linesAfter, { ignoreTrimWhitespace: false, computeMoves: false, maxComputationTimeMs: 1000 });
+	return new StringEdit(changes.map(change => {
+		const { originalRange, modifiedRange } = change.toRangeMapping2(linesBefore, linesAfter);
+		return new StringReplacement(offsetsBefore.getOffsetRange(originalRange), offsetsAfter.getOffsetRange(modifiedRange).substring(after));
+	}));
+}
+
+/** A waiting change that is also in another version of the text. */
+export interface IFoundChange {
+	/** Its place in the text that it was made in. */
+	readonly range: OffsetRange;
+	/** Takes it out of the other version. */
+	readonly back: StringReplacement;
+}
+
+/**
+ * Which of the waiting changes are in `text`, another version of the file such as the one of another branch. `rest` has
+ * the others. `kept` has those of which `text` has at least a part.
+ */
+export function divide(reviewed: IReviewedText, text: string): { readonly found: readonly IFoundChange[]; readonly rest: IReviewedText | undefined; readonly kept: IReviewedText } {
+	const { original, edit } = reviewed;
+	const ranges = edit.getNewRanges();
+	const isSame = reviewed.text === text;
+	if (!isSame && (reviewed.isNew || original === text)) {
+		return { found: [], rest: reviewed, kept: reviewed.isNew ? reviewed : { text, original, edit: StringEdit.empty, isNew: false } };
+	}
+	const fromText = isSame ? [] : lineChanges(reviewed.text, text).replacements;
+	const fromOriginal = isSame ? [] : lineChanges(original, text).replacements;
+	const candidates = edit.replacements.map((replacement, index): IFoundChange | undefined => {
+		const range = ranges[index];
+		if (fromText.some(({ replaceRange }) => overlaps(replaceRange, range))) {
+			return undefined;
+		}
+		const delta = fromText.filter(({ replaceRange }) => replaceRange.endExclusive <= range.start).reduce((sum, { replaceRange, newText }) => sum + newText.length - replaceRange.length, 0);
+		return { range, back: new StringReplacement(range.delta(delta), replacement.replaceRange.substring(original)) };
+	});
+	// Of equal lines the diff can take one for another. All changes are there when the text is closer to the one with them
+	// than to the one without them, and taking them out leaves only what is different anyway.
+	const isAll = isSame || candidates.every(candidate => candidate) && size(fromOriginal) > size(fromText)
+		&& size(lineChanges(original, new StringEdit(candidates.map(candidate => candidate!.back)).apply(text)).replacements) <= size(fromText);
+	const found = new Map<StringReplacement, IFoundChange>();
+	const kept: StringReplacement[] = [];
+	edit.replacements.forEach((replacement, index) => {
+		const candidate = candidates[index];
+		const isDifferent = isAll || fromOriginal.some(({ replaceRange }) => overlaps(replaceRange, replacement.replaceRange));
+		if (candidate && isDifferent) {
+			found.set(replacement, candidate);
+			kept.push(replacement);
+		} else if (isDifferent && isPartOf(replacement, original, fromText.filter(({ replaceRange }) => overlaps(replaceRange, ranges[index])))) {
+			kept.push(replacement);
+		}
+	});
+	const { e1, e2 } = edit.decomposeSplit(replacement => found.has(replacement));
+	return {
+		found: [...found.values()],
+		rest: e2.isEmpty() ? undefined : { text: reviewed.text, original: e1.apply(original), edit: e2, isNew: false },
+		kept: { text: new StringEdit(kept).apply(original), original, edit: new StringEdit(kept), isNew: reviewed.isNew },
+	};
+}
+
+/** How many characters `changes` take away and add. */
+function size(changes: readonly StringReplacement[]): number {
+	return changes.reduce((sum, { replaceRange, newText }) => sum + replaceRange.length + newText.length, 0);
+}
+
+/** Whether something that is only in the new text of `change` is in what others made of it, as when a program formats the file. */
+function isPartOf(change: StringReplacement, original: string, others: readonly StringReplacement[]): boolean {
+	const wordsOf = (text: string) => text.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? [];
+	const before = new Set(wordsOf(change.replaceRange.substring(original)));
+	const after = new Set(others.flatMap(({ newText }) => wordsOf(newText)));
+	return wordsOf(change.newText).some(word => !before.has(word) && after.has(word));
+}
+
+/** Whether two ranges have something in common. An empty one is a place, also at the edge of the other one. */
+export function overlaps(one: OffsetRange, other: OffsetRange): boolean {
+	return one.intersects(other) || other.isEmpty && one.intersectsOrTouches(other) || one.isEmpty && other.start < one.start && one.start < other.endExclusive;
+}
+
 /** The same waiting changes in a text that somebody else changed to `text`. */
 export function withText(reviewed: IReviewedText, text: string): IReviewedText {
 	if (reviewed.text === text) {

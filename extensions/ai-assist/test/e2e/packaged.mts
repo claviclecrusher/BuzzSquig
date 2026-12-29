@@ -81,6 +81,7 @@ const show = isPowerShell ? 'Get-Content src/app.js -TotalCount 1; (Get-Location
 const pause = isPowerShell ? 'Start-Sleep 4' : 'sleep 4';
 const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
 const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 1 }' : 'for i in $(seq 600); do echo "epoch $i"; sleep 1; done';
+const lossAnswer = 'The loss is $L = -\\sum_i y_i \\log p_i$ and costs $5 or $6:\n\n$$\n\\frac{a}{b}\n$$\n\nThat is all.';
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
@@ -125,6 +126,15 @@ const claude: Record<string, object[][]> = {
 		[{ text: 'Soon.' }, { wait: 3000 }, { tool: 'propose_edit', input: { path: 'src/dos.js', find: 'Hello', replace: 'Hi' } }],
 		[{ text: 'Changed meanwhile.' }],
 	],
+	'Explain the loss': [[{ text: lossAnswer }]],
+	'Greet with Hi in both': [
+		[
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Hi' } },
+			{ tool: 'propose_edit', input: { path: 'src/app.js', find: '// four', replace: '// 4' } },
+			{ tool: 'propose_edit', input: { path: 'src/dos.js', find: 'Hello', replace: 'Hi' } },
+		],
+		[{ text: 'Both say Hi.' }],
+	],
 	'Count slowly': [[{ tool: 'run_command', input: { command: countSlowly } }], [{ text: 'Counted.' }]],
 	'Start the training': [[{ tool: 'run_command', input: { command: train, background: true } }], [{ text: 'Training.' }]],
 	'How far is it': [[{ tool: 'check_command', input: { id: 1, lines: 1 } }], [{ text: 'Looked.' }]],
@@ -147,7 +157,7 @@ const tabbed = 'if (a) {\n\tb();\n}\n';
 const openai = [[{ text: 'Writing. ' }, { tool: 'create_file', input: { path: 'src/tabs.js', content: tabbed } }], [{ text: 'Written by the Connector.' }]];
 const mock = await startMockServer({ claude, openai, inlineEdit: '\treturn \'Hi \' + name;', commitMessage: [{ text: 'Add a readme\n\nIt has a title.' }] });
 
-interface Request { readonly apiKey: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[]; readonly tools?: { name: string }[] }
+interface Request { readonly apiKey: string; readonly model: string; readonly messages: { content: string | { type: string; content?: string }[] }[]; readonly system: { text: string }[]; readonly tools?: { name: string }[] }
 
 async function requests(): Promise<Request[]> {
 	return (await fetch(`${mock.url}/log/claude`)).json() as Promise<Request[]>;
@@ -334,6 +344,52 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.bar('Reject File');
 		await assistant.waitsFor([]);
 		await editor.until('created file is gone', async () => read('docs/NOTES.md') === undefined, 10_000);
+	},
+	async 'decide with the keys while the focus is in the chat'() {
+		const start = read('src/app.js')!;
+		await assistant.send('Greet with Hi in both');
+		await assistant.answered('Both say Hi.');
+		await assistant.waitsFor(['app.js src +2 −2', 'dos.js src +1 −1']);
+		git('stash', 'push', '-q', '--', 'src/app.js');
+		await assistant.waitsFor(['dos.js src +1 −1']);
+		git('stash', 'pop', '-q');
+		await assistant.waitsFor(['app.js src +2 −2', 'dos.js src +1 −1']);
+
+		await (await assistant.chat()).locator('.pending-file', { hasText: 'app.js' }).click();
+		const inLine = (line: number) => editor.until(`line ${line}`, async () => (await editor.page.locator('.statusbar').innerText()).includes(`Ln ${line},`), 10_000);
+		await inLine(2);
+		const input = (await assistant.chat()).locator('.composer textarea');
+		await input.click();
+		await editor.page.keyboard.type('Next');
+		await editor.page.keyboard.press('Alt+KeyJ');
+		await inLine(8);
+		await editor.page.keyboard.press('Alt+KeyK');
+		await inLine(2);
+		await editor.page.keyboard.press('Alt+KeyN');
+		await assistant.waitsFor(['app.js src +1 −1', 'dos.js src +1 −1']);
+		await editor.page.keyboard.press('Alt+KeyY');
+		await assistant.waitsFor(['dos.js src +1 −1']);
+		await editor.page.keyboard.press('Alt+Shift+KeyJ');
+		await editor.until('dos.js is open', async () => /dos\.js/.test(await editor.page.locator('.tab.active').innerText()), 10_000);
+		await editor.page.keyboard.press('Alt+Shift+KeyN');
+		await assistant.waitsFor([]);
+		await editor.page.keyboard.type(' one');
+		check(await input.inputValue(), 'Next one', 'what the user types stays in the chat');
+		await editor.until('as decided on the disk', async () => read('src/app.js') === start.replace('// four', '// 4') && read('src/dos.js') === crlf(before), 10_000);
+		await input.fill('');
+		write('src/app.js', start);
+	},
+	async 'formulas'() {
+		await assistant.send('Explain the loss');
+		await assistant.answered('That is all.');
+		const chat = await assistant.chat();
+		const answer = chat.locator('.message.assistant').last();
+		check([await answer.locator('.katex').count(), await answer.locator('.katex-error').count(), (await answer.innerText()).includes('$5 or $6')], [2, 0, true], 'formulas are drawn, prices are not');
+		await assistant.picture('formulas');
+		await answer.locator('.markdown').evaluate(node => node.ownerDocument.getSelection()!.selectAllChildren(node));
+		await editor.page.keyboard.press('Control+KeyC');
+		const copied = async () => (await editor.app.evaluate(({ clipboard }) => clipboard.readText())).replace(/\s+/g, ' ').trim();
+		await editor.until('the source of the formulas is copied', async () => await copied() === lossAnswer.replace(/\s+/g, ' '), 10_000);
 	},
 	async 'a command'() {
 		await assistant.send('Show the file', 'run');
@@ -522,12 +578,15 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.page.keyboard.press('Control+KeyI');
 		const box = editor.page.locator('[role=dialog][aria-label="Edit with AI"] textarea');
 		await box.fill('Say Hi');
+		await editor.page.locator('[role=dialog][aria-label="Edit with AI"] .model button').click();
+		await editor.page.locator('.quick-input-list .monaco-list-row', { hasText: 'Haiku' }).first().click();
 		await box.press('Enter');
 		await assistant.waitsFor(['app.js src +1 −1']);
 		// It is listed before it is saved.
 		await editor.until('the line is rewritten on the disk', async () => read('src/app.js') === before.replace('Hello', 'Hi'), 10_000);
 		// The keys go to the box as long as it is there, a moment longer than the change takes to appear.
 		await box.waitFor({ state: 'detached' });
+		check(/haiku/.test((await requests()).at(-1)!.model), true, 'by the model picked in the box');
 		await editor.page.keyboard.press('Alt+KeyY');
 		await assistant.waitsFor([]);
 

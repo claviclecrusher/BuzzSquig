@@ -8,6 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { derived, waitForState } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -18,7 +19,7 @@ import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { FileSystemProviderErrorCode, createFileSystemProviderError, IStat } from '../../../../../platform/files/common/files.js';
+import { FileSystemProviderErrorCode, createFileSystemProviderError, IFileService, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -291,6 +292,80 @@ suite('AiReviewService', () => {
 			close();
 			assert.deepStrictEqual({ wasDirty, veto, vetos: vetos.length }, { wasDirty: [true, false], veto: false, vetos: 1 });
 		});
+	});
+
+	/** Waits until as many changes wait as `isExpected` says, for what happens after another program changed files. */
+	function whenWaiting(service: AiReviewService, isExpected: (count: number) => boolean): Promise<number> {
+		return waitForState(derived(reader => service.pendingFiles.read(reader).reduce((sum, file) => sum + file.hunks.read(reader).length, 0)), isExpected);
+	}
+
+	test('changes wait again when git brings them back', async () => {
+		const { write, read, inWindow } = setup();
+		await write(text);
+		const waiting = (service: AiReviewService) => service.getFile(uri)?.hunks.get().length ?? 0;
+		const outcome: Record<string, number> = {};
+		let changed = '';
+		await inWindow(async service => {
+			await edit(service, 2, 'two', 'two and more');
+			changed = (await read()).toString();
+			await write(text);
+			await whenWaiting(service, count => !count);
+			outcome.stashed = waiting(service);
+			await write(changed);
+			await whenWaiting(service, count => count > 0);
+			outcome.back = waiting(service);
+			await write(text);
+			await whenWaiting(service, count => !count);
+		});
+		await inWindow(async service => {
+			outcome.stillStashed = waiting(service);
+			await write(changed);
+			await whenWaiting(service, count => count > 0);
+			outcome.backInNextSession = waiting(service);
+		});
+		await write(text);
+		await inWindow(async service => {
+			outcome.stashedBetweenSessions = waiting(service);
+			await service.whenReady();
+		});
+		await write(changed);
+		await inWindow(async service => {
+			await whenWaiting(service, count => count > 0);
+			outcome.backBetweenSessions = waiting(service);
+			await service.acceptFile(uri);
+			await write(text);
+			await timeout(50);
+			await write(changed);
+			await timeout(50);
+			outcome.accepted = waiting(service);
+		});
+		assert.deepStrictEqual(outcome, { stashed: 0, back: 1, stillStashed: 0, backInNextSession: 1, stashedBetweenSessions: 0, backBetweenSessions: 1, accepted: 0 });
+	});
+
+	test('changes go with a file that another program moves, alone or with its folder', async () => {
+		const { instantiationService, inWindow } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const at = (path: string) => uri.with({ path });
+		await fileService.writeFile(at('/a/b/file.txt'), VSBuffer.fromString(text));
+		await fileService.writeFile(at('/a/b/other.txt'), VSBuffer.fromString(text));
+		const states: string[] = [];
+		await inWindow(async service => {
+			const waiting = () => service.pendingFiles.get().map(file => `${file.uri.path} ${file.hunks.get().length}`);
+			await service.applyEdit(at('/a/b/file.txt'), { range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 4 }, oldText: 'two', newText: 'TWO', by: 'AI' });
+			for (const [from, to] of [['/a/b/file.txt', '/a/b/renamed.txt'], ['/a', '/c']]) {
+				await fileService.move(at(from), at(to));
+				await waitForState(service.pendingFiles, files => files.some(file => file.uri.path.startsWith(to)));
+				states.push(...waiting());
+			}
+			await fileService.writeFile(at('/elsewhere.txt'), VSBuffer.fromString(text));
+			await fileService.del(at('/c/b/renamed.txt'));
+			await whenWaiting(service, count => !count);
+			states.push(`gone: ${waiting()}`);
+			await fileService.writeFile(at('/c/b/renamed.txt'), VSBuffer.fromString(text.replace('two', 'TWO')));
+			await whenWaiting(service, count => count > 0);
+			states.push(...waiting());
+		});
+		assert.deepStrictEqual(states, ['/a/b/renamed.txt 1', '/c/b/renamed.txt 1', 'gone: ', '/c/b/renamed.txt 1']);
 	});
 
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {

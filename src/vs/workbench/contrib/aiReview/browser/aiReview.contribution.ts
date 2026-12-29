@@ -5,7 +5,7 @@
 
 import { Emitter } from '../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -31,8 +31,9 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../notebook/browser/notebookBrowser.js';
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
-import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
+import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, ctxInAiChat, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { ProjectViewPane } from '../../coreView/browser/projectViewPane.js';
+import { CoreViewCommandId } from '../../coreView/common/coreView.js';
 import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
@@ -57,7 +58,7 @@ CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponen
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
 	// Nobody asked to leave the structure view, which shows the change as well, or the place where the user types: the next keys would be lost.
-	const stays = preserveFocus && (isCoreViewActive(accessor) || isUserTyping(accessor));
+	const stays = preserveFocus && (activeProjectView(accessor) || isUserTyping(accessor));
 	return file && !stays ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
@@ -66,9 +67,14 @@ const extensionListenerCommand = '_aiAssist.onDidChangeReview';
 
 // --- commands for the user
 
+function isInChat(accessor: ServicesAccessor): boolean {
+	return accessor.get(IContextKeyService).contextMatchesRules(ctxInAiChat);
+}
+
 /** The structure view and the algorithm view show the changes themselves, in code editors of their own. */
-function isCoreViewActive(accessor: ServicesAccessor): boolean {
-	return isProjectView(accessor.get(IEditorService).activeEditorPane?.getId());
+function activeProjectView(accessor: ServicesAccessor): Pick<ProjectViewPane<IDisposable>, 'changeEditor'> | undefined {
+	const pane = accessor.get(IEditorService).activeEditorPane;
+	return pane instanceof ProjectViewPane ? pane : undefined;
 }
 
 function isUserTyping(accessor: ServicesAccessor): boolean {
@@ -77,8 +83,9 @@ function isUserTyping(accessor: ServicesAccessor): boolean {
 }
 
 function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {
-	return isCoreViewActive(accessor)
-		? accessor.get(ICodeEditorService).getFocusedCodeEditor() ?? undefined
+	const view = activeProjectView(accessor);
+	return view
+		? accessor.get(ICodeEditorService).getFocusedCodeEditor() ?? (isInChat(accessor) ? view.changeEditor : undefined)
 		: getCodeEditor(accessor.get(IEditorService).activeTextEditorControl) ?? undefined;
 }
 
@@ -90,7 +97,8 @@ function activeResource(accessor: ServicesAccessor): URI | undefined {
 
 /** Opens `file` at its first or last change. */
 async function openFile(accessor: ServicesAccessor, file: IAiReviewFile, preserveFocus = false, at: 'first' | 'last' = 'first'): Promise<void> {
-	const pane = await accessor.get(IEditorService).openEditor({ resource: file.uri, options: { pinned: true, preserveFocus } });
+	const keepsFocus = !preserveFocus && isInChat(accessor);
+	const pane = await accessor.get(IEditorService).openEditor({ resource: file.uri, options: { pinned: true, preserveFocus: preserveFocus || keepsFocus } });
 	const hunks = file.hunks.get();
 	const hunk = at === 'first' ? hunks[0] : hunks[hunks.length - 1];
 	const notebook = getNotebookEditorFromEditorPane(pane);
@@ -105,7 +113,7 @@ async function openFile(accessor: ServicesAccessor, file: IAiReviewFile, preserv
 	if (preserveFocus) {
 		editor.revealLineInCenterIfOutsideViewport(hunk.modified.startLineNumber);
 	} else {
-		AiReviewController.get(editor)?.reveal(hunk);
+		AiReviewController.get(editor)?.reveal(hunk, keepsFocus);
 	}
 }
 
@@ -168,7 +176,11 @@ function neighbourFile(accessor: ServicesAccessor, direction: 'next' | 'previous
 const allChangesUri = URI.from({ scheme: 'ai-review-all', path: '/changes' });
 const category = localize2('aiReview', "AI Review");
 const inPendingFile = ContextKeyExpr.and(EditorContextKeys.editorTextFocus, ctxAiReviewFilePending);
-const inEditorWithPending = ContextKeyExpr.and(EditorContextKeys.editorTextFocus, ctxAiReviewPending);
+/** In the chat the keys are about the editor beside it. */
+const inChatWithPending = ContextKeyExpr.and(ctxInAiChat, ctxAiReviewPending);
+const hasPendingFile = ContextKeyExpr.or(ctxAiReviewFilePending, inChatWithPending);
+const whenFileKey = ContextKeyExpr.or(inPendingFile, inChatWithPending);
+const whenChangeKey = ContextKeyExpr.or(ContextKeyExpr.and(EditorContextKeys.editorTextFocus, ctxAiReviewPending), inChatWithPending);
 
 /** Alt and a letter types a character on macOS, so Ctrl comes with it there. */
 function altKey(key: KeyCode, shift = false): number {
@@ -191,20 +203,33 @@ function decideCurrent(accessor: ServicesAccessor, decision: 'accept' | 'reject'
 	const editor = activeCodeEditor(accessor);
 	const controller = editor && AiReviewController.get(editor);
 	const hunk = controller?.currentHunk();
+	const keepsFocus = isInChat(accessor);
 	if (controller && hunk) {
-		return controller.decide(decision, hunk);
+		return controller.decide(decision, hunk, keepsFocus);
 	}
-	controller?.go('next', true);
+	if (keepsFocus && activeProjectView(accessor) || !controller?.go('next', true, keepsFocus) && keepsFocus) {
+		return goToChange(accessor, 'next');
+	}
+}
+
+/** Decides about `given` or the file in the active editor. From the chat that can be a file without changes: then it goes to the next one with some. */
+function decideFile(accessor: ServicesAccessor, given: UriComponents | undefined, decision: 'accept' | 'reject'): Promise<void> | void {
+	const service = accessor.get(IAiReviewService);
+	const uri = given ? URI.revive(given) : activeResource(accessor);
+	if (!given && isInChat(accessor) && !service.pendingResources.get().some(pending => isEqual(pending, uri))) {
+		return goToChange(accessor, 'next');
+	}
+	return uri && (decision === 'accept' ? service.acceptFile(uri) : service.rejectFile(uri));
 }
 
 function goToChange(accessor: ServicesAccessor, direction: 'next' | 'previous'): Promise<void> | void {
-	if (isCoreViewActive(accessor)) {
+	if (activeProjectView(accessor)) {
 		return accessor.get(ICommandService).executeCommand(direction === 'next' ? CoreViewCommandId.NextChange : CoreViewCommandId.PreviousChange);
 	}
 	const editor = activeCodeEditor(accessor);
 	const controller = editor && AiReviewController.get(editor);
 	const other = neighbour(accessor, direction);
-	if (controller?.go(direction, !other)) {
+	if (controller?.go(direction, !other, isInChat(accessor))) {
 		return;
 	}
 	if (other) {
@@ -215,56 +240,50 @@ function goToChange(accessor: ServicesAccessor, direction: 'next' | 'previous'):
 register({
 	id: AiReviewCommandId.AcceptHunk,
 	title: localize2('acceptChange', "Accept Change"),
-	precondition: ctxAiReviewFilePending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inPendingFile, primary: altKey(KeyCode.KeyY) },
+	precondition: hasPendingFile,
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenFileKey, primary: altKey(KeyCode.KeyY) },
 }, accessor => decideCurrent(accessor, 'accept'));
 
 register({
 	id: AiReviewCommandId.RejectHunk,
 	title: localize2('rejectChange', "Reject Change"),
-	precondition: ctxAiReviewFilePending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inPendingFile, primary: altKey(KeyCode.KeyN) },
+	precondition: hasPendingFile,
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenFileKey, primary: altKey(KeyCode.KeyN) },
 }, accessor => decideCurrent(accessor, 'reject'));
 
 register({
 	id: AiReviewCommandId.NextHunk,
 	title: localize2('goToNextChange', "Go to Next Change"),
 	precondition: ctxAiReviewPending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inEditorWithPending, primary: altKey(KeyCode.KeyJ) },
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyJ) },
 }, accessor => goToChange(accessor, 'next'));
 
 register({
 	id: AiReviewCommandId.PreviousHunk,
 	title: localize2('goToPreviousChange', "Go to Previous Change"),
 	precondition: ctxAiReviewPending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inEditorWithPending, primary: altKey(KeyCode.KeyK) },
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyK) },
 }, accessor => goToChange(accessor, 'previous'));
 
 register({
 	id: AiReviewCommandId.AcceptFile,
 	title: localize2('acceptChangesInFile', "Accept All Changes in File"),
-	precondition: ctxAiReviewFilePending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inPendingFile, primary: altKey(KeyCode.KeyY, true) },
-}, (accessor, given) => {
-	const uri = given ? URI.revive(given) : activeResource(accessor);
-	return uri && accessor.get(IAiReviewService).acceptFile(uri);
-});
+	precondition: hasPendingFile,
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenFileKey, primary: altKey(KeyCode.KeyY, true) },
+}, (accessor, given) => decideFile(accessor, given, 'accept'));
 
 register({
 	id: AiReviewCommandId.RejectFile,
 	title: localize2('rejectChangesInFile', "Reject All Changes in File"),
-	precondition: ctxAiReviewFilePending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inPendingFile, primary: altKey(KeyCode.KeyN, true) },
-}, (accessor, given) => {
-	const uri = given ? URI.revive(given) : activeResource(accessor);
-	return uri && accessor.get(IAiReviewService).rejectFile(uri);
-});
+	precondition: hasPendingFile,
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenFileKey, primary: altKey(KeyCode.KeyN, true) },
+}, (accessor, given) => decideFile(accessor, given, 'reject'));
 
 register({
 	id: AiReviewCommandId.NextFile,
 	title: localize2('goToNextFile', "Go to Next Changed File"),
 	precondition: ctxAiReviewPending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inEditorWithPending, primary: altKey(KeyCode.KeyJ, true) },
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyJ, true) },
 }, accessor => {
 	const file = neighbourFile(accessor, 'next');
 	return file && openFile(accessor, file);
@@ -274,7 +293,7 @@ register({
 	id: AiReviewCommandId.PreviousFile,
 	title: localize2('goToPreviousFile', "Go to Previous Changed File"),
 	precondition: ctxAiReviewPending,
-	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: inEditorWithPending, primary: altKey(KeyCode.KeyK, true) },
+	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyK, true) },
 }, accessor => {
 	const file = neighbourFile(accessor, 'previous');
 	return file && openFile(accessor, file);

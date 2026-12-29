@@ -166,6 +166,10 @@ const claudeScripts = {
 		],
 		[{ text: 'Tried it.' }],
 	],
+	'Try it by yourself': [
+		[{ tool: 'write_temp_file', input: { name: 'try.js', content: 'console.log("tried");\n' } }, { tool: 'run_command', input: { command: 'node .nazar/tmp/try.js' } }],
+		[{ text: 'Tried it, too.' }],
+	],
 };
 const openaiScript = [
 	[{ tool: 'search', input: { query: 'greet' } }],

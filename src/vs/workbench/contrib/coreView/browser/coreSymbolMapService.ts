@@ -7,7 +7,7 @@ import { observableValue, transaction } from '../../../../base/common/observable
 import { URI } from '../../../../base/common/uri.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
+import { ICoreSymbolMapService, ISymbolMapProgress, SymbolMapState } from '../common/coreView.js';
 import { ISymbolCall, ISymbolEntry, ISymbolFile, ISymbolMap } from '../common/symbolMap.js';
 
 /** Registered by the AI Assist extension. */
@@ -19,6 +19,8 @@ export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapSe
 
 	private readonly _state = observableValue(this, SymbolMapState.Idle);
 	readonly state = this._state;
+	private readonly _progress = observableValue<ISymbolMapProgress | undefined>(this, undefined);
+	readonly progress = this._progress;
 	private readonly _files = observableValue<ReadonlyMap<string, readonly ISymbolEntry[]>>(this, new Map());
 	readonly files = this._files;
 	private readonly _calls = observableValue<ReadonlyMap<string, readonly ISymbolCall[]>>(this, new Map());
@@ -64,7 +66,15 @@ export class CoreSymbolMapService extends Disposable implements ICoreSymbolMapSe
 			this._logService.error('[coreView] no symbol map', error);
 			this._state.set(SymbolMapState.Failed, undefined);
 		}
+		this._progress.set(undefined, undefined);
 		this._early = [];
+	}
+
+	/** Hears how far the reading of the project is. */
+	setProgress(progress: ISymbolMapProgress): void {
+		if (this._state.get() === SymbolMapState.Loading) {
+			this._progress.set(progress, undefined);
+		}
 	}
 
 	/** Takes over the new entries of files that changed. */

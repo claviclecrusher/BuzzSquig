@@ -767,6 +767,9 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.13.2
+      katex:
+        specifier: ^0.16.47
+        version: 0.16.47
 
   extensions/configuration-editing:
     dependencies:

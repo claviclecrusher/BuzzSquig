@@ -359,6 +359,7 @@
     "openai": "^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "24.x"
+    "@types/node": "24.x",
+    "katex": "^0.16.47"
   }
 }

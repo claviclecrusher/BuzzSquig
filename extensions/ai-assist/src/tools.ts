@@ -619,7 +619,7 @@ export class WorkspaceTools {
 	private async writeTemp(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const name = tempPath(String(input.name));
 		if (!name) {
-			return { ok: false, text: `name has to be a file within ${tempFolder}. In this mode no other files can be written.` };
+			return { ok: false, text: `name has to be a file within ${tempFolder}. This tool writes no other files.` };
 		}
 		const file = await this.writeTempFile(name, String(input.content), call);
 		return { ok: true, path: file, text: `Wrote ${file}.` };

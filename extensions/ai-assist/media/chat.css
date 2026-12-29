@@ -171,6 +171,38 @@ kbd {
 	padding: 0;
 }
 
+.markdown .math.display {
+	display: block;
+	margin: var(--vscode-spacing-size80) 0;
+	overflow: auto hidden;
+	padding: var(--vscode-spacing-size20) 0;
+}
+
+.markdown .math.display .katex-display {
+	margin: 0;
+}
+
+.markdown .math .katex {
+	font-size: 1.1em;
+}
+
+/* Only there while it is copied. */
+.copied {
+	left: 0;
+	position: fixed;
+	top: 0;
+	width: 10000px;
+	z-index: -1;
+}
+
+.copied .source {
+	white-space: pre;
+}
+
+.copied .source.display {
+	display: block;
+}
+
 .markdown a {
 	color: var(--vscode-textLink-foreground);
 }

@@ -298,6 +298,6 @@ export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 		case 'plan': return [...readTools, askTool, savePlanTool, ...look];
 		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look];
 		case 'run': return [...readTools, tempFileTool, ...run];
-		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, ...run];
+		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, tempFileTool, ...run];
 	}
 }

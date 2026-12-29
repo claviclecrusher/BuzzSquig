@@ -543,6 +543,21 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('both are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
 	},
+	async 'open blocks stay open over a restart'() {
+		await page.keyboard.press('Alt+KeyQ');
+		await core.waitFor();
+		const headers = async () => (await core.locator('.core-container-header .name').allInnerTexts()).sort();
+		await button('Fold All').click();
+		await editor.until('all are closed', async () => await core.locator('.core-container.is-open').count() === 0, soon);
+		const closed = await headers();
+		await button('Unfold utils/text').click();
+		await editor.until('one is open', async () => (await headers()).length > closed.length, soon);
+		const opened = await headers();
+		await runCommand(page, 'Developer: Reload Window');
+		await editor.until('the window is new', async () => await page.locator('.core-container.is-open').count() === 0, 4 * soon);
+		await editor.until('the same ones are open', async () => JSON.stringify(await headers()) === JSON.stringify(opened), 60_000);
+		await picture('restarted');
+	},
 };
 
 let failed = false;
