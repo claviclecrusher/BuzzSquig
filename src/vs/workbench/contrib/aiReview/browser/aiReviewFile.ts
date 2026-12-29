@@ -356,6 +356,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._forgetAccepted(acceptedRange);
 		this._edit = this._edit.decomposeSplit(({ replaceRange }) => acceptedRange.containsRange(replaceRange)).e2;
 		this.original.applyEdits([EditOperation.replace(originalRange, this.modified.getValueInRange(modifiedRange))]);
+		// For when the user goes back from here and comes again.
+		this._storeState();
 		this._updateDiff();
 		return true;
 	}
@@ -365,6 +367,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._setOriginal(this.modified.getValue());
 		this._isNew.set(false, undefined);
 		this._edit = StringEdit.empty;
+		this._storeState();
 		this._updateDiff();
 	}
 
@@ -399,7 +402,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	/**
 	 * What is accepted now must not wait again when undo or redo returns to an earlier state, and
-	 * everything else that waited there must. Where the two cannot be told apart it waits.
+	 * everything else that waited there must: also an earlier version of the same change, which nobody
+	 * accepted. Where the two cannot be told apart it waits.
 	 */
 	private _forgetAccepted(acceptedRange: OffsetRange): void {
 		this._userStates.clear();
@@ -409,10 +413,16 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			const last = this.original.getPositionAt(originalRange.endExclusive).lineNumber;
 			return this._offsetsIn(this.original, new Range(this.original.getPositionAt(originalRange.start).lineNumber, 1, last, this.original.getLineMaxColumn(last)));
 		});
+		const original = this.original.getValue();
+		/** What `differences` make of these lines of the original. */
+		const changed = (lines: OffsetRange, differences: readonly IStoredDifference[]) => new StringEdit(differences
+			.filter(({ originalRange }) => lines.containsRange(originalRange))
+			.map(({ originalRange, modifiedText }) => new StringReplacement(originalRange.delta(-lines.start), modifiedText))).apply(lines.substring(original));
 		for (const [version, state] of this._storedStates) {
 			let differences = state.differences;
 			if (state.originalVersion === originalVersion) {
-				differences = differences.filter(({ originalRange }) => !acceptedLines.some(lines => lines.containsRange(originalRange)));
+				const same = acceptedLines.filter(lines => changed(lines, state.differences) === changed(lines, accepted));
+				differences = differences.filter(({ originalRange }) => !same.some(lines => lines.containsRange(originalRange)));
 			} else {
 				for (const { originalText, modifiedText, modifiedRange } of accepted) {
 					const distance = (other: IStoredDifference) => Math.abs(other.modifiedRange.start - modifiedRange.start);
@@ -420,7 +430,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 					differences = differences.filter(other => other !== same);
 				}
 			}
-			this._storedStates.set(version, { ...state, differences, isNew: state.isNew && !acceptedRange.equals(new OffsetRange(0, this.original.getValueLength())) });
+			this._storedStates.set(version, { ...state, differences, isNew: state.isNew && (differences.length > 0 || !acceptedRange.equals(new OffsetRange(0, original.length))) });
 		}
 	}
 

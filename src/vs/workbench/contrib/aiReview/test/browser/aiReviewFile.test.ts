@@ -330,6 +330,29 @@ suite('AiReviewFile', () => {
 		]);
 	});
 
+	test('an earlier version of an accepted change waits again when undo brings it back', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO');
+		await aiEdit(file, 'TWO', 'Two\nand a half');
+		await aiEdit(file, 'six', 'SIX');
+		file.acceptHunk(file.hunks.get()[0]);
+		await file.settled();
+		const seen = [changes(file)];
+		for (const step of [undo, undo, redo, redo]) {
+			await step(file);
+			seen.push(changes(file));
+		}
+		// The same when all is accepted, and the later version comes from the user.
+		await type(file, 7, 4, ' mine');
+		file.acceptAll();
+		await file.settled();
+		for (const step of [undo, redo]) {
+			await step(file);
+			seen.push(changes(file));
+		}
+		assert.deepStrictEqual(seen, [['six -> SIX'], [], ['two -> TWO'], [], ['six -> SIX'], ['six -> SIX'], []]);
+	});
+
 	test('nothing is left to reject after accepting, also when the user goes on', async () => {
 		const { file, model } = create();
 		await aiEdit(file, 'two', 'TWO');
