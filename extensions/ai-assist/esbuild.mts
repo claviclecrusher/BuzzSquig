@@ -12,6 +12,7 @@ run({
 	platform: 'node',
 	entryPoints: {
 		'extension': path.join(srcDir, 'extension.ts'),
+		'symbolWorker': path.join(srcDir, 'symbolWorker.ts'),
 	},
 	srcDir,
 	outdir: outDir,

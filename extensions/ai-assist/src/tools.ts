@@ -73,7 +73,7 @@ const maxListed = 500;
 const maxHits = 200;
 const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
-const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**'];
+const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**', '**/.agent/symbols/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
 
 const defaultOutputLines = 50;
@@ -122,6 +122,19 @@ const readTools: ToolDefinition[] = [
 				include: { type: 'string', description: 'Glob of the files to search, such as "**/*.py". Default: every file.' },
 			},
 			required: ['query'],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: 'find_symbols',
+		description: 'Look up classes, methods and top-level functions of the project by name, or list those of a file or folder: where each is, its parameters, what a class extends and which classes its fields hold. For a class with exactly the name it also tells which classes extend and hold it. Quicker than search for finding a definition or how classes relate. Covers Python, JavaScript, TypeScript, C, C++, Java, Go and Rust as saved on disk. Classes are matched by name, so a relation can be missing; a base class of another file of the project has that file in parentheses.',
+		input_schema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string', description: 'The name or a part of it, such as "GPT" or "GPT.forward". Leave it out to list everything in path.' },
+				path: { type: 'string', description: 'Only symbols of this file or folder.' },
+			},
+			required: [],
 			additionalProperties: false,
 		},
 	},
@@ -315,6 +328,8 @@ export class WorkspaceTools {
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
 		private readonly background: BackgroundCommands,
+		/** Looks up `query` in the symbol map, `within` a file or folder. */
+		private readonly findSymbols: (query: string, within: string | undefined) => Promise<string>,
 	) { }
 
 	private get folders(): readonly vscode.WorkspaceFolder[] {
@@ -403,6 +418,7 @@ export class WorkspaceTools {
 			case 'list_files': return { label: input.pattern ? vscode.l10n.t("List {0}", String(input.pattern)) : vscode.l10n.t("List files") };
 			case 'read_file': return { label: vscode.l10n.t("Read"), path, line };
 			case 'search': return { label: vscode.l10n.t("Search \"{0}\"", String(input.query).slice(0, 60)) };
+			case 'find_symbols': return { label: input.query ? vscode.l10n.t("Find symbol \"{0}\"", String(input.query).slice(0, 60)) : vscode.l10n.t("List symbols of"), path };
 			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
 			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
 			case 'create_file': return { label: vscode.l10n.t("Create"), path };
@@ -421,6 +437,7 @@ export class WorkspaceTools {
 			case 'list_files': return this.listFiles(input, call.token);
 			case 'read_file': return this.readFile(input);
 			case 'search': return this.search(input, call.token);
+			case 'find_symbols': return this.findSymbolsByName(input);
 			case 'get_problems': return this.getProblems(input, call.token);
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
@@ -492,6 +509,18 @@ export class WorkspaceTools {
 		}
 		const text = (await vscode.workspace.openTextDocument(uri)).getText();
 		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
+	}
+
+	private async findSymbolsByName(input: ToolInput): Promise<ToolOutcome> {
+		const query = typeof input.query === 'string' ? input.query.trim() : '';
+		const within = typeof input.path === 'string' ? input.path.trim() : '';
+		if (!query && !within) {
+			return { ok: false, text: 'Give a query, a path or both.' };
+		}
+		const uri = within ? this.resolve(within) : undefined;
+		const isWhole = this.folders.length === 1 && uri?.toString() === this.folders[0].uri.toString();
+		const folder = uri && !isWhole ? this.display(uri) : undefined;
+		return { ok: true, text: await this.findSymbols(query, folder) };
 	}
 
 	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {

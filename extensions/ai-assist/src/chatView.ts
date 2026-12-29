@@ -18,6 +18,7 @@ import { chatPrompt } from './prompts';
 import { projectRules } from './rules';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
+import { SymbolMap } from './symbolMap';
 import { Approval, Marks, Mode, ToolLog, toolsFor, WorkspaceTools } from './tools';
 
 // The chat panel: a webview that shows the conversation, and the code that runs a message.
@@ -179,6 +180,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		private readonly pending: PendingEdits,
 		private readonly marks: Marks,
 		private readonly background: BackgroundCommands,
+		private readonly symbols: SymbolMap,
 	) {
 		this.store = new ChatStore(context);
 		this.attachments = new Attachments(tools);
@@ -788,12 +790,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			}
 			const withCommands = canRunCommands(this.context);
 			const folders = vscode.workspace.workspaceFolders ?? [];
-			const [workspace, rules] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri))]);
+			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), projectRules(folders, uri => this.tools.display(uri)), this.symbols.forMessage()]);
 			this.showRules(run, rules?.files ?? []);
 			await agentLoop({
 				pick,
 				system: chatPrompt,
-				workspace: [workspace, ...(withCommands ? [describeShell()] : []), ...(rules ? [rules.text] : [])].join('\n\n'),
+				workspace: [workspace, ...(withCommands ? [describeShell()] : []), ...(rules ? [rules.text] : []), ...(symbolMap ? [symbolMap] : [])].join('\n\n'),
 				turns: this.turns(),
 				tools: toolsFor(mode, withCommands),
 				maxRounds: this.settings.maxToolRounds,

@@ -10,6 +10,7 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   - **Search** highlights the related places in yellow and lists them in the chat.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
+  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.agent` folder](#the-agent-folder).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
@@ -56,6 +57,20 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 The extension turns off the built-in Copilot features by default (`chat.disableAIFeatures`). Set that to `false` to have both.
 
+### The `.agent` folder
+
+The first message in a project creates `.agent` in it, for what the assistant can refer to:
+
+| File | Content | In git |
+|---|---|---|
+| `symbols/_overview.md` | The folders with their classes, linked to the files below | no |
+| `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
+| `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
+
+The symbol files are left out of git because they change with nearly every edit and can be made again at any time. Whatever else is put into `.agent` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
+
+It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, except what the project ignores, files over 1 MB and notebooks. Classes are matched by name, in Python with the help of the imports. When several classes fit, or a class is made while the program runs, the relation shows the name without a target.
+
 ### Folders you do not trust
 
 The assistant is off in a folder until you say that you trust it, because it reads the instructions in the folder and can run commands there. The editor asks when you open a folder for the first time; **Trust This Folder…** in the panel asks again.
@@ -70,7 +85,8 @@ With a remote folder the extension runs on the server: requests to the model lea
 
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI and local servers through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
-- `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
+- `src/tools.ts` defines the tools: `list_files`, `read_file`, `search`, `find_symbols`, `get_problems`, `check_command`, and in Edit mode `propose_edit`, `create_file`, `insert_cell`, `delete_cell`, `run_command` and `stop_command`, in Search mode `mark`. Paths outside the workspace are refused.
+- `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on.
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
@@ -99,4 +115,4 @@ The end-to-end test needs no key and calls no real model.
 
 ## Not there yet
 
-Compared with Cursor: no codebase index or embeddings and no web search.
+Compared with Cursor: no embeddings (the symbol map finds names, not meanings) and no web search.
