@@ -143,8 +143,9 @@ export class BlockView extends Disposable {
 		super();
 	}
 
-	get hasFocus(): boolean {
-		return [...this._regions.values()].some(region => region.editor.hasWidgetFocus());
+	/** The code editor that the cursor is in. */
+	get focusedEditor(): ICodeEditor | undefined {
+		return [...this._regions.values()].find(region => region.editor.hasWidgetFocus())?.editor;
 	}
 
 	region(id: string): RegionView | undefined {
@@ -513,10 +514,6 @@ export class RegionView extends Disposable {
 			this.editor.layout({ width: this._host.editorWidth, height });
 			this._host.setEditorHeight(this._region.id, height);
 		}
-	}
-
-	focus(): void {
-		this.editor.focus();
 	}
 
 	/** Shows what the user changed; the AI changes come with the editor. */

@@ -108,6 +108,10 @@
 	text-align: center;
 }
 
+.core-view-toolbar .review {
+	margin-left: auto;
+}
+
 .core-view-space {
 	flex: 1;
 }
@@ -372,7 +376,6 @@
 }
 
 .core-block-header .name {
-	color: var(--vscode-symbolIcon-classForeground, var(--vscode-foreground));
 	flex: 0 1 auto;
 	font-family: var(--monaco-monospace-font);
 	font-size: 13px;

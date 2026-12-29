@@ -13,6 +13,7 @@ import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { clamp } from '../../../../base/common/numbers.js';
 import { URI } from '../../../../base/common/uri.js';
+import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -27,7 +28,9 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { AiReviewController, hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
+import { compareMarks, neighbourMark } from '../common/coreMarks.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { Direction, ILayout, IPlacedNode, IRoute, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
@@ -40,6 +43,8 @@ import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
 const minZoom = 0.2;
+/** Below it code cannot be read. */
+const minReadableZoom = 0.7;
 const maxZoom = 2;
 /** Blocks this far outside of the visible part are there already. */
 const overscan = 400;
@@ -111,12 +116,12 @@ export class CoreViewPane extends EditorPane {
 	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
 	private _needsUpdate = false;
 	/** The block to bring into view with the next update. */
-	private _reveal: { readonly id: string; readonly region?: string; readonly focus?: boolean } | undefined;
+	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping } } | undefined;
 	/** The block that stays where it is on the screen when the others move. */
 	private _anchor: string | undefined;
 	private readonly _zoom = observableValue(this, 1);
 	private _dimension = new Dimension(0, 0);
-	private _currentChange: string | undefined;
+	private _currentChange: { readonly file: string; readonly line: number } | undefined;
 	private readonly _host: IBlockHost & { toggle(id: string): void };
 
 	constructor(
@@ -355,20 +360,36 @@ export class CoreViewPane extends EditorPane {
 		this._editorService.openEditor({ resource: uri, options }, this.group);
 	}
 
-	/** Goes to the next or previous AI change. */
+	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. */
 	goToChange(direction: 'next' | 'previous'): void {
-		const placeOf = (region: ICoreRegion) => this._layout.nodes.get(this._structure.shownFor(this._nodeOf(region), this._open));
-		const changes = (this._regions?.regions ?? []).filter(region => region.hunks.length && this._graph.nodes.has(this._nodeOf(region))).map(region => ({ region, y: placeOf(region)?.y ?? 0, x: placeOf(region)?.x ?? 0 }))
-			.sort((a, b) => a.y - b.y || a.x - b.x || (a.region.uri.toString() < b.region.uri.toString() ? -1 : 1) || a.region.startLine - b.region.startLine);
-		if (!changes.length) {
+		const changes = (this._regions?.regions ?? []).filter(region => this._graph.nodes.has(this._nodeOf(region))).flatMap(region => region.hunks.map(hunk => {
+			const { first, last } = hunkLines(hunk, region.model);
+			return { file: region.uri.toString(), startLine: first, endLine: last, region, hunk };
+		})).sort(compareMarks);
+		const from = this._focusedLine() ?? this._currentChange;
+		const next = neighbourMark(changes, from?.file, from?.line ?? 0, direction);
+		if (!next) {
 			return;
 		}
-		const index = changes.findIndex(({ region }) => region.id === this._currentChange);
-		const next = changes[index < 0 ? (direction === 'next' ? 0 : changes.length - 1) : (index + (direction === 'next' ? 1 : changes.length - 1)) % changes.length].region;
-		this._currentChange = next.id;
-		this._openAround(this._nodeOf(next));
-		this._reveal = { id: this._nodeOf(next), region: next.id, focus: true };
+		this._currentChange = { file: next.file, line: next.startLine };
+		const id = this._nodeOf(next.region);
+		this._openAround(id);
+		if (this._zoom.get() < minReadableZoom) {
+			this._setZoom(1);
+		}
+		this._reveal = { id, change: next };
 		this._schedule();
+	}
+
+	/** Where the cursor is, in the code of a block. */
+	private _focusedLine(): { readonly file: string; readonly line: number } | undefined {
+		for (const [, view] of this._views) {
+			const editor = view.focusedEditor;
+			if (editor) {
+				return { file: editor.getModel()!.uri.toString(), line: editor.getPosition()!.lineNumber };
+			}
+		}
+		return undefined;
 	}
 
 	// --- from the data to the diagram
@@ -599,15 +620,17 @@ export class CoreViewPane extends EditorPane {
 			const view = { width: this._scroller.clientWidth / zoom, height: this._scroller.clientHeight / zoom };
 			this._scroller.scrollLeft = (target.x + margin + target.width / 2 - view.width / 2) * zoom;
 			this._scroller.scrollTop = (target.y + margin + Math.min(target.height, view.height - 80) / 2 - view.height / 2) * zoom;
-			if (reveal.focus) {
+			if (reveal.change) {
 				this._render();
-				const view = reveal.region ? this._views.get(reveal.id)?.region(reveal.region) : undefined;
-				view?.domNode.scrollIntoView({ block: 'nearest' });
-				view?.focus();
+				const view = this._views.get(reveal.id)?.region(reveal.change.region.id);
+				if (view) {
+					view.domNode.scrollIntoView({ block: 'nearest' });
+					AiReviewController.get(view.editor)?.reveal(reveal.change.hunk);
+				}
 			}
 			return;
 		}
-		const focused = [...this._views].find(([, view]) => view.hasFocus)?.[0];
+		const focused = [...this._views].find(([, view]) => view.focusedEditor)?.[0];
 		const left = this._scroller.scrollLeft / zoom - margin;
 		const top = this._scroller.scrollTop / zoom - margin;
 		const anchor = [focused, this._anchor].find(id => id && before.nodes.has(id) && this._layout.nodes.has(id)) ?? this._nearest(before, left + this._scroller.clientWidth / zoom / 2, top + this._scroller.clientHeight / zoom / 2);
@@ -636,6 +659,8 @@ export class CoreViewPane extends EditorPane {
 	// --- drawing
 
 	private _render(): void {
+		const hasFocus = () => this._root.contains(this._root.ownerDocument.activeElement);
+		const hadFocus = hasFocus();
 		const zoom = this._zoom.get();
 		const left = this._scroller.scrollLeft / zoom - margin - overscan;
 		const top = this._scroller.scrollTop / zoom - margin - overscan;
@@ -645,10 +670,7 @@ export class CoreViewPane extends EditorPane {
 
 		for (const [id, view] of [...this._views]) {
 			const place = this._layout.nodes.get(id);
-			if (!place || !isVisible(place) && !view.hasFocus) {
-				if (view.hasFocus) {
-					this._root.focus();
-				}
+			if (!place || !isVisible(place) && !view.focusedEditor) {
 				view.domNode.remove();
 				this._views.deleteAndDispose(id);
 			}
@@ -703,6 +725,10 @@ export class CoreViewPane extends EditorPane {
 			view.update(block);
 		}
 		this._renderLines(isVisible);
+		if (hadFocus && !hasFocus()) {
+			// It was in code that is not shown any more.
+			this._root.focus();
+		}
 	}
 
 	private _renderLines(isVisible: (box: { x: number; y: number; width: number; height: number }) => boolean): void {
@@ -806,17 +832,16 @@ export class CoreViewPane extends EditorPane {
 			relations.setAttribute('aria-pressed', String(this._showsRelations));
 		}
 
-		append(this._toolbar, $('.core-view-space'));
-		if (this._regions?.notShown) {
-			append(this._toolbar, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
-		}
-		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
-		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
 		const zoom = append(this._toolbar, $('.core-view-group'));
 		iconButton(zoom, Codicon.zoomOut, localize('zoomOut', "Zoom Out"), () => this._setZoom(this._zoom.get() / 1.2), store, this._hoverService);
 		addButton(zoom, 'text', `${Math.round(this._zoom.get() * 100)}%`, localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
 		iconButton(zoom, Codicon.zoomIn, localize('zoomIn', "Zoom In"), () => this._setZoom(this._zoom.get() * 1.2), store, this._hoverService);
 		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._fit(), store, this._hoverService);
+		if (this._regions?.notShown) {
+			append(this._toolbar, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
+		}
+		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
+		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
 		if (hadFocus) {
 			this._root.focus();
 		}
