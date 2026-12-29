@@ -540,7 +540,8 @@
 
 .core-block.is-edited:not(.is-selected) .core-block-header .name,
 .core-block-row.is-edited:not(.is-selected) .member {
-	color: var(--vscode-charts-yellow);
+	/* The yellow alone is hard to read in light themes. */
+	color: color-mix(in srgb, var(--vscode-charts-yellow) 55%, var(--vscode-foreground));
 }
 
 .core-region {

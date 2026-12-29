@@ -268,6 +268,23 @@ suite('AiReviewFile', () => {
 		assert.deepStrictEqual(changes(file), ['six -> SIX']);
 	});
 
+	test('undo after accepting one change leaves the others waiting', async () => {
+		const { file } = create();
+		await aiEdit(file, 'four\nfive', 'FOUR\nFIVE\nmore');
+		await aiEdit(file, 'one\n', 'one\nimport\n');
+		const seen = [changes(file)];
+		file.acceptHunk(file.hunks.get()[0]);
+		await file.settled();
+		seen.push(changes(file));
+		await undo(file);
+		seen.push([...changes(file), file.modified.getValue().replaceAll('\n', '|')]);
+		assert.deepStrictEqual(seen, [
+			[' -> import', 'four|five -> FOUR|FIVE|more'],
+			['four|five -> FOUR|FIVE|more'],
+			['four|five -> FOUR|FIVE|more', 'one|two|three|FOUR|FIVE|more|six|seven|eight'],
+		]);
+	});
+
 	test('nothing is left to reject after accepting, also when the user goes on', async () => {
 		const { file, model } = create();
 		await aiEdit(file, 'two', 'TWO');

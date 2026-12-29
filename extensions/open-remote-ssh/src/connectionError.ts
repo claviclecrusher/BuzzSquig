@@ -42,6 +42,10 @@ export function describeConnectionError(error: unknown, target: ConnectionTarget
     if (level === 'client-timeout' || code === 'ETIMEDOUT') {
         return { message: `${host} did not answer in time. Check the address and port, and that the network or VPN is connected.`, retry: true };
     }
+    if (level === 'protocol' && text === 'Connection lost before handshake') {
+        // Also what a server with too many logins at once, a block list or a tunnel without a server behind it does.
+        return { message: `${host} closed the connection before the login. Check that the SSH server is running and accepts this computer, or try again in a moment.`, retry: true };
+    }
     switch (code) {
         case 'ECONNREFUSED':
             return { message: `${host} refused the connection. Check the port, and that the SSH server is running.`, retry: true };
