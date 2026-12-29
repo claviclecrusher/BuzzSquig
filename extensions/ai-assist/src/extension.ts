@@ -77,6 +77,7 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
 		vscode.commands.registerCommand('_aiAssist.answerQuestion', (answer: string) => chat.answerQuestion(answer)),
 		vscode.commands.registerCommand('_aiAssist.isAsking', () => chat.isAsking),
+		vscode.commands.registerCommand('_aiAssist.continue', () => chat.continue()),
 		vscode.commands.registerCommand('_aiAssist.restore', (index: number) => chat.restore(index, true)),
 		vscode.commands.registerCommand('aiAssist.fixProblems', async (uri: vscode.Uri, problems: { line: number; message: string }[]) => {
 			await chat.show();
