@@ -1,0 +1,166 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Event } from '../../../../../base/common/event.js';
+import { IReference } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { Range } from '../../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
+import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { TextModelResolverService } from '../../../../services/textmodelResolver/common/textModelResolverService.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { CoreMarksService } from '../../browser/coreMarksService.js';
+
+/** Files behind a connection that can be down, and that tells nothing about changes. */
+class RemoteFiles extends InMemoryFileSystemProvider {
+	isDown = false;
+	override readonly onDidChangeFile = Event.None;
+
+	override async readFile(resource: URI): Promise<Uint8Array> {
+		if (this.isDown) {
+			throw createFileSystemProviderError('connection lost', FileSystemProviderErrorCode.Unavailable);
+		}
+		return super.readFile(resource);
+	}
+
+	override readFileStream(resource: URI): ReturnType<InMemoryFileSystemProvider['readFileStream']> {
+		if (this.isDown) {
+			throw createFileSystemProviderError('connection lost', FileSystemProviderErrorCode.Unavailable);
+		}
+		return super.readFileStream(resource);
+	}
+}
+
+suite('CoreMarksService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const root = URI.from({ scheme: 'test-remote', path: '/project' });
+	const at = (path: string) => URI.joinPath(root, path);
+	const code = ['import a', '', 'def one():', '    return 1', '', 'def two():', '    return 2', '', 'def three():', '    return 3', ''].join('\n');
+
+	const markOf = (path: string, startLine: number, endLine: number, firstLine: string, lastLine: string) => ({ path, startLine, endLine, firstLine, lastLine });
+	const two = markOf('a.py', 6, 7, 'def two():', 'return 2');
+	const other = markOf('other.py', 1, 1, 'x = 1', 'x = 1');
+
+	async function setup(marks?: readonly object[], isDown = false) {
+		const files = store.add(new RemoteFiles());
+		const fileService = store.add(new FileService(new NullLogService()));
+		store.add(fileService.registerProvider(root.scheme, files));
+		const write = (path: string, text: string) => fileService.writeFile(at(path), VSBuffer.fromString(text));
+		const writeMarks = (marks: readonly object[]) => write('.nazar/core.json', JSON.stringify({ version: 1, marks }));
+		await write('a.py', code);
+		if (marks) {
+			await writeMarks(marks);
+		}
+		files.isDown = isDown;
+		const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, store);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService(new Workspace('test', [{ uri: root, name: 'project', index: 0, toResource: at } as never])));
+		instantiationService.stub(ITextModelService, store.add(instantiationService.createInstance(TextModelResolverService)));
+		const service = store.add(instantiationService.createInstance(CoreMarksService));
+		await service.whenReady();
+		const textFiles = instantiationService.get(ITextFileService);
+		let reference: IReference<IResolvedTextEditorModel> | undefined;
+		return {
+			files, service, write, writeMarks,
+			saved: async (): Promise<unknown[]> => JSON.parse((await fileService.readFile(at('.nazar/core.json'))).value.toString()).marks,
+			shown: () => service.marks.get().map(({ path, startLine, endLine, isLost }) => isLost ? `${path} lost` : `${path} ${startLine}-${endLine}`),
+			open: async (): Promise<ITextModel> => {
+				reference = await instantiationService.get(ITextModelService).createModelReference(at('a.py'));
+				return reference.object.textEditorModel;
+			},
+			close: async () => {
+				// An unsaved file stays loaded.
+				await textFiles.revert(at('a.py'));
+				reference?.dispose();
+				// The model of the file goes a moment later.
+				await timeout(1);
+			},
+			save: async () => {
+				await textFiles.save(at('a.py'), { force: true });
+				await timeout(5);
+			},
+			reload: async () => {
+				await textFiles.files.get(at('a.py'))!.resolve({ forceReadFromFile: true });
+			},
+		};
+	}
+
+	const edit = (model: ITextModel, range: Range, text: string) => model.pushEditOperations(null, [{ range, text }], () => null);
+
+	test('does not replace marks that could not be read', async () => {
+		const { files, service, saved } = await setup([two, other], true);
+		files.isDown = false;
+		await service.add(at('a.py'), 9, 10);
+		assert.deepStrictEqual(await saved(), [two, markOf('a.py', 9, 10, 'def three():', 'return 3'), other]);
+	});
+
+	test('keeps marks that came from elsewhere without notice', async () => {
+		const { service, saved, writeMarks } = await setup([two]);
+		await writeMarks([two, other]);
+		await service.add(at('a.py'), 9, 10);
+		assert.deepStrictEqual(await saved(), [two, markOf('a.py', 9, 10, 'def three():', 'return 3'), other]);
+	});
+
+	test('a mark is lost with its code and comes back with it', async () => {
+		const { open, save, saved, shown, close } = await setup([two]);
+		const model = await open();
+		edit(model, new Range(6, 1, 9, 1), '');
+		await save();
+		assert.deepStrictEqual([shown(), await saved()], [['a.py lost'], [two]]);
+		await model.undo();
+		await save();
+		assert.deepStrictEqual([shown(), await saved()], [['a.py 6-7'], [two]]);
+		await close();
+	});
+
+	test('a mark finds its code after another version of the file was loaded', async () => {
+		const { open, write, reload, shown, close } = await setup([two]);
+		await open();
+		await write('a.py', code.replace('import a', 'import b\nimport c').replace('return 3', 'return 4'));
+		await reload();
+		assert.deepStrictEqual(shown(), ['a.py 7-8']);
+		await close();
+	});
+
+	test('a mark moves with its code to another place', async () => {
+		const { open, shown, close } = await setup([two]);
+		const model = await open();
+		edit(model, new Range(6, 1, 9, 1), '');
+		edit(model, new Range(1, 1, 1, 1), 'def two():\n    return 2\n\n');
+		assert.deepStrictEqual(shown(), ['a.py 1-2']);
+		await close();
+	});
+
+	test('marks can be removed after others changed them', async () => {
+		const { service, saved, writeMarks } = await setup([two]);
+		const { id } = service.marks.get()[0];
+		await writeMarks([two, other]);
+		await service.remove([id]);
+		assert.deepStrictEqual(await saved(), [other]);
+	});
+
+	test('a mark follows code that is written anew', async () => {
+		const { open, shown, close } = await setup([two]);
+		const model = await open();
+		edit(model, new Range(6, 1, 8, 1), 'def second():\n    x = 2\n    return x\n');
+		assert.deepStrictEqual(shown(), ['a.py 6-8']);
+		edit(model, new Range(6, 1, 8, model.getLineMaxColumn(8)), 'def third():\n    y = 1\n    y = 2\n    return y');
+		assert.deepStrictEqual(shown(), ['a.py 6-9']);
+		edit(model, new Range(6, 1, 9, model.getLineMaxColumn(9)), '');
+		edit(model, new Range(6, 1, 6, 1), 'y = 1');
+		assert.deepStrictEqual(shown(), ['a.py 6-6']);
+		await close();
+	});
+});

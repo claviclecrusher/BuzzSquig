@@ -211,7 +211,7 @@ export class WorkspaceTools {
 			case 'list_files': return this.listFiles(input, call.token);
 			case 'read_file': return this.readFile(input);
 			case 'search': return this.search(input, call.token);
-			case 'find_symbols': return this.findSymbolsByName(input);
+			case 'find_symbols': return this.findSymbolsByName(input, call.token);
 			case 'get_problems': return this.getProblems(input, call.token);
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
@@ -289,7 +289,7 @@ export class WorkspaceTools {
 		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
 	}
 
-	private async findSymbolsByName(input: ToolInput): Promise<ToolOutcome> {
+	private async findSymbolsByName(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
 		const query = typeof input.query === 'string' ? input.query.trim() : '';
 		const within = typeof input.path === 'string' ? input.path.trim() : '';
 		if (!query && !within) {
@@ -298,7 +298,15 @@ export class WorkspaceTools {
 		const uri = within ? this.resolve(within) : undefined;
 		const isWhole = this.folders.length === 1 && uri?.toString() === this.folders[0].uri.toString();
 		const folder = uri && !isWhole ? this.display(uri) : undefined;
-		return { ok: true, text: await this.findSymbols(query, folder) };
+		// The map of a large project takes a while, and a stop does not wait for it.
+		let subscription: vscode.Disposable | undefined;
+		const stopped = new Promise<undefined>(resolve => subscription = token.onCancellationRequested(() => resolve(undefined)));
+		try {
+			const text = await Promise.race([this.findSymbols(query, folder), stopped]);
+			return text === undefined ? { ok: false, text: 'Stopped.' } : { ok: true, text };
+		} finally {
+			subscription?.dispose();
+		}
 	}
 
 	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
@@ -405,6 +413,7 @@ export class WorkspaceTools {
 		if (reason && !await call.approve({ kind: 'change', reason, text })) {
 			return { ok: false, text: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
 		}
+		const isUnsaved = [...vscode.workspace.textDocuments, ...vscode.workspace.notebookDocuments].some(document => document.isDirty && document.uri.toString() === uri.toString());
 		const didNotChange = await call.willChange(uri);
 		let result: EditResult | undefined;
 		try {
@@ -424,7 +433,7 @@ export class WorkspaceTools {
 			// The others are listed in the chat; opening each would take the user from file to file.
 			await this.pending.reveal(uri, true);
 		}
-		return { ok: true, text: describe(result) };
+		return { ok: true, text: describe(result) + (isUnsaved ? ' The user has unsaved changes in this file, so it is not saved: commands do not see the change until the user saves it.' : '') };
 	}
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {

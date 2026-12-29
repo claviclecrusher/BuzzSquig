@@ -294,6 +294,17 @@ function f() { return new A(null); }`,
 	});
 });
 
+test('Code with many levels does not take long', async () => {
+	const count = 3000;
+	const started = Date.now();
+	const files = await parse({
+		'sum.py': `def f(g):\n    g(1)${' + h(2)'.repeat(count)}\n`,
+		'else.js': `class A { m() { ${'if (a) { this.x = new B(); } else '.repeat(count)} f(); } }`,
+	});
+	assert.deepStrictEqual([files.get('sum.py').symbols[0].calls, files.get('else.js').symbols[0].has, files.get('else.js').symbols[1].calls], [[['h', count]], [{ attribute: 'x', name: 'B' }], [['B', count], ['f', 1]]]);
+	assert.ok(Date.now() - started < 5000);
+});
+
 test('Calls follow changes, also of other files', async () => {
 	const model = new SymbolModel();
 	const calls = new SymbolCalls();
