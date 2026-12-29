@@ -462,7 +462,8 @@ jobs:
         with:
           name: update-test
           path: |
-            C:\update-test\out\**\*.png
+            C:\update-test\out\*.png
+            C:\update-test\out\rename\*.png
             C:\update-test\out\install.log
 
   # Python and Jupyter from Open VSX on a Linux server, used from the Windows build. The newest extensions are installed,
