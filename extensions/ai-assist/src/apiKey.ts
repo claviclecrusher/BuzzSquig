@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { describeProblem, listProviderModels } from './model';
+import { addressFromEnvironment, describeProblem, listProviderModels } from './model';
 import { runsOnServer } from './place';
 import { Provider, providerNames, providers, Settings } from './settings';
 
@@ -97,6 +97,7 @@ function askForKey(settings: Settings, provider: Provider, has: boolean, baseUrl
 	const name = providerNames[provider];
 	const page = keyPages[provider];
 	const getKey: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('link-external'), tooltip: vscode.l10n.t("Get a Key in the Browser") };
+	const elsewhere = addressFromEnvironment(provider);
 	const input = vscode.window.createInputBox();
 	input.title = vscode.l10n.t("{0} API Key", name);
 	input.placeholder = vscode.l10n.t("Paste the key");
@@ -106,7 +107,7 @@ function askForKey(settings: Settings, provider: Provider, has: boolean, baseUrl
 		? vscode.l10n.t("A key is stored. Enter a new one, or leave empty to keep it.")
 		: has
 		? vscode.l10n.t("A key is stored. Enter a new one, or leave empty to remove it.")
-		: vscode.l10n.t("The key is stored encrypted on your computer and is only sent to {0}.", name);
+		: vscode.l10n.t("The key is stored encrypted on your computer and is only sent to {0}.", elsewhere ? `${elsewhere.address} (${elsewhere.variable})` : name);
 	input.password = true;
 	input.ignoreFocusOut = true;
 	input.buttons = page ? [getKey] : [];

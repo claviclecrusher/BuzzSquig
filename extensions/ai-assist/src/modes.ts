@@ -18,16 +18,20 @@ export function toMode(value: unknown): Mode {
 	return value === 'read' || value === 'search' ? 'ask' : modes.find(mode => mode === value) ?? 'edit';
 }
 
-/** Programs that delete, end or publish something, or act with other rights. */
+/** Programs that delete, overwrite, end or publish something, or act with other rights. */
 const riskyPrograms = new Set([
 	'rm', 'rmdir', 'unlink', 'shred', 'dd', 'truncate', 'mkfs', 'fdisk', 'parted', 'wipefs',
 	'sudo', 'su', 'doas', 'pkexec', 'chown',
 	'kill', 'pkill', 'killall', 'shutdown', 'reboot', 'halt', 'poweroff', 'systemctl', 'service', 'crontab', 'scancel',
-	'ssh', 'scp', 'sftp', 'rsync', 'twine',
+	'ssh', 'scp', 'sftp', 'rsync', 'twine', 'ftp', 'nc', 'ncat', 'netcat',
 	// PowerShell and cmd
 	'remove-item', 'ri', 'rd', 'del', 'erase', 'clear-content', 'format-volume', 'clear-disk', 'stop-process', 'spps', 'taskkill',
 	'stop-computer', 'restart-computer', 'set-executionpolicy', 'invoke-expression', 'iex', 'diskpart',
+	'move-item', 'copy-item', 'set-content', 'out-file', 'xcopy', 'robocopy',
 ]);
+
+/** Starts the pattern of an argument that belongs to the program before it, not to the next command of the line. */
+const within = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^"'\\;&|])*?/.source;
 
 /** The same for programs that only do so with certain arguments. */
 const riskyUses: readonly RegExp[] = [
@@ -44,6 +48,20 @@ const riskyUses: readonly RegExp[] = [
 	/\b(?:docker|podman)\b.*\s(?:prune|kill|push|down|rmi)\b/,
 	/\bkubectl\b.*\s(?:delete|apply|drain)\b/,
 	/\bterraform\b.*\s(?:apply|destroy)\b/,
+	// Sends files or data
+	new RegExp(`\\bcurl\\b${within}\\s-(?:[#\\dafgijklnpqsvGIJLMNORSVZ]*(?:[dFT]|X\\s*["']?(?:POST|PUT|PATCH|DELETE))|-(?:data|form|json|upload-file|request[\\s=]+["']?(?:POST|PUT|PATCH|DELETE)))`),
+	new RegExp(`\\bwget\\b${within}\\s--(?:post|body|method)-?`),
+	new RegExp(`\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\\b${within}\\s-(?:body|form|infile|method\\s+["']?(?:post|put|patch|delete))\\b`, 'i'),
+	/\baws\b.*\ss3\s+(?:cp|mv|sync)\b.*\ss3:\/\/\S*(?:\s+-.*)?$/,
+	/\b(?:gsutil|gcloud\s+storage)\b.*\s(?:cp|mv|rsync)\b.*\sgs:\/\/\S*(?:\s+-.*)?$/,
+	/\brclone\s+(?:copy|copyto|move|moveto|sync)\b/,
+	/\brequests\.(?:post|put|patch|delete)\(/,
+	// Writes over files; what is added at the end takes nothing away.
+	/(?<![\w.-]|\b(?:git|s3|gsutil|storage)\s+(?:-\S+\s+)*)(?:mv|cp)\s/,
+	new RegExp(`\\bsed\\b${within}\\s(?:-[nEersuz]*i|--in-place)`),
+	new RegExp(`\\bperl\\b${within}\\s-[pnlaw0]*i`),
+	new RegExp(`\\btee\\b(?!${within}\\s(?:-\\w*a|--append))(?!\\s+/dev/)`),
+	/(?:^|[;&|({]|\/c)\s*(?:move|copy|mi|cpi|sc)\s/i,
 	/\bgh\b.*\s(?:api|merge|create|delete|close|edit)\b/,
 	/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|/i,
 	// The same without a pipe, or by way of a file.
@@ -60,14 +78,29 @@ const riskyUses: readonly RegExp[] = [
 	/\b(?:rmtree|rmSync|unlinkSync|rmdirSync)\b|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\.(?:rm|unlink|rmdir)\s*\(|(?:::|\.)Delete\(/,
 ];
 
+/** Runs a text it is given as a command. */
+const runsText = /\b(?:ba|z|da)?sh\b(?:\s+-\S+)*(?:\s+-\w*c\b|[^\n]*<<)|\beval\b|\bcmd(?:\.exe)?\s+\/c\b|\b(?:powershell|pwsh)\b/i;
+
+/** `command` without the texts in it, where a `>` is no redirection: what is in quotes, comments, and the lines handed to a program. */
+function withoutTexts(command: string): string {
+	return runsText.test(command) ? command : command
+		.replace(/(?<start><<-?\s*(?<quote>["']?)(?<end>\w+)\k<quote>[^\n]*\n)(?:[\s\S]*?\n)??\s*\k<end>(?=\s|$)/g, '$<start>')
+		.replace(/\\.|"(?:\\.|[^"\\])*"|'[^']*'|(?<=^|\s)#.*/gm, text => /^".*(?:\$\(|`)/s.test(text) ? text : '""');
+}
+
+/** Whether `command` sends its output to a file from its start on. */
+function redirects(command: string): boolean {
+	return /(?<![-=>])>(?:\||&(?![\d-]))?\s*(?![>&(=|\s]|\/dev\/(?:null|stdout|stderr|tty)\b|\$null\b|nul\b)\S/i.test(withoutTexts(command));
+}
+
 /**
- * Whether `command` can do what cannot be undone, so that also Auto asks. It goes by the words of the command:
+ * Whether `command` can do what cannot be undone, or sends something away, so that also Auto asks. It goes by the words of the command:
  * a script that deletes something is not recognized, and a mere mention of `rm` is taken for one.
  */
 export function isRiskyCommand(command: string): boolean {
 	// A line that goes on below is one command.
 	const lines = command.replace(/[\\`]\r?\n/g, ' ').split(/\r?\n/);
-	return lines.some(line => riskyUses.some(use => use.test(line)))
+	return redirects(command) || lines.some(line => riskyUses.some(use => use.test(line)))
 		|| command.split(/[\s"'`;&|(){}<>=,]+/).some(word => {
 			// With its folder, as in /bin/rm, or escaped to go around an alias, as in \rm.
 			const name = word.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();

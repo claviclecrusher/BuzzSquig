@@ -615,7 +615,7 @@ async function localSearch() {
 
 const unknown = (/** @type {string} */ name) => `Unknown tool: ${name}`;
 
-/** Nothing runs in a mode with more freedom than the one it was sent in, or than the one the user went back to. */
+/** The mode the user picked last holds for the answer that is being written, for what waits, and for going on. */
 async function modeOfEachMessage() {
 	const modes = async () => (await log('/log/claude')).at(-1).messages.filter((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user')
 		.map((/** @type {any} */ { content }) => `${/^\[Mode: (\w+)\]/.exec(content)?.[1]}: ${content.split('\n').at(-1)}`);
@@ -625,7 +625,7 @@ async function modeOfEachMessage() {
 	await vscode.commands.executeCommand('aiAssist.ask', 'Then do it', 'auto');
 	await answerCommand('run');
 	await done;
-	const lined = await modes();
+	const joined = { results: lastResults(await log('/log/claude')), tools: (await log('/log/claude')).at(-1).tools.some((/** @type {any} */ tool) => tool.name === 'propose_edit') };
 
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const continued = [];
@@ -638,7 +638,7 @@ async function modeOfEachMessage() {
 		await vscode.commands.executeCommand('_aiAssist.continue');
 		continued.push((await modes()).at(-1));
 	}
-	assert.deepStrictEqual({ lined, continued }, { lined: ['run: Take your time', 'ask: Tell me why', 'auto: Then do it'], continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
+	assert.deepStrictEqual({ joined, continued }, { joined: { results: ['Exit code 0.\n(no output)', 'USER [Mode: auto]\n\nTell me why\n\nThen do it'], tools: true }, continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
 }
 
 /** The user is typing in the file that the AI changes: when to save is up to them, and the model learns that commands do not see its change yet. */
@@ -725,7 +725,7 @@ async function planMode() {
 	await vscode.commands.executeCommand('_aiAssist.restore', 0);
 	assert.deepStrictEqual({ files: await files(), app: await onDisk('src/app.js') }, { files: ['.gitignore'], app: original });
 
-	// A message in place of an answer goes along when the mode is the same, and otherwise gets an answer of its own.
+	// A message in place of an answer goes along, in the mode it was sent in.
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const seen = [];
 	for (const mode of ['plan', 'ask']) {
@@ -733,10 +733,9 @@ async function planMode() {
 		await until(() => vscode.commands.executeCommand('_aiAssist.isAsking'));
 		await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', mode);
 		await done;
-		const requests = await log('/log/claude');
-		seen.push(mode === 'plan' ? lastResults(requests).at(-1) : requests.at(-1).messages.findLast((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user').content.split('\n')[0]);
+		seen.push(lastResults(await log('/log/claude')).at(-1));
 	}
-	assert.deepStrictEqual(seen, ['USER [Mode: plan]\n\nWhere is it', '[Mode: ask]']);
+	assert.deepStrictEqual(seen, ['USER [Mode: plan]\n\nWhere is it', 'USER [Mode: ask]\n\nWhere is it']);
 }
 
 async function runMode() {

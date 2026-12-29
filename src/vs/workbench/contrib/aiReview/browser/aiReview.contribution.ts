@@ -56,8 +56,9 @@ CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriCompone
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
-	// Nobody asked to leave the structure view, which shows the change as well.
-	return file && !(preserveFocus && isCoreViewActive(accessor)) ? openFile(accessor, file, preserveFocus) : undefined;
+	// Nobody asked to leave the structure view, which shows the change as well, or the place where the user types: the next keys would be lost.
+	const stays = preserveFocus && (isCoreViewActive(accessor) || isUserTyping(accessor));
+	return file && !stays ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
 /** Registered by the extension; called with the files that wait for review when they change. */
@@ -68,6 +69,11 @@ const extensionListenerCommand = '_aiAssist.onDidChangeReview';
 /** The structure view and the algorithm view show the changes themselves, in code editors of their own. */
 function isCoreViewActive(accessor: ServicesAccessor): boolean {
 	return isProjectView(accessor.get(IEditorService).activeEditorPane?.getId());
+}
+
+function isUserTyping(accessor: ServicesAccessor): boolean {
+	const editor = accessor.get(ICodeEditorService).getFocusedCodeEditor();
+	return !!editor?.hasTextFocus() && !!AiReviewController.get(editor)?.isUserTyping;
 }
 
 function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {

@@ -6,7 +6,7 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { setApiKey } from './apiKey';
-import { describeProblem, hasClaudeCredentials, listProviderModels } from './model';
+import { addressFromEnvironment, describeProblem, hasClaudeCredentials, listProviderModels } from './model';
 import { runsOnServer } from './place';
 import { Provider, providerNames, providers, secretName, Settings } from './settings';
 
@@ -33,6 +33,14 @@ interface Row {
 /** The end of a key, to tell keys apart. A short key would be given away by it. */
 function masked(key: string): string {
 	return key.length >= 16 ? `••••••••${key.slice(-4)}` : '••••••••';
+}
+
+/** Where a key goes when that is not the provider, else an empty text. */
+function describeAddress(provider: Provider): string {
+	const elsewhere = addressFromEnvironment(provider);
+	return !elsewhere ? '' : runsOnServer()
+		? vscode.l10n.t("The key goes to {0}, the address in {1} on the SSH server.", elsewhere.address, elsewhere.variable)
+		: vscode.l10n.t("The key goes to {0}, the address in {1} on this computer.", elsewhere.address, elsewhere.variable);
 }
 
 /** The tab "API Keys": which keys are stored, and what can be done with them. The keys themselves do not get into the page. */
@@ -166,14 +174,15 @@ export class KeysPanel implements vscode.Disposable {
 			return { ...row, canCheck: !!address, key: key ? masked(key) : vscode.l10n.t("No key. Most local servers need none."), note: address };
 		}
 		if (key) {
-			return { ...row, canCheck: true, key: masked(key), note: provider === 'connector' ? this.settings.connectorBaseUrl : '' };
+			return { ...row, canCheck: true, key: masked(key), note: provider === 'connector' ? this.settings.connectorBaseUrl : describeAddress(provider) };
 		}
 		if (provider === 'claude' && await hasClaudeCredentials()) {
 			return {
 				...row, canCheck: true, key: vscode.l10n.t("No key stored here"),
-				note: runsOnServer()
+				note: [describeAddress(provider), runsOnServer()
 					? vscode.l10n.t("In use: the credentials found on the SSH server (ANTHROPIC_API_KEY or ant auth login). A key added here goes first.")
 					: vscode.l10n.t("In use: the credentials found on this computer (ANTHROPIC_API_KEY or ant auth login). A key added here goes first."),
+				].filter(line => line).join('\n'),
 			};
 		}
 		return { ...row, canCheck: false, key: vscode.l10n.t("No key"), note: provider === 'connector' ? vscode.l10n.t("Claude Code on your own server, through its subscription.") : '' };
