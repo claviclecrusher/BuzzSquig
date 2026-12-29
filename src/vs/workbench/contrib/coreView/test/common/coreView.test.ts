@@ -199,6 +199,12 @@ suite('Structure view', () => {
 			]);
 		});
 
+		test('lines turn after the highest block of the row', () => {
+			const places = new Map([['a', 0, 0, 50], ['b', 150, 0, 300], ['c', 150, 372, 50]].map(([id, x, y, height]) => [String(id), { id: String(id), x: Number(x), y: Number(y), width: 100, height: Number(height) }]));
+			const routes = routeLines([{ from: 'a', to: 'c' }, { from: 'c', to: 'a' }], places);
+			assert.deepStrictEqual(routes.map(({ points }) => points.slice(1, -1).every(([, y]) => y > 300 && y < 372)), [true, true]);
+		});
+
 		test('to the right: what is called is at the right, and lines cross a column between the blocks', () => {
 			const size = { width: 100, height: 60 };
 			const layout = layoutBlocks([{ id: 'a', ...size }, { id: 'b', ...size }, { id: 'c', ...size }], [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'a', to: 'c' }], 500, 'right');

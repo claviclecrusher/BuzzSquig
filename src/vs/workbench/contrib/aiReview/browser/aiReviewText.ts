@@ -20,21 +20,45 @@ export interface IReviewedText {
 	readonly isNew: boolean;
 }
 
-/** Applies a change of the user to `original` as well, unless it is inside a waiting change: then it becomes part of that. */
+/**
+ * Applies a change of the user to `original` as well, unless it is inside a waiting change: then it becomes
+ * part of that. A waiting change consists of whole lines, so what the user types at the start or the end of
+ * one of its lines is inside, and new lines of the user before or after it are not.
+ */
 export function applyUserEdit({ original, edit }: { original: string; edit: StringEdit }, change: StringReplacement): { original: string; edit: StringEdit; onOriginal: StringEdit } {
-	const userEdit = StringEdit.single(change);
-	const onOriginal = userEdit.tryRebase(edit.inverse(original));
+	const newRanges = edit.getNewRanges();
+	const userChange = afterLastLine(edit, newRanges, change);
+	const userEdit = StringEdit.single(userChange);
+	const { start, endExclusive } = userChange.replaceRange;
+	const isAtEdge = edit.replacements.some(({ replaceRange, newText }, index) => newText && (
+		endExclusive === newRanges[index].start && !userChange.newText.endsWith('\n') && isLineStart(original, replaceRange.start) && (!newText.startsWith('\n') || newText.endsWith('\n'))
+		|| start === newRanges[index].endExclusive && !newText.endsWith('\n') && !/^\r?\n/.test(userChange.newText)));
+	const onOriginal = isAtEdge ? undefined : userEdit.tryRebase(edit.inverse(original));
 	if (!onOriginal) {
 		return { original, edit: edit.compose(userEdit), onOriginal: StringEdit.empty };
 	}
 	// Next to a waiting change the place in the original does not tell which of the two comes first.
-	const newRanges = edit.getNewRanges();
-	const delta = change.newText.length - change.replaceRange.length;
+	const delta = userChange.newText.length - userChange.replaceRange.length;
 	return {
 		original: onOriginal.apply(original),
-		edit: new StringEdit(edit.replacements.map((replacement, index) => change.replaceRange.endExclusive <= newRanges[index].start ? replacement.delta(delta) : replacement)),
+		edit: new StringEdit(edit.replacements.map((replacement, index) => endExclusive <= newRanges[index].start ? replacement.delta(delta) : replacement)),
 		onOriginal,
 	};
+}
+
+function isLineStart(text: string, offset: number): boolean {
+	return offset === 0 || text[offset - 1] === '\n';
+}
+
+/** A line break typed at the end of the last line of a waiting change, as the same text one line break later: there it is outside. */
+function afterLastLine(edit: StringEdit, newRanges: readonly OffsetRange[], change: StringReplacement): StringReplacement {
+	const eol = /^\r?\n/.exec(change.newText)?.[0];
+	if (!eol || !change.replaceRange.isEmpty) {
+		return change;
+	}
+	const offset = change.replaceRange.start + eol.length;
+	const isAtEnd = edit.replacements.some(({ newText }, index) => newText.length > eol.length && newText.endsWith(eol) && newRanges[index].endExclusive === offset);
+	return isAtEnd ? StringReplacement.insert(offset, change.newText.substring(eol.length) + eol) : change;
 }
 
 /** The same waiting changes in a text that somebody else changed to `text`. */

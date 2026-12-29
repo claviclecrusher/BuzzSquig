@@ -99,7 +99,7 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 	for (; ;) {
 		value = await vscode.commands.executeCommand<string | undefined>('_aiInlinePrompt.open', {
 			range: { startLineNumber: range.start.line + 1, startColumn: 1, endLineNumber: range.end.line + 1, endColumn: 1 },
-			model: pick.model,
+			model: pick.label,
 			value,
 			error,
 		});

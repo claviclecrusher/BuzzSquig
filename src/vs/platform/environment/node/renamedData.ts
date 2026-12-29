@@ -41,17 +41,33 @@ export function moveDataFromOldName(args: NativeParsedArgs, product: Partial<IPr
 	return folders.filter(([from, to]) => !moveFolder(from, to)).map(([from]) => from);
 }
 
+/**
+ * Windows does not rename a folder with an open file in it. After an update that is the installer: BuzzSquig started it,
+ * so it has the log files of BuzzSquig open, and it ends just after it started this application.
+ */
+function renameWhenFree(from: string, to: string): boolean {
+	for (const end = Date.now() + 5000; ;) {
+		try {
+			renameSync(from, to);
+			return true;
+		} catch (error) {
+			if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || process.platform !== 'win32' || Date.now() > end) {
+				return false;
+			}
+		}
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+	}
+}
+
 /** Returns whether there is nothing left to do. */
 export function moveFolder(from: string, to: string): boolean {
 	if (!existsSync(from) || existsSync(to)) {
 		return true;
 	}
-	try {
-		renameSync(from, to);
+	if (renameWhenFree(from, to)) {
 		return true;
-	} catch {
-		// On Windows for example a program that has a file of it open. A copy is possible then.
 	}
+	// Some other program keeps a file of it open, or it is on another disk. A copy is possible then.
 	// Only a complete copy gets the name, so that a part of the data is never taken for all of it.
 	const copy = join(dirname(to), `.${process.pid}.nazar-copy`);
 	try {

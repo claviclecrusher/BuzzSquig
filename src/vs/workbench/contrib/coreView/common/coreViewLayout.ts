@@ -6,6 +6,8 @@
 // Places the blocks of the diagram: connected blocks in layers from the top down or from the left to the right, separate groups next to each other, and
 // blocks in blocks. Finds the ways of the lines between them.
 
+import { groupByMap } from '../../../../base/common/collections.js';
+
 export interface ILayoutNode {
 	readonly id: string;
 	readonly width: number;
@@ -372,6 +374,9 @@ export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<st
 		const gap = Math.min(portGap, (isWide ? place.width : place.height) / (group.length + 1));
 		group.forEach((one, index) => one.at = middle(place) + (index - (group.length - 1) / 2) * gap);
 	}
+	const rows = groupByMap([...places.values()], place => place.y);
+	/** Where the lowest block next to `place` ends, above `limit`. */
+	const endOfRow = (place: IPlacedNode, limit: number) => rows.get(place.y)!.reduce((end, { y, height }) => y + height <= limit ? Math.max(end, y + height) : end, place.y + place.height);
 	return ends.map(([from, to], index): IRoute => {
 		const point = ({ place, side, at }: IEnd): Point => side === 'top' ? [at, place.y] : side === 'bottom' ? [at, place.y + place.height] : side === 'left' ? [place.x, at] : [place.x + place.width, at];
 		const start = point(from);
@@ -380,9 +385,10 @@ export function routeLines(lines: readonly ILayoutEdge[], places: ReadonlyMap<st
 		const shift = (index % 5 - 2) * 4;
 		if (to.side === 'top' || to.side === 'bottom') {
 			const sign = to.side === 'top' ? 1 : -1;
-			const isNext = Math.abs(stop[1] - start[1]) <= verticalGap * 1.5;
-			// A longer way goes along next to its end: under its start there usually is another block.
-			const turn = isNext ? (start[1] + stop[1]) / 2 + (Math.abs(stop[1] - start[1]) > 50 ? shift : 0) : start[1] + sign * (verticalGap / 3) + shift;
+			// It turns between the rows, also when a block next to its own is higher.
+			const [first, last] = sign > 0 ? [endOfRow(from.place, to.place.y), stop[1]] : [start[1], endOfRow(to.place, from.place.y)];
+			const space = Math.abs(last - first);
+			const turn = space <= verticalGap * 1.5 ? (first + last) / 2 + (space > 50 ? shift : 0) : first + sign * (verticalGap / 3) + shift;
 			return {
 				points: Math.abs(start[0] - stop[0]) < 2 ? [start, [start[0], stop[1]]] : [start, [start[0], turn], [stop[0], turn], stop],
 				label: [stop[0], stop[1] - sign * 18],

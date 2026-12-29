@@ -170,6 +170,34 @@ suite('AiReviewFile', () => {
 		assert.strictEqual(model.getValue(), base);
 	});
 
+	test('what the user types in the lines of a change leaves the replaced text as it was', async () => {
+		const lines = ['a', 'return base * min(1.0, step / warmup)', 'b'].join('\n');
+		const replaced = ['if step < warmup:', '  return base * step / warmup', 'return base'].join('\n');
+		const results: string[] = [];
+		for (const [line, column, text] of [[3, 30, '  # mine'], [2, 1, 'mine '], [4, 12, ' mine'], [4, 12, '\nmine'], [2, 1, 'mine\n'], [1, 2, ' mine'], [5, 1, 'mine ']] as const) {
+			const { file, model } = create(lines);
+			await aiEdit(file, 'return base * min(1.0, step / warmup)', replaced);
+			await type(file, line, column, text);
+			file.rejectAll();
+			await file.settled();
+			results.push(model.getValue().replace('return base * min(1.0, step / warmup)', 'OLD'));
+		}
+		assert.deepStrictEqual(results, ['a\nOLD\nb', 'a\nOLD\nb', 'a\nOLD\nb', 'a\nOLD\nmine\nb', 'a\nmine\nOLD\nb', 'a mine\nOLD\nb', 'a\nOLD\nmine b']);
+	});
+
+	test('what the user types in added lines at the end of the file goes with them', async () => {
+		const results: string[] = [];
+		for (const [line, column, text] of [[1, 2, ' mine'], [2, 1, 'mine '], [2, 4, ' mine'], [2, 4, '\nmine']] as const) {
+			const { file, model } = create('a');
+			await aiEdit(file, 'a', 'a\nnew');
+			await type(file, line, column, text);
+			file.rejectAll();
+			await file.settled();
+			results.push(model.getValue());
+		}
+		assert.deepStrictEqual(results, ['a mine', 'a', 'a', 'a\nmine']);
+	});
+
 	test('the user can type before the diff of an edit is known', async () => {
 		const { file, model } = create();
 		file.applyAiEdit(new Range(4, 1, 4, 5), 'FOUR', 'AI');

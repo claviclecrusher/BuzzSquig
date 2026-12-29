@@ -573,10 +573,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	private _setHunks(hunks: readonly DetailedLineRangeMapping[], diffId: number): void {
-		this._edit = new StringEdit(hunks.flatMap(hunk => {
-			// A diff that ran out of time has no changes within lines: the lines as a whole are the change.
-			const changes = hunk.innerChanges ?? [this._rangesOf(hunk)];
-			return changes.map(({ originalRange, modifiedRange }) => new StringReplacement(this._offsetsIn(this.original, originalRange), this.modified.getValueInRange(modifiedRange)));
+		// Whole lines, not the differences within them: what the user types between two of those is part of the change.
+		const original = this.original.getLinesContent();
+		const modified = this.modified.getLinesContent();
+		this._edit = new StringEdit(hunks.map(hunk => {
+			const { originalRange, modifiedRange } = hunk.toRangeMapping2(original, modified);
+			return new StringReplacement(this._offsetsIn(this.original, originalRange), this.modified.getValueInRange(modifiedRange));
 		}));
 		this._originalIsStale = !hunks.length && !this._isNew.get();
 		this._hunksDiffId = diffId;

@@ -404,7 +404,7 @@ suite('AiReviewService', () => {
 			await replace(2, 0, ['1\nb2\nB3\nb4']);
 			const split = state();
 			await service.rejectFile(notebookUri);
-			assert.deepStrictEqual({ split, rejected: state().join('') }, { split: ['a', 'b1 -> B', '|b2|b3|b4 -> 1|b2|B3|b4', 'c'], rejected: 'ab1|b2|b3|b4c' });
+			assert.deepStrictEqual({ split, rejected: state().join('') }, { split: ['a', 'b1| -> B', 'b2|b3|b4 -> 1|b2|B3|b4', 'c'], rejected: 'ab1|b2|b3|b4c' });
 		}));
 
 		test('joining a cell with the one before it keeps its changes', () => withChangedCell(async ({ replace, type, undoIn, state }) => {
