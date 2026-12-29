@@ -120,7 +120,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the core view on Linux. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the core view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
 
 The end-to-end test needs no key and calls no real model.
 
