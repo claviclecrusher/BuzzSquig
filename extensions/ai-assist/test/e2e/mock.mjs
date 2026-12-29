@@ -102,8 +102,9 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 			response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
 		} else if (request.method === 'GET' && url.pathname === '/v1/models') {
 			response.writeHead(200, { 'content-type': 'application/json' });
-			const models = apiKey === 'connector-key' ? ['connector-opus', 'connector-sonnet', 'connector-haiku'] : ['mock-local'];
-			response.end(JSON.stringify({ object: 'list', data: models.map(id => ({ id, object: 'model', created: 0, owned_by: 'mock' })) }));
+			// The Connector did not find out what its Haiku model stands for.
+			const models = apiKey === 'connector-key' ? { 'connector-fable': 'claude-fable-5-2', 'connector-opus': 'claude-opus-5-6', 'connector-haiku': undefined } : { 'mock-local': undefined };
+			response.end(JSON.stringify({ object: 'list', data: Object.entries(models).map(([id, resolved_model]) => ({ id, object: 'model', created: 0, owned_by: 'mock', resolved_model })) }));
 		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
 			const body = JSON.parse(await readBody(request));
 			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey });
