@@ -19,7 +19,7 @@ import { parseArgs } from 'node:util';
 import type { Locator } from 'playwright-core';
 import { Editor, Relay, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
-import { chatOf, check, projectFolder, sshSettings, sshTo } from './shared.mts';
+import { chatOf, check, projectFolder, runCommand, sshSettings, sshTo } from './shared.mts';
 
 const { values: options } = parseArgs({
 	options: {
@@ -233,19 +233,17 @@ async function open(name: string, line?: number): Promise<void> {
 	await page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
 	await page.keyboard.press('Enter');
 	await page.locator('.tab.active', { hasText: name }).waitFor();
+	if (line) {
+		// The file can be the active one already, and the cursor somewhere else for a moment. The keys go to the box as long as it is there.
+		await input.waitFor({ state: 'hidden' });
+		await editor.until(`${name}, line ${line}`, async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${line},`), soon);
+	}
 }
 
 async function send(text: string): Promise<void> {
 	const input = (await chatOf(page)).locator('.composer textarea');
 	await input.fill(text);
 	await input.press('Enter');
-}
-
-async function command(name: string): Promise<void> {
-	await page.keyboard.press('F1');
-	await page.locator('.quick-input-widget input[type=text]').fill(`>${name}`);
-	await page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
-	await page.keyboard.press('Enter');
 }
 
 const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
@@ -329,7 +327,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Shift+ArrowDown');
 		await page.keyboard.press('Shift+End');
-		await command('Mark as Important Code');
+		await runCommand(page, 'Mark as Important Code');
 		await editor.until('the mark is saved', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 1, soon);
 		await editor.until('and shown in the editor', async () => await page.locator('.core-view-mark-line').count() === 2, soon);
 		await page.keyboard.press('Alt+KeyQ');
@@ -350,7 +348,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.type('att = att + 1');
 		await page.keyboard.press('Escape');
 		await editor.until('the block grows with the code', async () => (await code(region)).join('|').includes('att = att + 1'), soon);
-		check(await region.evaluate(node => node.classList.contains('is-dirty')), true, 'it is shown as not saved');
+		await editor.until('it is shown as not saved', () => region.evaluate(node => node.classList.contains('is-dirty')), soon);
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('saved', async () => read('model.py')!.includes('att.softmax(dim=-1)\n        att = att + 1\n'), soon);
 		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 2, soon);
@@ -380,7 +378,7 @@ const steps: Record<string, () => Promise<void>> = {
 		// The next change was shown at a readable size. In a small window the other blocks are not drawn then.
 		await fit();
 		check(await block('MLP').locator('.core-region').count(), 0, 'the accepted change does not come back as an uncommitted one');
-		check(await block('CausalSelfAttention').locator('.core-region').count(), 1, 'important code stays');
+		await editor.until('important code stays', async () => await block('CausalSelfAttention').locator('.core-region').count() === 1, soon);
 	},
 	async 'the structure that AI changes add and remove'() {
 		const colored = async (kind: string) => (await core.locator(`.core-block.is-${kind} .core-block-header .name, .core-block-row.is-${kind} .member`).allInnerTexts()).sort();
@@ -402,7 +400,8 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await colored('added'), ['RMSNorm', 'crop'], 'the others wait');
 		await core.getByRole('button', { name: 'Reject All' }).click();
 		await nothing();
-		check(await names(), everything.filter(name => name !== 'LayerNorm').sort(), 'only what was accepted is different');
+		// Only what was accepted is different.
+		await shows(everything.filter(name => name !== 'LayerNorm'));
 		write('model.py', before!);
 		await shows(everything);
 		await fit();

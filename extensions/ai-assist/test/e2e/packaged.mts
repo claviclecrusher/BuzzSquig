@@ -19,7 +19,7 @@ import { parseArgs } from 'node:util';
 import type { Frame, Locator } from 'playwright-core';
 import { Editor, Relay, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
 import { startMockServer } from './mock.mjs';
-import { chatOf, check, projectFolder, sshSettings, sshTo } from './shared.mts';
+import { chatOf, check, projectFolder, runCommand, sshSettings, sshTo } from './shared.mts';
 
 const { values: options } = parseArgs({
 	options: {
@@ -184,13 +184,8 @@ class Assistant {
 		return chatOf(this.editor.page);
 	}
 
-	async command(name: string): Promise<void> {
-		await this.editor.page.keyboard.press('F1');
-		const input = this.editor.page.locator('.quick-input-widget input[type=text]');
-		await input.waitFor();
-		await input.fill(`>${name}`);
-		await this.editor.page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
-		await this.editor.page.keyboard.press('Enter');
+	command(name: string): Promise<void> {
+		return runCommand(this.editor.page, name);
 	}
 
 	async setKey(key: string): Promise<void> {
@@ -461,8 +456,12 @@ const steps: Record<string, () => Promise<void>> = {
 		await sleep(2000);
 		await (await assistant.chat()).locator('.edited button.file', { hasText: 'src/app.js' }).last().click();
 		await editor.until('app.js is open', async () => /app\.js/.test(await editor.page.locator('.tab.active').innerText()), 10_000);
+		// The keys go to the chat until the editor has the focus, and the text on the disk arrives a moment later than the tab.
+		await editor.until('with the text from the disk', async () => await editor.page.locator('.editor-instance .monaco-editor.focused').count() > 0
+			&& (await editor.page.locator('.editor-instance .view-lines').first().innerText()).replace(/\u00a0/g, ' ').includes('function greet(name)'), 20_000);
 		await editor.page.keyboard.press('Control+Home');
 		await editor.page.keyboard.press('ArrowDown');
+		await editor.until('the cursor is in line 2', async () => (await editor.page.locator('.statusbar').innerText()).includes('Ln 2,'), 10_000);
 		await editor.page.keyboard.press('Control+KeyI');
 		const box = editor.page.locator('[role=dialog][aria-label="Edit with AI"] textarea');
 		await box.fill('Say Hi');

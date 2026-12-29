@@ -245,6 +245,11 @@ const child = spawn(app, [
 
 const code = await new Promise(resolve => child.on('exit', resolve));
 server.close();
-fs.rmSync(scratch, { recursive: true, force: true });
+try {
+	fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+} catch (error) {
+	// What the test found out counts, not that Windows still holds a file of it.
+	console.warn(`The folder of the test stays: ${error}`);
+}
 console.log(code === 0 ? 'AI Assist e2e: passed' : `AI Assist e2e: FAILED (exit ${code})`);
 process.exit(code ?? 1);

@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Frame, Page } from 'playwright-core';
-import { startDownloads } from '../../../open-remote-ssh/test/e2e/editor.mts';
+import { startDownloads, until } from '../../../open-remote-ssh/test/e2e/editor.mts';
 
 /** The SSH server on 127.0.0.1, as the options of the tests give it. */
 export interface SshOptions {
@@ -82,6 +82,27 @@ export async function chatOf(page: Page): Promise<Frame> {
 		}
 	}
 	throw new Error('The chat panel is not there');
+}
+
+/** Runs a command of the command palette. */
+export async function runCommand(page: Page, name: string): Promise<void> {
+	const input = page.locator('.quick-input-widget input[type=text]');
+	const row = page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first();
+	// Right after the start the command of an extension may not be there yet, and the open list does not get it by itself.
+	await until(`command "${name}"`, async () => {
+		await page.keyboard.press('F1');
+		try {
+			await input.waitFor({ timeout: 5000 });
+			await input.fill(`>${name}`);
+			await row.waitFor({ timeout: 5000 });
+			return true;
+		} catch (error) {
+			await page.keyboard.press('Escape');
+			await input.waitFor({ state: 'hidden', timeout: 5000 });
+			throw error;
+		}
+	});
+	await page.keyboard.press('Enter');
 }
 
 export function check(actual: unknown, expected: unknown, what: string): void {
