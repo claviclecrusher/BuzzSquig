@@ -1228,6 +1228,13 @@ suite('SettingsTree', () => {
 				category: 'OCaml › Server',
 				label: 'Extended Hover'
 			});
+
+		assert.deepStrictEqual(
+			settingKeyToDisplayFormat('aiAssist.connector.baseUrl'),
+			{
+				category: 'AI Assist › Connector',
+				label: 'Base URL'
+			});
 	});
 
 	test('parseQuery', () => {

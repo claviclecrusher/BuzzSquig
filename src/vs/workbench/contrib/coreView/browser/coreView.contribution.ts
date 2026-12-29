@@ -27,6 +27,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../platform/in
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
+import { ResourceContextKey } from '../../../common/contextkeys.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -293,7 +294,7 @@ registerAction2(class extends Action2 {
 			icon: Codicon.starEmpty,
 			toggled: { condition: ctxCoreMarksShown, icon: Codicon.starFull, title: localize('hideMarks', "Hide Important Code") },
 			f1: true,
-			menu: { id: MenuId.EditorTitle, group: 'navigation', order: -8, when: ctxCoreViewActive.negate() },
+			menu: { id: MenuId.EditorTitle, group: 'navigation', order: -8, when: ContextKeyExpr.and(ctxCoreViewActive.negate(), ResourceContextKey.IsFileSystemResource) },
 		});
 	}
 	override run(accessor: ServicesAccessor): void {
