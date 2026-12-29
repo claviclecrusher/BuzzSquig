@@ -68,6 +68,9 @@ export interface IRegionHost {
 	setEditorHeight(id: string, height: number): void;
 	hold(region: ICoreRegion): void;
 	release(): void;
+	/** The ways it can be moved, where the user arranges the code. */
+	movesOf?(region: ICoreRegion): { readonly up: boolean; readonly down: boolean } | undefined;
+	move?(region: ICoreRegion, direction: 'up' | 'down'): void;
 }
 
 /** What a block can ask for. */
@@ -409,6 +412,7 @@ export class RegionView extends Disposable {
 	private readonly _editorNode = append(this.domNode, $('.core-region-editor'));
 	readonly editor: ICodeEditor;
 	private readonly _headerContent = this._register(new DisposableStore());
+	private _moveButtons: { readonly up: HTMLButtonElement; readonly down: HTMLButtonElement } | undefined;
 	private readonly _changes = this._register(new MutableDisposable<IDisposable>());
 	private _region: ICoreRegion | undefined;
 	private readonly _onDidFocus = this._register(new Emitter<void>());
@@ -548,6 +552,8 @@ export class RegionView extends Disposable {
 
 	private _renderHeader(region: ICoreRegion): void {
 		const store = this._headerContent;
+		const active = this._header.ownerDocument.activeElement;
+		const focused = (['up', 'down'] as const).find(direction => active && this._moveButtons?.[direction] === active);
 		store.clear();
 		reset(this._header);
 		const isMarked = !!region.marks.length;
@@ -573,6 +579,22 @@ export class RegionView extends Disposable {
 		append(this._header, $('span.place')).textContent = region.startLine === region.endLine
 			? `${fileName(region.uri.toString())} ${region.startLine}`
 			: `${fileName(region.uri.toString())} ${region.startLine}-${region.endLine}`;
+		const moves = this._host.movesOf?.(region);
+		this._moveButtons = undefined;
+		if (moves) {
+			const add = (direction: 'up' | 'down', icon: ThemeIcon, tip: string) => {
+				const button = iconButton(this._header, icon, tip, () => moves[direction] && this._host.move?.(region, direction), store, this._hoverService);
+				button.classList.add(direction);
+				// It keeps the focus at the end, so that one press too many does not move the code back.
+				button.setAttribute('aria-disabled', String(!moves[direction]));
+				return button;
+			};
+			const buttons = this._moveButtons = { up: add('up', Codicon.arrowUp, localize('moveUp', "Move Up")), down: add('down', Codicon.arrowDown, localize('moveDown', "Move Down")) };
+			if (focused) {
+				// To move it on with the keyboard.
+				buttons[focused].focus({ preventScroll: true });
+			}
+		}
 	}
 }
 

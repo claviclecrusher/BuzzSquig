@@ -3,7 +3,69 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// Places the pieces of code of the algorithm view in columns.
+import { compareMarks } from './coreMarks.js';
+
+// Orders the pieces of code of the algorithm view and places them in columns.
+
+/** Something that the algorithm view shows. */
+export interface IShownPiece {
+	readonly file: string;
+	readonly startLine: number;
+	/** The place the user gave it. */
+	readonly order?: number;
+}
+
+/**
+ * The order in which pieces are shown: as the user arranged them, else by file and line. A piece without a place
+ * goes next to the code that is around it in its file, or to the end when there is none.
+ */
+export function inShownOrder<T extends IShownPiece>(pieces: readonly T[]): T[] {
+	const sorted = [...pieces].sort(compareMarks);
+	const result = sorted.filter(({ order }) => order !== undefined).sort((a, b) => a.order! - b.order!);
+	if (!result.length) {
+		return sorted;
+	}
+	sorted.forEach((piece, index) => {
+		if (piece.order !== undefined) {
+			return;
+		}
+		if (index && sorted[index - 1].file === piece.file) {
+			result.splice(result.indexOf(sorted[index - 1]) + 1, 0, piece);
+			return;
+		}
+		const next = sorted.find(({ file, order }) => file === piece.file && order !== undefined);
+		result.splice(next ? result.indexOf(next) : result.length, 0, piece);
+	});
+	return result;
+}
+
+/** The ids of all `pieces` in the order in which they are shown once those in `moved` are right before those in `target`. */
+export function placeBefore(pieces: readonly (IShownPiece & { readonly id: string })[], moved: readonly string[], target: readonly string[]): string[] {
+	const ids = inShownOrder(pieces).map(({ id }) => id);
+	const rest = ids.filter(id => !moved.includes(id));
+	const index = rest.findIndex(id => target.includes(id));
+	return index < 0 ? ids : [...rest.slice(0, index), ...ids.filter(id => moved.includes(id)), ...rest.slice(index)];
+}
+
+/**
+ * The next or previous of `changes`, which are in the order of `pieces`, seen from a line of a file. That line may be
+ * in none of the pieces any more. Around the end it goes on at the other one.
+ */
+export function neighbourChange<T extends { readonly piece: number; readonly startLine: number }>(pieces: readonly (IShownPiece & { readonly endLine: number })[], changes: readonly T[], from: { readonly file: string; readonly line: number } | undefined, direction: 'next' | 'previous'): T | undefined {
+	let at = -1;
+	if (from) {
+		at = pieces.findIndex(({ file, startLine, endLine }) => file === from.file && startLine <= from.line && from.line <= endLine);
+		if (at < 0) {
+			const here: IShownPiece = { file: from.file, startLine: from.line };
+			// Between two pieces.
+			at = inShownOrder<IShownPiece>([...pieces, here]).indexOf(here) - 0.5;
+		}
+	}
+	const distance = ({ piece, startLine }: T) => piece - at || startLine - (from?.line ?? 0);
+	return direction === 'next'
+		? changes.find(change => distance(change) > 0) ?? changes[0]
+		: changes.findLast(change => distance(change) < 0) ?? changes.at(-1);
+}
 
 /** The least width of a column when there are several. */
 const minColumnWidth = 480;
