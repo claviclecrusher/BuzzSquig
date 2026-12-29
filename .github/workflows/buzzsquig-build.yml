@@ -428,12 +428,12 @@ jobs:
           Copy-Item test\update\run.mts $folder
           Copy-Item (Get-Command node).Source $folder
           npm install --prefix $folder --ignore-scripts playwright-core@1.61.1
-          $password = "Aa1!$([guid]::NewGuid().ToString('N'))"
-          net user updater $password /add
-          if ($LASTEXITCODE -ne 0) { throw "could not add the user" }
+          $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid().ToString('N'))" -AsPlainText -Force
+          New-LocalUser updater -Password $password | Out-Null
+          Add-LocalGroupMember Users updater
           icacls $folder /grant 'updater:(OI)(CI)F' /T /Q
           $setup = (Get-ChildItem $folder\BuzzSquigUserSetup-*.exe | Select-Object -First 1).FullName
-          $credential = [pscredential]::new('updater', (ConvertTo-SecureString $password -AsPlainText -Force))
+          $credential = [pscredential]::new('updater', $password)
           $test = Start-Process -PassThru -WindowStyle Hidden -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $folder "$folder\node.exe" `
             -ArgumentList "$folder\run.mts", '--setup', $setup, '--out', "$folder\out" -RedirectStandardOutput "$folder\stdout.log" -RedirectStandardError "$folder\stderr.log"
           $null = $test.Handle # keeps the exit code

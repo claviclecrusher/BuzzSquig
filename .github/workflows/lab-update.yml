@@ -1,0 +1,62 @@
+# Temporary: runs the update test on the packages of an earlier build
+name: Lab Update
+on:
+  push:
+    branches: [claude/project-thread-31c0fl]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  update-test:
+    name: Test the update on Windows
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Download the Windows package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buzzsquig-windows-x64
+          path: packages
+          run-id: 52421073406
+          github-token: ${{ github.token }}
+
+      # The runner works as administrator, for whom the editor does not update itself
+      - name: Test as a standard user
+        shell: pwsh
+        run: |
+          $folder = 'C:\update-test'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          Copy-Item packages\BuzzSquigUserSetup-*.exe $folder
+          Copy-Item test\update\run.mts $folder
+          Copy-Item (Get-Command node).Source $folder
+          npm install --prefix $folder --ignore-scripts playwright-core@1.61.1
+          $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid().ToString('N'))" -AsPlainText -Force
+          New-LocalUser updater -Password $password | Out-Null
+          Add-LocalGroupMember Users updater
+          icacls $folder /grant 'updater:(OI)(CI)F' /T /Q
+          $setup = (Get-ChildItem $folder\BuzzSquigUserSetup-*.exe | Select-Object -First 1).FullName
+          $credential = [pscredential]::new('updater', $password)
+          $test = Start-Process -PassThru -WindowStyle Hidden -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $folder "$folder\node.exe" `
+            -ArgumentList "$folder\run.mts", '--setup', $setup, '--out', "$folder\out" -RedirectStandardOutput "$folder\stdout.log" -RedirectStandardError "$folder\stderr.log"
+          $null = $test.Handle # keeps the exit code
+          $ended = $test.WaitForExit(15 * 60 * 1000)
+          Get-Content "$folder\stdout.log", "$folder\stderr.log"
+          if (-not $ended -or $test.ExitCode -ne 0) { throw "failed" }
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-test
+          path: |
+            C:\update-test\out\*.png
+            C:\update-test\out\install.log
+
