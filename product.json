@@ -31,7 +31,7 @@
 	"linuxDesktopName": "com.nazar.Nazar",
 	"linuxIconName": "nazar",
 	"licenseFileName": "LICENSE.txt",
-	"reportIssueUrl": "https://github.com/claviclecrusher/BuzzSquig/issues/new",
+	"reportIssueUrl": "https://github.com/claviclecrusher/Nazar/issues/new",
 	"nodejsArtifactFeed": "",
 	"electronArtifactFeed": "",
 	"urlProtocol": "nazar",
@@ -252,8 +252,8 @@
 		"itemUrl": "https://open-vsx.org/vscode/item",
 		"resourceUrlTemplate": "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}"
 	},
-	"latestReleaseUrl": "https://api.github.com/repos/claviclecrusher/BuzzSquig/releases/latest",
-	"serverDownloadUrlTemplate": "https://github.com/claviclecrusher/BuzzSquig/releases/download/build-${commit}/nazar-server-${os}-${arch}.tar.gz",
+	"latestReleaseUrl": "https://api.github.com/repos/claviclecrusher/Nazar/releases/latest",
+	"serverDownloadUrlTemplate": "https://github.com/claviclecrusher/Nazar/releases/download/build-${commit}/nazar-server-${os}-${arch}.tar.gz",
 	"extensionEnabledApiProposals": {
 		"jeanp413.open-remote-ssh": [
 			"resolvers",
