@@ -24,6 +24,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
+import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
 import { moveFromAgentFolder } from './agentFolder.js';
 
@@ -127,6 +128,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 				firstLine: anchorOf(model.getLineContent(from)),
 				lastLine: anchorOf(model.getLineContent(to)),
 				note: note ?? joined.find(mark => mark.note)?.note,
+				order: joined.find(mark => mark.order !== undefined)?.order,
 				isLost: false,
 			};
 			return await this._change(folder, marks => [...marks.filter(other => !joined.includes(other)), mark]);
@@ -137,12 +139,20 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 
 	async remove(ids: readonly string[]): Promise<void> {
 		await this._ready;
-		const folders = new Set(this._marks.get().filter(mark => ids.includes(mark.id)).map(mark => this._workspaceService.getWorkspaceFolder(mark.uri)));
-		for (const folder of folders) {
-			if (folder) {
-				await this._change(folder, marks => marks.filter(mark => !ids.includes(mark.id)));
-			}
-		}
+		await this._changeAll(this._marks.get().filter(mark => ids.includes(mark.id)), marks => marks.filter(mark => !ids.includes(mark.id)));
+	}
+
+	async moveBefore(ids: readonly string[], target: readonly string[]): Promise<void> {
+		await this._ready;
+		await this._changeAll(this._marks.get(), marks => {
+			const order = new Map(placeBefore(marks.map(mark => ({ ...mark, file: mark.uri.toString() })), ids, target).map((id, index) => [id, index]));
+			return marks.map(mark => ({ ...mark, order: order.get(mark.id) }));
+		});
+	}
+
+	async resetOrder(): Promise<void> {
+		await this._ready;
+		await this._changeAll(this._marks.get(), marks => marks.map(mark => ({ ...mark, order: undefined })));
 	}
 
 	async exclude(uri: URI, startLine: number, endLine: number): Promise<void> {
@@ -164,6 +174,15 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			}))));
 		} finally {
 			reference.dispose();
+		}
+	}
+
+	/** Makes a change that concerns the folders of `concerned`. Making it once more must not matter. */
+	private async _changeAll(concerned: readonly IPlacedMark[], change: (marks: readonly IPlacedMark[]) => readonly IPlacedMark[]): Promise<void> {
+		for (const folder of new Set(concerned.map(mark => this._workspaceService.getWorkspaceFolder(mark.uri)))) {
+			if (folder) {
+				await this._change(folder, change);
+			}
 		}
 	}
 

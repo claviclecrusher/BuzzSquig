@@ -215,7 +215,7 @@ const mock = await startMockServer({
 
 let folder = pathToFileURL(root).toString();
 const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
-const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders': 'never' };
+const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders': 'never', 'window.dialogStyle': 'custom' };
 if (isRemote) {
 	const relay = new Relay(Number(options.port));
 	await relay.start();
@@ -546,6 +546,28 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Alt+KeyN');
 		await editor.until('a rejected change disappears', async () => await regions.count() === 3, 2 * soon);
 		await editor.until('and is undone', async () => read('model.py')!.includes('nn.SiLU()'), soon);
+	},
+	async 'change the order in the algorithm view'() {
+		const regions = algorithms.locator('.core-region');
+		const places = async () => (await regions.locator('.place').allInnerTexts()).join();
+		const orders = () => JSON.parse(read('.nazar/core.json')!).marks.map((mark: { order?: number }) => mark.order);
+		const before = await places();
+		const [first, second, third] = before.split(',');
+		check([await regions.first().getByRole('button', { name: 'Move Up' }).isDisabled(), await regions.last().getByRole('button', { name: 'Move Down' }).isDisabled()], [true, true], 'the first and the last stay in the list');
+		await regions.last().getByRole('button', { name: 'Move Up' }).click();
+		await editor.until('between the code of another file', async () => await places() === [first, third, second].join(), soon);
+		check(await algorithms.locator('.algorithm-view-file').allInnerTexts(), ['model.py', 'train.py', 'model.py'], 'each file is named again');
+		await page.keyboard.press('Enter');
+		await editor.until('and on with the keyboard', async () => await places() === [third, first, second].join(), soon);
+		await editor.until('the order is saved', async () => JSON.stringify(orders()) === '[1,2,0]', soon);
+		await picture('9-order');
+		await page.keyboard.press('Alt+KeyQ');
+		await page.keyboard.press('Alt+KeyQ');
+		await page.keyboard.press('Alt+KeyQ');
+		await editor.until('and stays', async () => await places() === [third, first, second].join(), soon);
+		await algorithms.getByRole('button', { name: 'Show the important code by file' }).click();
+		await page.locator('.monaco-dialog-box').getByRole('button', { name: 'Order by File' }).click();
+		await editor.until('by file again', async () => await places() === before && orders().every((order: unknown) => order === undefined), soon);
 	},
 	async 'edit in the algorithm view'() {
 		const region = algorithms.locator('.core-region').last();

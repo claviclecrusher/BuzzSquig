@@ -12,6 +12,7 @@ import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMa
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -25,8 +26,7 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AiReviewController, hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
-import { columnCount, refillColumns } from '../common/algorithmLayout.js';
-import { compareMarks, ILines, neighbourMark } from '../common/coreMarks.js';
+import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
 import { algorithmViewEditorId, CoreViewCommandId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
@@ -51,13 +51,15 @@ interface IPlace {
 	readonly isFirstOfFile: boolean;
 }
 
-interface IChange extends ILines {
-	readonly file: string;
+interface IChange {
+	/** The place of its region among the others. */
+	readonly piece: number;
+	readonly startLine: number;
 	readonly region: ICoreRegion;
 	readonly hunk: DetailedLineRangeMapping;
 }
 
-/** Only the important code and the code the AI changed, as much of it as fits, by file. */
+/** Only the important code and the code the AI changed, as much of it as fits, by file or as the user arranged it. */
 export class AlgorithmViewPane extends EditorPane {
 
 	static readonly ID = algorithmViewEditorId;
@@ -86,6 +88,8 @@ export class AlgorithmViewPane extends EditorPane {
 	private _dimension = new Dimension(0, 0);
 	/** Where the user comes from, until its code is there or they scroll. */
 	private _from: { readonly file: string; readonly line: number } | undefined;
+	/** The region that the user moved, until it is at its new place or they do something else. */
+	private _moved: string | undefined;
 	private _scrollTop = 0;
 	private _currentChange: { readonly file: string; readonly line: number } | undefined;
 	private readonly _host: IRegionHost;
@@ -104,6 +108,7 @@ export class AlgorithmViewPane extends EditorPane {
 		@ICommandService private readonly _commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
+		@IDialogService private readonly _dialogService: IDialogService,
 	) {
 		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService);
 		const pane = this;
@@ -120,6 +125,8 @@ export class AlgorithmViewPane extends EditorPane {
 			},
 			hold: region => this._regions?.hold(region),
 			release: () => this._regions?.release(),
+			movesOf: region => this._movesOf(region),
+			move: (region, direction) => this._move(region, direction),
 		};
 	}
 
@@ -138,7 +145,7 @@ export class AlgorithmViewPane extends EditorPane {
 			}
 		}));
 		for (const type of [EventType.MOUSE_WHEEL, EventType.MOUSE_DOWN, EventType.KEY_DOWN]) {
-			this._register(addDisposableListener(this._scroller, type, () => this._from = undefined, { passive: true, capture: true }));
+			this._register(addDisposableListener(this._scroller, type, () => this._from = this._moved = undefined, { passive: true, capture: true }));
 		}
 	}
 
@@ -205,15 +212,14 @@ export class AlgorithmViewPane extends EditorPane {
 
 	/** Goes to the next or previous AI change. */
 	goToChange(direction: 'next' | 'previous'): void {
-		const changes = this._places.flatMap(({ region }) => region.hunks.map((hunk): IChange => {
-			const { first, last } = hunkLines(hunk, region.model);
-			return { file: region.uri.toString(), startLine: first, endLine: last, region, hunk };
+		const changes = this._places.flatMap(({ region }, piece) => region.hunks.map((hunk): IChange => {
+			return { piece, startLine: hunkLines(hunk, region.model).first, region, hunk };
 		}));
-		const next = neighbourMark(changes, this._currentChange?.file, this._currentChange?.line ?? 0, direction);
+		const next = neighbourChange(this._places.map(({ region }) => pieceOf(region)), changes, this._currentChange, direction);
 		if (!next) {
 			return;
 		}
-		this._currentChange = { file: next.file, line: next.startLine };
+		this._currentChange = { file: next.region.uri.toString(), line: next.startLine };
 		this._from = undefined;
 		const place = this._places.find(({ region }) => region === next.region)!;
 		this._scrollTo(place.top);
@@ -225,6 +231,42 @@ export class AlgorithmViewPane extends EditorPane {
 			const top = place.top + regionHeaderHeight + view.editor.getTopForLineNumber(next.startLine) - view.editor.getScrollTop();
 			this._scrollTo(Math.max(place.top, top - this._scroller.clientHeight / 3));
 			this._scheduleRender();
+		}
+	}
+
+	// --- the order
+
+	/** The important code; AI changes elsewhere are only there for a while and stay next to it. */
+	private _movable(): ICoreRegion[] {
+		return this._places.map(({ region }) => region).filter(({ marks }) => marks.length);
+	}
+
+	private _movesOf(region: ICoreRegion): { readonly up: boolean; readonly down: boolean } | undefined {
+		const movable = this._movable();
+		const index = movable.indexOf(region);
+		return index < 0 || movable.length < 2 ? undefined : { up: index > 0, down: index < movable.length - 1 };
+	}
+
+	private _move(region: ICoreRegion, direction: 'up' | 'down'): void {
+		const movable = this._movable();
+		const index = movable.indexOf(region);
+		const other = index < 0 ? undefined : movable[direction === 'up' ? index - 1 : index + 1];
+		if (!other) {
+			return;
+		}
+		this._moved = region.id;
+		const [first, second] = [region, other].map(({ marks }) => marks.map(({ id }) => id));
+		this._marksService.moveBefore(direction === 'up' ? first : second, direction === 'up' ? second : first);
+	}
+
+	private async _resetOrder(): Promise<void> {
+		const { confirmed } = await this._dialogService.confirm({
+			message: localize('resetOrderQuestion', "Show the important code by file and line again?"),
+			detail: localize('resetOrderDetail', "The order you arranged will be lost."),
+			primaryButton: localize('orderByFile', "Order by File"),
+		});
+		if (confirmed) {
+			await this._marksService.resetOrder();
 		}
 	}
 
@@ -254,7 +296,7 @@ export class AlgorithmViewPane extends EditorPane {
 	}
 
 	private _update(): void {
-		const regions = [...this._regions?.regions ?? []].map(region => ({ region, file: region.uri.toString(), startLine: region.startLine })).sort(compareMarks).map(({ region }) => region);
+		const regions = inShownOrder((this._regions?.regions ?? []).map(region => ({ region, ...pieceOf(region) }))).map(({ region }) => region);
 		// Without this the bar takes the place of the code it is measured with.
 		this._renderToolbar(regions);
 		const width = (this._scroller.clientWidth || this._dimension.width) - 2 * margin;
@@ -274,7 +316,10 @@ export class AlgorithmViewPane extends EditorPane {
 		const isFirstOfFile = (index: number) => !index || regions[index - 1].uri.toString() !== regions[index].uri.toString();
 		const heightOf = (region: ICoreRegion) => regionHeaderHeight + 2 + (this._heights.get(region.id) ?? estimateEditorHeight(region, lineHeight, maxEditorHeight));
 		const before = new Map(this._places.map(place => [place.region.id, place]));
-		const columns = refillColumns(regions.map((region, index) => heightOf(region) + gap + (isFirstOfFile(index) ? headingHeight : 0)), this._columns, regions.map(region => before.get(region.id)?.column));
+		const moved = this._moved !== undefined && this._places.length === regions.length && this._places.findIndex(({ region }) => region.id === this._moved) !== regions.findIndex(({ id }) => id === this._moved) ? this._moved : undefined;
+		// Blocks that swap their places swap their columns as well.
+		const columnsBefore = regions.map((region, index) => moved ? this._places[index].column : before.get(region.id)?.column);
+		const columns = refillColumns(regions.map((region, index) => heightOf(region) + gap + (isFirstOfFile(index) ? headingHeight : 0)), this._columns, columnsBefore);
 		const start = margin + (notes.length ? notes.length * noteHeight + gap : 0);
 		const bottoms: number[] = Array.from({ length: this._columns }, () => start);
 		this._places = regions.map((region, index): IPlace => {
@@ -286,7 +331,10 @@ export class AlgorithmViewPane extends EditorPane {
 			return { region, column, top, height, isFirstOfFile: isFirst };
 		});
 		this._content.style.height = `${Math.max(0, ...bottoms) - gap + margin}px`;
-		this._keepPlace(before);
+		this._keepPlace(before, moved);
+		if (moved) {
+			this._moved = undefined;
+		}
 		this._renderHeadings();
 		this._renderMessage(notes.length > 0);
 
@@ -304,10 +352,10 @@ export class AlgorithmViewPane extends EditorPane {
 	}
 
 	/** Scrolls so that what the user looks at stays where it is although the code above it changed. */
-	private _keepPlace(before: ReadonlyMap<string, IPlace>): void {
+	private _keepPlace(before: ReadonlyMap<string, IPlace>, moved: string | undefined): void {
 		const from = this._from;
 		if (from) {
-			const own = this._places.filter(({ region }) => region.uri.toString() === from.file);
+			const own = this._places.filter(({ region }) => region.uri.toString() === from.file).sort((a, b) => a.region.startLine - b.region.startLine);
 			const place = own.findLast(({ region }) => region.startLine <= from.line) ?? own[0];
 			if (place) {
 				const isVisible = place.top >= this._scrollTop && place.top + Math.min(place.height, 100) <= this._scrollTop + this._scroller.clientHeight;
@@ -318,10 +366,10 @@ export class AlgorithmViewPane extends EditorPane {
 			}
 		}
 		const focused = [...this._views].find(([, view]) => view.editor.hasWidgetFocus())?.[0];
-		const anchor = focused ?? [...before.values()].find(place => place.top + place.height > this._scrollTop && this._places.some(({ region }) => region.id === place.region.id))?.region.id;
+		const anchor = moved ?? focused ?? [...before.values()].find(place => place.top + place.height > this._scrollTop && this._places.some(({ region }) => region.id === place.region.id))?.region.id;
 		const old = anchor && before.get(anchor);
 		const now = anchor && this._places.find(({ region }) => region.id === anchor);
-		if (old && now && old.top !== now.top && this._scrollTop > 0) {
+		if (old && now && old.top !== now.top && (moved || this._scrollTop > 0)) {
 			this._scroller.scrollTop = this._scrollTop + now.top - old.top;
 			this._scrollTop = this._scroller.scrollTop;
 		}
@@ -351,8 +399,14 @@ export class AlgorithmViewPane extends EditorPane {
 			if (!view) {
 				view = this._instantiationService.createInstance(RegionView, this._host);
 				this._views.set(id, view);
+			}
+			if (before.nextElementSibling !== view.domNode) {
 				// In the order in which the code is read, for the Tab key.
+				const active = this._root.ownerDocument.activeElement;
 				before.after(view.domNode);
+				if (isHTMLElement(active) && view.domNode.contains(active)) {
+					active.focus({ preventScroll: true });
+				}
 			}
 			before = view.domNode;
 			const { style } = view.domNode;
@@ -386,6 +440,9 @@ export class AlgorithmViewPane extends EditorPane {
 		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowAlgorithms, this._commandService, store, this._hoverService);
 		const marks = regions.reduce((sum, region) => sum + region.marks.length, 0);
 		append(this._toolbar, $('span.core-view-hint.marks')).textContent = marks === 1 ? localize('oneMark', "1 piece of important code") : localize('marks', "{0} pieces of important code", marks);
+		if (regions.some(region => region.marks.some(({ order }) => order !== undefined))) {
+			addButton(this._toolbar, 'text', localize('orderByFile', "Order by File"), localize('orderByFileTip', "Show the important code by file and line again"), () => this._resetOrder(), store, this._hoverService);
+		}
 		append(this._toolbar, $('.core-view-space'));
 		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._commandService, store, this._hoverService);
 		if (hadFocus) {
@@ -398,4 +455,9 @@ export class AlgorithmViewPane extends EditorPane {
 		this._message.textContent = isEmpty ? localize('nothing', "No important code yet. Select code in the editor and choose Mark as Important Code in the context menu.") : '';
 		this._message.classList.toggle('empty', !isEmpty);
 	}
+}
+
+function pieceOf({ uri, startLine, endLine, marks }: ICoreRegion): IShownPiece & { readonly endLine: number } {
+	const orders = marks.flatMap(({ order }) => order ?? []);
+	return { file: uri.toString(), startLine, endLine, order: orders.length ? Math.min(...orders) : undefined };
 }
