@@ -425,6 +425,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     serverVersion,
                     extensionIds: defaultExtensions,
                     envVariables: Object.keys(envVariables),
+                    sendEnvVars: {},
                     remotePlatform: remotePlatformMap[destination.hostname],
                     useSocketPath: remoteServerListenOnSocket,
                     customInstallPath: findServerInstallPath(destination.hostname, serverInstallPathMap),
@@ -625,16 +626,18 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         const installResult = await installCodeServer(
             this.sshConnection,
-            serverDownloadUrlTemplate,
-            serverVersion,
-            defaultExtensions,
-            [],
-            sendEnvVars,
-            remotePlatformMap[destination.hostname],
-            remoteServerListenOnSocket,
-            customInstallPath,
+            {
+                serverDownloadUrlTemplate,
+                serverVersion,
+                extensionIds: defaultExtensions,
+                envVariables: [],
+                sendEnvVars,
+                remotePlatform: remotePlatformMap[destination.hostname],
+                useSocketPath: remoteServerListenOnSocket,
+                customInstallPath,
+                localServerDownload,
+            },
             this.logger,
-            localServerDownload,
             onProgress
         );
 

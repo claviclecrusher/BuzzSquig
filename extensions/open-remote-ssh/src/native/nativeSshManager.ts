@@ -10,8 +10,7 @@ import { ILogger } from '../common/logger';
 import { AUTH_CONFIRMED_RE, CommandRunner, LineParser } from './nativeSshParser';
 import { isWindows, platform, RemotePlatform } from '../common/platform';
 import { NativeSshServerClient, NativeSshKeepalive } from './nativeSshServerClient';
-import { Architecture, buildServerInstallOptions, generateBashInstallScript, generatePowerShellInstallScript, LocalDownloadRequest, parseKernelName, parseLocalDownloadMarker, parseMachineArch, parseServerInstallOutput, Platform, resolveServerDownloadUrl, ServerInstallError, ServerInstallOptions, ServerInstallResult } from '../serverSetup';
-import { ServerVersion } from '../server-config/types';
+import { Architecture, buildServerInstallOptions, generateBashInstallScript, generatePowerShellInstallScript, LocalDownloadRequest, parseKernelName, parseLocalDownloadMarker, parseMachineArch, parseServerInstallOutput, Platform, resolveServerDownloadUrl, ServerInstallError, ServerInstallInputs, ServerInstallOptions, ServerInstallResult, toInstallResult } from '../serverSetup';
 import { computeScpArgs, computeSshArgs, getNativeSshSocketPath } from './nativeSshConnection';
 import SSHDestination from '../ssh/sshDestination';
 import { NativeSshRegistry, NativeSshRegistryEntry } from './nativeSshRegistry';
@@ -53,17 +52,6 @@ interface NativeDetectedPlatform {
     detectedArch: Architecture;
 }
 
-export interface NativeInstallInputs {
-    serverDownloadUrlTemplate: string | undefined;
-    serverVersion: ServerVersion;
-    extensionIds: string[];
-    envVariables: string[];
-    useSocketPath: boolean;
-    customInstallPath: string | undefined;
-    remotePlatform: RemotePlatform | undefined;
-    localServerDownload: 'auto' | 'always' | 'off';
-}
-
 const SCHEMA_VERSION = 1;
 const SERVER_READY_TIMEOUT_MS = 10_000;
 const SERVER_READY_POLL_MS = 100;
@@ -82,7 +70,7 @@ export class NativeSshManager {
     private get connection(): NativeSshConnectionOptions { return this.options.connection; }
     private get registry(): NativeSshRegistry { return this.options.registry; }
 
-    async initialize(installScriptInputs: NativeInstallInputs): Promise<NativeSshRegistryEntry> {
+    async initialize(installScriptInputs: ServerInstallInputs): Promise<NativeSshRegistryEntry> {
         let registryEntry = await this.acquire();
         if (!registryEntry) {
             await this.waitAuthSucceeded();
@@ -319,33 +307,16 @@ export class NativeSshManager {
     }
 
     private async nativeInstallCodeServer(
-        inputs: NativeInstallInputs,
+        inputs: ServerInstallInputs,
     ): Promise<ServerInstallResult> {
-        const {
-            serverDownloadUrlTemplate,
-            serverVersion,
-            extensionIds,
-            envVariables,
-            useSocketPath,
-            customInstallPath,
-            localServerDownload
-        } = inputs;
-
         const { detectedPlatform, detectedArch } = await this.nativeDetectPlatform(inputs.remotePlatform);
 
-        const { options: installOptions } = await buildServerInstallOptions(
+        const installOptions = await buildServerInstallOptions(
             this.options.connection.label,
-            serverDownloadUrlTemplate,
-            serverVersion,
-            extensionIds,
-            envVariables,
-            {},
-            useSocketPath,
-            customInstallPath,
+            inputs,
             detectedPlatform,
             detectedArch,
             true,
-            localServerDownload,
             this.options.logger,
         );
 
@@ -412,28 +383,11 @@ export class NativeSshManager {
         if (!resultMap) {
             throw new ServerInstallError('Failed parsing install script output');
         }
-        const exitCode = parseInt(resultMap.exitCode, 10);
-        if (exitCode !== 0) {
+        if (parseInt(resultMap.exitCode, 10) !== 0) {
             throw new ServerInstallError(`Couldn't install vscode server on remote server, install script returned non-zero exit status`);
         }
 
-        const listeningOn = resultMap.listeningOn.match(/^\d+$/)
-            ? parseInt(resultMap.listeningOn, 10)
-            : resultMap.listeningOn;
-
-        const remoteEnvVars = Object.fromEntries(Object.entries(resultMap).filter(([key,]) => envVariables.includes(key)));
-
-        return {
-            exitCode,
-            listeningOn,
-            connectionToken: resultMap.connectionToken,
-            logFile: resultMap.logFile,
-            osReleaseId: resultMap.osReleaseId,
-            arch: resultMap.arch || installOptions.serverArch,
-            platform: resultMap.platform,
-            tmpDir: resultMap.tmpDir,
-            ...remoteEnvVars
-        };
+        return toInstallResult(resultMap, installOptions);
     }
 
     private async waitBashReady(): Promise<void> {
@@ -605,7 +559,7 @@ export class NativeSshManager {
         let serverPath: string | undefined;
         let localMarkerPath: string | undefined;
         try {
-            const url = await resolveServerDownloadUrl(installOptions, request);
+            const url = resolveServerDownloadUrl(installOptions, request.serverPlatform, request.serverArch);
             this.options.logger.info(`[local-download] downloading ${url}`);
 
             let downloadPath: vscode.Uri;

@@ -1,4 +1,4 @@
-import type { IServerConfig, ServerValidation, ServerVersion } from './server-config/types';
+import type { ServerValidation, ServerVersion } from './server-config/types';
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -77,6 +77,20 @@ export function findServerInstallPath(hostname: string, pathMap: Record<string, 
     }
 
     return bestMatch?.path;
+}
+
+/** What is asked for when the server is installed or started on a host. */
+export interface ServerInstallInputs {
+    serverDownloadUrlTemplate: string | undefined;
+    serverVersion: ServerVersion;
+    extensionIds: string[];
+    envVariables: string[];
+    sendEnvVars: Record<string, string>;
+    /** The platform given in the settings. Without it the host is asked. */
+    remotePlatform: RemotePlatform | undefined;
+    useSocketPath: boolean;
+    customInstallPath: string | undefined;
+    localServerDownload: 'auto' | 'always' | 'off';
 }
 
 export type ServerInstallOptions = {
@@ -236,46 +250,25 @@ export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: Re
 
 export async function installCodeServer(
     conn: SSHClient,
-    serverDownloadUrlTemplate: string | undefined,
-    serverVersion: ServerVersion,
-    extensionIds: string[],
-    envVariables: string[],
-    sendEnvVars: Record<string, string>,
-    platform: RemotePlatform | undefined,
-    useSocketPath: boolean,
-    customInstallPath: string | undefined,
+    inputs: ServerInstallInputs,
     logger: ILogger,
-    localServerDownload: 'auto' | 'always' | 'off',
     onProgress: (message: string) => void
 ): Promise<ServerInstallResult> {
-    const { detectedPlatform, detectedArch, detectedShell: shell } = await detectPlatform(conn, platform, logger);
+    const { detectedPlatform, detectedArch, detectedShell } = await detectPlatform(conn, inputs.remotePlatform, logger);
 
     const scriptId = crypto.randomBytes(12).toString('hex');
-    const { options: installOptions, vscodeServerConfig } =
-        await buildServerInstallOptions(
-            scriptId,
-            serverDownloadUrlTemplate,
-            serverVersion,
-            extensionIds,
-            envVariables,
-            sendEnvVars,
-            useSocketPath,
-            customInstallPath,
-            detectedPlatform,
-            detectedArch,
-            false,
-            detectedPlatform === 'windows' ? 'off' : localServerDownload,
-            logger,
-        );
-
-    const commandOutput = await runInstallScript(
-        conn, detectedPlatform, shell, installOptions, vscodeServerConfig,
-        installOptions.id, logger, onProgress,
+    const installOptions = await buildServerInstallOptions(
+        scriptId,
+        detectedPlatform === 'windows' ? { ...inputs, localServerDownload: 'off' } : inputs,
+        detectedPlatform,
+        detectedArch,
+        false,
+        logger,
     );
 
-    return parseInstallOutput(
-        commandOutput, installOptions, installOptions.id, envVariables, logger,
-    );
+    const commandOutput = await runInstallScript(conn, detectedShell, installOptions, logger, onProgress);
+
+    return parseInstallOutput(commandOutput, installOptions, logger);
 }
 
 /** The install script without what the variables of SendEnv hold, which can be secrets. */
@@ -290,22 +283,19 @@ function withoutValues(script: string, variables: Record<string, string>): strin
 
 async function runInstallScript(
     conn: SSHClient,
-    platform: string | undefined,
-    shell: string,
+    shell: Shell,
     installOptions: ServerInstallOptions,
-    vscodeServerConfig: { serverDataFolderName: string; commit: string },
-    scriptId: string,
     logger: ILogger,
     onProgress: (message: string) => void
 ): Promise<{ stdout: string; stderr: string }> {
-    if (platform === 'windows') {
+    if (installOptions.serverPlatform === 'windows') {
         const installServerScript = generatePowerShellInstallScript(installOptions);
 
         logger.trace('Server install command:', withoutValues(installServerScript, installOptions.sendEnvVars));
 
-        const installDir = `$HOME\\${vscodeServerConfig.serverDataFolderName}\\install`;
-        const installScript = `${installDir}\\${vscodeServerConfig.commit}.ps1`;
-        const endRegex = new RegExp(`${scriptId}: end`);
+        const installDir = `$HOME\\${installOptions.serverDataFolderName}\\install`;
+        const installScript = `${installDir}\\${installOptions.commit}.ps1`;
+        const endRegex = new RegExp(`${installOptions.id}: end`);
 
         // investigate if it's possible to use `-EncodedCommand` flag
         // https://devblogs.microsoft.com/powershell/invoking-powershell-with-complex-expressions-using-scriptblocks/
@@ -349,11 +339,11 @@ async function runInstallScript(
         let transfer: Promise<void> | undefined;
         let transferError: Error | undefined;
         const output = await conn.execPartial(`echo ${base64Script} | base64 -d | bash -l`, (stdout: string) => {
-            const request = transfer ? undefined : parseLocalDownloadMarker(stdout, scriptId);
+            const request = transfer ? undefined : parseLocalDownloadMarker(stdout, installOptions.id);
             if (request) {
                 transfer = transferServer(conn, installOptions, request, logger, onProgress).catch(e => { transferError = e; });
             }
-            return stdout.includes(`${scriptId}: end`);
+            return stdout.includes(`${installOptions.id}: end`);
         });
         if (transferError) {
             if (/\b404\b/.test(transferError.message)) {
@@ -376,7 +366,7 @@ async function transferServer(
     logger: ILogger,
     onProgress: (message: string) => void
 ): Promise<void> {
-    const url = await resolveServerDownloadUrl(installOptions, request);
+    const url = resolveServerDownloadUrl(installOptions, request.serverPlatform, request.serverArch);
     const localPath = path.join(os.tmpdir(), `nazar-server-${installOptions.id}.tar.gz`);
     try {
         logger.info(`The host cannot download the server. Downloading ${url} on this computer`);
@@ -393,8 +383,6 @@ async function transferServer(
 function parseInstallOutput(
     commandOutput: { stdout: string; stderr: string },
     installOptions: ServerInstallOptions,
-    scriptId: string,
-    envVariables: string[],
     logger: ILogger
 ): ServerInstallResult {
     if (commandOutput.stderr) {
@@ -402,26 +390,29 @@ function parseInstallOutput(
     }
     logger.trace('Server install command stdout:', commandOutput.stdout);
 
-    const resultMap = parseServerInstallOutput(commandOutput.stdout, scriptId);
+    const resultMap = parseServerInstallOutput(commandOutput.stdout, installOptions.id);
     if (!resultMap) {
         // Not a ServerInstallError: the connection was lost while the script ran, so trying again can help
         throw new Error('The connection was closed before the remote server was ready');
     }
 
-    const exitCode = parseInt(resultMap.exitCode, 10);
-    if (exitCode !== 0) {
+    if (parseInt(resultMap.exitCode, 10) !== 0) {
         throw new ServerInstallError(describeInstallFailure(commandOutput, installOptions));
     }
 
+    return toInstallResult(resultMap, installOptions);
+}
+
+/** What the install script printed when it succeeded, as the result of the installation. */
+export function toInstallResult(resultMap: Record<string, string>, { envVariables, serverArch }: ServerInstallOptions): ServerInstallResult {
     const listeningOn = resultMap.listeningOn.match(/^\d+$/)
         ? parseInt(resultMap.listeningOn, 10)
         : resultMap.listeningOn;
 
-    const { serverArch } = installOptions;
     const remoteEnvVars = Object.fromEntries(Object.entries(resultMap).filter(([key,]) => envVariables.includes(key)));
 
     return {
-        exitCode,
+        exitCode: parseInt(resultMap.exitCode, 10),
         listeningOn,
         connectionToken: resultMap.connectionToken,
         logFile: resultMap.logFile,
@@ -455,30 +446,28 @@ export function describeInstallFailure({ stdout, stderr }: { stdout: string; std
     return `The remote server could not be installed. ${reason}${detail}`;
 }
 
-export function parseServerInstallOutput(str: string, scriptId: string): { [k: string]: string } | undefined {
-    const startResultStr = `${scriptId}: start`;
-    const endResultStr = `${scriptId}: end`;
+export function parseServerInstallOutput(output: string, scriptId: string): Record<string, string> | undefined {
+    return valuesBetween(output, `${scriptId}: start`, `${scriptId}: end`);
+}
 
-    const startResultIdx = str.indexOf(startResultStr);
-    if (startResultIdx < 0) {
+/** The values that a script printed as `key==value==` lines between two marks. */
+function valuesBetween(output: string, startMark: string, endMark: string): Record<string, string> | undefined {
+    const start = output.indexOf(startMark);
+    if (start < 0) {
         return undefined;
     }
 
-    const endResultIdx = str.indexOf(endResultStr, startResultIdx + startResultStr.length);
-    if (endResultIdx < 0) {
+    const end = output.indexOf(endMark, start + startMark.length);
+    if (end < 0) {
         return undefined;
     }
 
-    const installResult = str.substring(startResultIdx + startResultStr.length, endResultIdx);
-
-    const resultMap: { [k: string]: string } = {};
-    const resultArr = installResult.split(/\r?\n/);
-    for (const line of resultArr) {
+    const values: Record<string, string> = {};
+    for (const line of output.substring(start + startMark.length, end).split(/\r?\n/)) {
         const [key, value] = line.split('==');
-        resultMap[key] = value;
+        values[key] = value;
     }
-
-    return resultMap;
+    return values;
 }
 
 export function generateBashInstallScript({ id, quality, version, commit, release, extensionIds, envVariables, sendEnvVars, useSocketPath, serverApplicationName, serverDataFolderName, serverDownloadUrlTemplate, customInstallPath, serverValidation, serverPlatform, serverArch, serverChecksum, scriptPreventExit, localServerDownload }: ServerInstallOptions): string {
@@ -516,15 +505,9 @@ export function generateBashInstallScript({ id, quality, version, commit, releas
     });
 }
 
-export function generatePowerShellInstallScript({ id, quality, version, commit, release, extensionIds, envVariables, sendEnvVars, useSocketPath, serverApplicationName, serverDataFolderName, serverDownloadUrlTemplate, customInstallPath, serverValidation, localServerDownload }: ServerInstallOptions): string {
+export function generatePowerShellInstallScript(options: ServerInstallOptions): string {
+    const { id, quality, version, commit, release, extensionIds, envVariables, sendEnvVars, useSocketPath, serverApplicationName, serverDataFolderName, customInstallPath, serverValidation, localServerDownload } = options;
     const extensions = extensionIds.map(extId => '--install-extension ' + extId).join(' ');
-    const downloadUrl = serverDownloadUrlTemplate
-        .replace(/\$\{quality\}/g, quality)
-        .replace(/\$\{version\}/g, version)
-        .replace(/\$\{commit\}/g, commit)
-        .replace(/\$\{os\}/g, 'win32')
-        .replace(/\$\{arch\}/g, 'x64')
-        .replace(/\$\{release\}/g, release ?? '');
     const serverDataDir = customInstallPath
         ? customInstallPath.replace(/^~(?=[\\/]|$)/, '$(Resolve-Path ~)')
         : `$(Resolve-Path ~)\\${serverDataFolderName}`;
@@ -545,7 +528,7 @@ export function generatePowerShellInstallScript({ id, quality, version, commit, 
         SERVER_DATA_DIR: serverDataDir,
         SERVER_DATA_DIR_FLAG: customInstallPath ? '--server-data-dir=""$SERVER_DATA_DIR""' : '',
         SERVER_VALIDATION_FLAG: serverValidation === 'skip' ? '--disable-client-validation' : '',
-        SERVER_DOWNLOAD_URL: downloadUrl,
+        SERVER_DOWNLOAD_URL: resolveServerDownloadUrl(options, 'win32', 'x64'),
         SCRIPT_ID: id,
         ENV_VAR_LINES: envVarLines,
         SEND_ENV_VAR_LINES: sendEnvVarLines,
@@ -609,62 +592,49 @@ export function generatePowerShellInstallScript({ id, quality, version, commit, 
 }
 
 export async function buildServerInstallOptions(
-    scriptId: string,
-    serverDownloadUrlTemplate: string | undefined,
-    serverVersion: ServerVersion,
-    extensionIds: string[],
-    envVariables: string[],
-    sendEnvVars: Record<string, string>,
-    useSocketPath: boolean,
-    customInstallPath: string | undefined,
-    detectedPlatform: Platform,
-    detectedArch: Architecture,
+    id: string,
+    inputs: ServerInstallInputs,
+    serverPlatform: Platform,
+    serverArch: Architecture,
     scriptPreventExit: boolean,
-    localServerDownload: 'auto' | 'always' | 'off',
     logger: ILogger,
-): Promise<{
-    options: ServerInstallOptions;
-    vscodeServerConfig: IServerConfig;
-}> {
-    const vscodeServerConfig = await getServerConfig();
+): Promise<ServerInstallOptions> {
+    const config = await getServerConfig();
 
-    const serverDownloadUrlTemplateFinal =
-        serverDownloadUrlTemplate
-        || vscodeServerConfig.serverDownloadUrlTemplate
+    const serverDownloadUrlTemplate =
+        inputs.serverDownloadUrlTemplate
+        || config.serverDownloadUrlTemplate
         || DEFAULT_DOWNLOAD_URL_TEMPLATE;
 
     const bestRelease = await fetchRelease(
-        serverDownloadUrlTemplateFinal,
-        vscodeServerConfig.version,
-        vscodeServerConfig.release,
-        serverVersion,
+        serverDownloadUrlTemplate,
+        config.version,
+        config.release,
+        inputs.serverVersion,
         logger,
     );
 
     return {
-        options: {
-            id: scriptId,
-            version: bestRelease.version,
-            commit: vscodeServerConfig.commit,
-            quality: vscodeServerConfig.quality,
-            release: bestRelease.build,
-            extensionIds: sanitizeExtensionIds(extensionIds),
-            envVariables,
-            sendEnvVars,
-            useSocketPath,
-            serverApplicationName: vscodeServerConfig.serverApplicationName,
-            serverDataFolderName: vscodeServerConfig.serverDataFolderName,
-            serverDownloadUrlTemplate: serverDownloadUrlTemplateFinal,
-            customInstallPath,
-            serverValidation: vscodeServerConfig.serverValidation,
-            serverPlatform: detectedPlatform,
-            serverArch: detectedArch,
-            // Another server than the one of this editor is only wanted when it is not validated.
-            serverChecksum: vscodeServerConfig.serverValidation === 'strict' ? vscodeServerConfig.serverChecksums?.[`${detectedPlatform}-${detectedArch}`] : undefined,
-            scriptPreventExit,
-            localServerDownload
-        },
-        vscodeServerConfig,
+        id,
+        version: bestRelease.version,
+        commit: config.commit,
+        quality: config.quality,
+        release: bestRelease.build,
+        extensionIds: sanitizeExtensionIds(inputs.extensionIds),
+        envVariables: inputs.envVariables,
+        sendEnvVars: inputs.sendEnvVars,
+        useSocketPath: inputs.useSocketPath,
+        serverApplicationName: config.serverApplicationName,
+        serverDataFolderName: config.serverDataFolderName,
+        serverDownloadUrlTemplate,
+        customInstallPath: inputs.customInstallPath,
+        serverValidation: config.serverValidation,
+        serverPlatform,
+        serverArch,
+        // Another server than the one of this editor is only wanted when it is not validated.
+        serverChecksum: config.serverValidation === 'strict' ? config.serverChecksums?.[`${serverPlatform}-${serverArch}`] : undefined,
+        scriptPreventExit,
+        localServerDownload: inputs.localServerDownload
     };
 }
 
@@ -674,44 +644,20 @@ export interface LocalDownloadRequest {
     serverDir: string;
 }
 
-export function parseLocalDownloadMarker(str: string, scriptId: string): LocalDownloadRequest | undefined {
-    const startResultStr = `${scriptId}: local-download-request`;
-    const endResultStr = `${scriptId}: local-download-request-end`;
-
-    const startResultIdx = str.indexOf(startResultStr);
-    if (startResultIdx < 0) {
+export function parseLocalDownloadMarker(output: string, scriptId: string): LocalDownloadRequest | undefined {
+    const values = valuesBetween(output, `${scriptId}: local-download-request`, `${scriptId}: local-download-request-end`);
+    if (!values?.platform || !values.serverArch || !values.serverDir) {
         return undefined;
     }
-
-    const endResultIdx = str.indexOf(endResultStr, startResultIdx + startResultStr.length);
-    if (endResultIdx < 0) {
-        return undefined;
-    }
-
-    const installResult = str.substring(startResultIdx + startResultStr.length, endResultIdx);
-
-    const resultMap: { [k: string]: string } = {};
-    const resultArr = installResult.split(/\r?\n/);
-    for (const line of resultArr) {
-        const [key, value] = line.split('==');
-        resultMap[key] = value;
-    }
-
-    const platform = resultMap['platform'];
-    const serverArch = resultMap['serverArch'];
-    const serverDir = resultMap['serverDir'];
-    if (!platform || !serverArch || !serverDir) {
-        return undefined;
-    }
-    return { serverPlatform: platform, serverArch, serverDir };
+    return { serverPlatform: values.platform, serverArch: values.serverArch, serverDir: values.serverDir };
 }
 
-export async function resolveServerDownloadUrl(options: ServerInstallOptions, request: LocalDownloadRequest): Promise<string> {
+export function resolveServerDownloadUrl(options: ServerInstallOptions, os: string, arch: string): string {
     return options.serverDownloadUrlTemplate
         .replace(/\$\{quality\}/g, options.quality)
         .replace(/\$\{version\}/g, options.version)
         .replace(/\$\{commit\}/g, options.commit)
-        .replace(/\$\{os\}/g, request.serverPlatform)
-        .replace(/\$\{arch\}/g, request.serverArch)
-        .replace(/\$\{release\}/g, options.release || '');
+        .replace(/\$\{os\}/g, os)
+        .replace(/\$\{arch\}/g, arch)
+        .replace(/\$\{release\}/g, options.release ?? '');
 }
