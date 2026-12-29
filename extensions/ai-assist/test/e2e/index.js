@@ -249,6 +249,48 @@ async function symbolMap() {
 	}
 }
 
+/** Summaries in the map: written with the button, and by themselves for what changed much. */
+async function codeSummaries() {
+	const write = (/** @type {string} */ content) => vscode.workspace.fs.writeFile(file('summed/a.py'), new TextEncoder().encode(content));
+	const body = (/** @type {string[]} */ ...first) => `def long(x):\n${[...first, ...Array.from({ length: 12 - first.length }, (_, index) => `x += ${index + first.length}`)].map(line => `    ${line}\n`).join('')}`;
+	const other = 'class Other:\n    def f(self): pass\n';
+	const map = async () => (await onDisk('.nazar/symbols/summed.md')).split('\n').filter(line => /^\s*- /.test(line));
+	const asked = async (/** @type {number} */ from) => (await log('/log/openai')).slice(from).map((/** @type {any} */ { messages }) => messages.at(-1).content.match(/#\S+(?=\)$)/gm).join(' '));
+	const config = vscode.workspace.getConfiguration('aiAssist');
+	await write(body() + other);
+	await new Promise(resolve => setTimeout(resolve, 2000));
+	const before = (await log('/log/openai')).length;
+	try {
+		await config.update('summary.model', 'local:mock-local', vscode.ConfigurationTarget.Global);
+		await vscode.commands.executeCommand('aiAssist.summarizeCode');
+		await until(async () => await exists(file('.nazar/symbols/summed.md')) && (await map()).length === 3 && (await map())[0].includes('Summary'));
+		const requests = (await log('/log/openai')).length;
+		const first = (await map()).map(line => line.replace(/Summary \d+/, 'Summary'));
+
+		// Off: what changed has no summary until the button is pressed again.
+		await write(body('x -= 1') + other);
+		await until(async () => !(await map())[0].includes('Summary'));
+		assert.deepStrictEqual({ first, other: (await map())[1].includes('Summary'), requests: (await log('/log/openai')).length - requests }, {
+			first: ['- `long(x)` :1-13 — Summary of long.', '- class **Other** :14-15 — Summary of Other.', '  - `f(self)` :15 — Summary of Other.f.'],
+			other: true, requests: 0,
+		});
+
+		// On: a small change keeps the summary, a large one brings a new one of that function only.
+		await vscode.commands.executeCommand('aiAssist.turnOnSummaryUpdates');
+		await until(async () => (await map())[0].includes('Summary'));
+		assert.deepStrictEqual(await asked(requests), []);
+		await write(body('x -= 1', 'x -= 2', 'x -= 3', 'x -= 4') + other);
+		await until(async () => (await asked(requests)).length > 0);
+		await until(async () => (await map())[0].includes(`Summary ${requests + 1} of long.`));
+		assert.deepStrictEqual({ asked: await asked(requests), isFirst: before === requests }, { asked: ['#long'], isFirst: false });
+	} finally {
+		await config.update('summary.autoUpdate', undefined, vscode.ConfigurationTarget.Global);
+		await config.update('summary.model', undefined, vscode.ConfigurationTarget.Global);
+		await vscode.workspace.fs.delete(file('summed'), { recursive: true });
+		await vscode.workspace.fs.delete(file('.nazar'), { recursive: true });
+	}
+}
+
 /** Answers the next command that asks for approval. @param {'run' | 'skip'} answer */
 async function answerCommand(answer) {
 	await until(() => vscode.commands.executeCommand(`aiAssist.${answer}WaitingCommand`));
@@ -864,7 +906,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

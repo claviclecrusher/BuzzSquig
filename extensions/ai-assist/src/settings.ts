@@ -84,6 +84,29 @@ export class Settings {
 		return this.config.update('completion.enabled', enabled, vscode.ConfigurationTarget.Global);
 	}
 
+	/** The model for the summaries in the symbol map, or '' when none was chosen. */
+	get summaryModel(): string {
+		return this.config.get<string>('summary.model', '').trim();
+	}
+
+	setSummaryModel(choiceId: string): Thenable<void> {
+		return this.config.update('summary.model', choiceId, vscode.ConfigurationTarget.Global);
+	}
+
+	/** Whether summaries follow the code by themselves. */
+	get summaryAutoUpdate(): boolean {
+		return this.config.get<boolean>('summary.autoUpdate', false);
+	}
+
+	setSummaryAutoUpdate(enabled: boolean): Thenable<void> {
+		return this.config.update('summary.autoUpdate', enabled, vscode.ConfigurationTarget.Global);
+	}
+
+	/** How much of a function has to be different before its summary is written again by itself, from 0 to 1. */
+	get summaryChangedPart(): number {
+		return Math.min(100, Math.max(0, this.config.get<number>('summary.changedPercent', 20))) / 100;
+	}
+
 	get localBaseUrl(): string {
 		return this.config.get<string>('local.baseUrl', 'http://localhost:11434/v1').trim();
 	}
@@ -208,7 +231,21 @@ export class Settings {
 		if (!choices.length) {
 			throw new Error(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
 		}
-		const choice = choices.find(c => c.id === choiceId) ?? this.preferred(purpose, choices);
+		return this.pick(choices.find(c => c.id === choiceId) ?? this.preferred(purpose, choices));
+	}
+
+	/** The model for summaries. Never another than the chosen one, which could cost money. */
+	async resolveSummaryModel(): Promise<ModelPick> {
+		const id = this.summaryModel;
+		const choice = (await this.choices()).find(c => c.id === id);
+		if (!choice) {
+			throw new Error(vscode.l10n.t("The model for summaries is not available: {0}", id));
+		}
+		// One sentence for each function needs little thought.
+		return { ...await this.pick(choice), effort: 'low' };
+	}
+
+	private async pick(choice: ModelChoice): Promise<ModelPick> {
 		return {
 			...choice,
 			key: await this.key(choice.provider),

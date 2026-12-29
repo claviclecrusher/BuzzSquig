@@ -121,6 +121,13 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 		} else if (request.method === 'POST' && url.pathname === '/v1/chat/completions') {
 			const body = JSON.parse(await readBody(request));
 			logs.openai.push({ ...body, apiKey, allowTabs: request.headers['x-connector-allow-tabs'] });
+			if (!body.stream) {
+				// Summaries of code: a line for each part, which says what it was asked about.
+				const parts = [...body.messages.at(-1).content.matchAll(/^(\d+)\. \(\w+ \S*#(\S+)\)$/gm)];
+				response.writeHead(200, { 'content-type': 'application/json' });
+				response.end(JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion', created: 0, model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: parts.map(([, number, name]) => `${number}: Summary ${logs.openai.length} of ${name}.`).join('\n') } }] }));
+				return;
+			}
 			openaiStream(response, body);
 		} else {
 			response.writeHead(404);

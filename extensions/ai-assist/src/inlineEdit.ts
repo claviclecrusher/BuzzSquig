@@ -165,19 +165,25 @@ async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.
 }
 
 /** Lets the user pick the model for `purpose`. */
-export async function selectModel(settings: Settings, purpose: 'edit' | 'completion'): Promise<void> {
+export async function selectModel(settings: Settings, purpose: 'edit' | 'completion' | 'summary'): Promise<boolean> {
 	settings.refresh();
 	const choices = await settings.choices();
 	if (!choices.length) {
 		vscode.window.showWarningMessage(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
-		return;
+		return false;
 	}
-	const current = await settings.current(purpose);
+	const current = purpose === 'summary' ? settings.summaryModel : await settings.current(purpose);
+	const placeHolders = {
+		edit: vscode.l10n.t("Model for inline edits and commit messages"),
+		completion: vscode.l10n.t("Model for completion while typing. A small, fast one works best."),
+		summary: vscode.l10n.t("Model that writes a summary of each function. A small one is enough."),
+	};
 	const picked = await vscode.window.showQuickPick(
 		choices.map(choice => ({ label: choice.label, description: choice.id === current ? vscode.l10n.t("current") : undefined, id: choice.id })),
-		{ placeHolder: purpose === 'edit' ? vscode.l10n.t("Model for inline edits and commit messages") : vscode.l10n.t("Model for completion while typing. A small, fast one works best.") },
+		{ placeHolder: placeHolders[purpose] },
 	);
 	if (picked) {
-		await settings.remember(purpose, picked.id);
+		await (purpose === 'summary' ? settings.setSummaryModel(picked.id) : settings.remember(purpose, picked.id));
 	}
+	return !!picked;
 }

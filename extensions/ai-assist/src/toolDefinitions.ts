@@ -61,11 +61,11 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'find_symbols',
-		description: 'Look up classes, methods and top-level functions of the project by name, or list those of a file or folder: where each is, its parameters, what a class extends and which classes its fields hold. For a class with exactly the name it also tells which classes extend and hold it. Quicker than search for finding a definition or how classes relate. Covers Python, JavaScript, TypeScript, C, C++, Java, Go and Rust as saved on disk. Classes are matched by name, so a relation can be missing; a base class of another file of the project has that file in parentheses.',
+		description: 'Look up classes, methods and top-level functions of the project by name (or by a word of their summary, where they have one), or list those of a file or folder: where each is, its parameters, what a class extends and which classes its fields hold. For a class with exactly the name it also tells which classes extend and hold it. Quicker than search for finding a definition or how classes relate. Covers Python, JavaScript, TypeScript, C, C++, Java, Go and Rust as saved on disk. Classes are matched by name, so a relation can be missing; a base class of another file of the project has that file in parentheses.',
 		input_schema: {
 			type: 'object',
 			properties: {
-				query: { type: 'string', description: 'The name or a part of it, such as "GPT" or "GPT.forward". Leave it out to list everything in path.' },
+				query: { type: 'string', description: 'The name or a part of it, such as "GPT" or "GPT.forward", or one word of a summary. Leave it out to list everything in path.' },
 				path: { type: 'string', description: 'Only symbols of this file or folder.' },
 			},
 			required: [],
