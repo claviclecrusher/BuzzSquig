@@ -49,6 +49,7 @@ jobs:
           $null = $test.Handle # keeps the exit code
           $ended = $test.WaitForExit(15 * 60 * 1000)
           Get-Content "$folder\stdout.log", "$folder\stderr.log"
+          Get-ChildItem C:\Users\updater\AppData\Local\Temp\*.log | ForEach-Object { "== $_"; Get-Content $_ -Tail 25 }
           if (-not $ended -or $test.ExitCode -ne 0) { throw "failed" }
 
       - name: Upload the pictures
