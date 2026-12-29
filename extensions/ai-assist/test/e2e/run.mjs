@@ -57,7 +57,7 @@ const claudeScripts = {
 		[
 			// On Windows the file cannot be written while the test reads it: that error does not belong in the output.
 			{ tool: 'run_command', input: { background: true, command: isWindows
-				? 'echo "epoch 1"; while ($true) { Set-Content alive ([DateTime]::Now.Ticks) -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }'
+				? 'echo "epoch 1"; while ($true) { try { Set-Content alive ([DateTime]::Now.Ticks) -ErrorAction Stop } catch { }; Start-Sleep -Milliseconds 200 }'
 				: 'echo "epoch 1"; (while true; do date +%s%N > alive; sleep 0.2; done) & wait' } },
 			{ tool: 'run_command', input: { background: true, command: 'echo "no such data"; exit 3' } },
 		],
