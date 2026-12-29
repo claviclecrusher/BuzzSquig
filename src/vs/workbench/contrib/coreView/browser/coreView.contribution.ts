@@ -43,7 +43,7 @@ registerSingleton(ICoreMarksService, CoreMarksService, InstantiationType.Delayed
 registerSingleton(ICoreAcceptedService, CoreAcceptedService, InstantiationType.Delayed);
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
-	EditorPaneDescriptor.create(CoreViewPane, CoreViewPane.ID, localize2('coreView', "Core View").value),
+	EditorPaneDescriptor.create(CoreViewPane, CoreViewPane.ID, localize2('coreView', "Class View").value),
 	[new SyncDescriptor(CoreViewInput)],
 );
 
@@ -75,7 +75,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: CoreViewCommandId.Toggle,
-			title: { ...localize2('toggle', "Switch Between Editor View and Core View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Core View").value },
+			title: { ...localize2('toggle', "Switch Between Editor View and Class View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Class View").value },
 			icon: coreViewIcon,
 			toggled: ctxCoreViewActive,
 			f1: true,
@@ -111,7 +111,7 @@ registerAction2(class extends Action2 {
 	}
 });
 
-/** The core view takes the place of all editors: with several groups its own is maximized as long as it is shown. */
+/** The class view takes the place of all editors: with several groups its own is maximized as long as it is shown. */
 class CoreViewSwitch extends Disposable {
 
 	static readonly ID = 'workbench.contrib.coreViewSwitch';
@@ -169,8 +169,8 @@ function registerGoToChange(id: CoreViewCommandId, title: ReturnType<typeof loca
 		}
 	});
 }
-registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Core View"), KeyCode.KeyJ, 'next');
-registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Core View"), KeyCode.KeyK, 'previous');
+registerGoToChange(CoreViewCommandId.NextChange, localize2('nextChange', "Go to Next AI Change in the Class View"), KeyCode.KeyJ, 'next');
+registerGoToChange(CoreViewCommandId.PreviousChange, localize2('previousChange', "Go to Previous AI Change in the Class View"), KeyCode.KeyK, 'previous');
 
 // --- marking code in the editor
 

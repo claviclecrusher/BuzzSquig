@@ -35,7 +35,7 @@ const context = 1;
 
 const trackingDecoration = ModelDecorationOptions.register({ description: 'core-view-tracking', stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges });
 
-/** A piece of code that a block of the core view shows. */
+/** A piece of code that a block of the class view shows. */
 export interface ICoreRegion {
 	readonly id: string;
 	readonly uri: URI;
@@ -522,7 +522,7 @@ function toLineChange({ original, modified }: DetailedLineRangeMapping): ILineCh
 	return { originalStart: original.startLineNumber, originalEnd: original.endLineNumberExclusive, modifiedStart: modified.startLineNumber, modifiedEnd: modified.endLineNumberExclusive };
 }
 
-/** Git compares with what is staged; the core view shows everything since the last commit. */
+/** Git compares with what is staged; the class view shows everything since the last commit. */
 function ofLastCommit(original: URI): URI {
 	if (original.scheme !== 'git') {
 		return original;

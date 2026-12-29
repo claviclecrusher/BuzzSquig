@@ -21,9 +21,9 @@ export const enum CoreViewCommandId {
 	PreviousChange = 'coreView.previousChange',
 }
 
-export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the core view is the active editor"));
-/** Set around the code editors in the core view. */
-export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the core view"));
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the class view is the active editor"));
+/** Set around the code editors in the class view. */
+export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the class view"));
 export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));
 
 // --- the symbol map
