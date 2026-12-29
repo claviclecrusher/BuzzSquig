@@ -393,7 +393,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.answered('The plan is saved.');
 		const answers = (await requests()).at(-2)!.messages.at(-1)!.content as { content?: string }[];
 		check(answers.map(({ content }) => content), ['The user\'s answer: Leave it', 'The user\'s answer: A full stop'], 'the answers arrived');
-		const plan = await chat.locator('.step .file', { hasText: '.agent/tmp/plan_' }).innerText();
+		const plan = await chat.locator('.step .file', { hasText: '.nazar/tmp/plan_' }).innerText();
 		check(read(plan), '# Greet with Hi\n', 'the plan is on the disk');
 		await assistant.picture('plan-saved');
 		await assistant.send('Carry out the plan', 'auto');

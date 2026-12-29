@@ -178,7 +178,7 @@ async function lookingAround() {
 	]);
 }
 
-/** The map of classes: with the message, by the tool, in `.agent` and for the structure view. */
+/** The map of classes: with the message, by the tool, in `.nazar` and for the structure view. */
 async function symbolMap() {
 	const write = (/** @type {string} */ relative, /** @type {string} */ content) => vscode.workspace.fs.writeFile(file(relative), new TextEncoder().encode(content));
 	const git = (/** @type {string[]} */ ...args) => execFileSync('git', args, { cwd: file('').fsPath, encoding: 'utf8' });
@@ -200,12 +200,12 @@ async function symbolMap() {
 		],
 	});
 
-	await until(() => exists(file('.agent/symbols/shapes.md')).then(async found => found && (await onDisk('.agent/symbols/shapes.md')).includes('c0 <|-- c1')));
+	await until(() => exists(file('.nazar/symbols/shapes.md')).then(async found => found && (await onDisk('.nazar/symbols/shapes.md')).includes('c0 <|-- c1')));
 	assert.deepStrictEqual({
-		folder: (await vscode.workspace.fs.readDirectory(file('.agent'))).map(([name]) => name).sort(),
+		folder: (await vscode.workspace.fs.readDirectory(file('.nazar'))).map(([name]) => name).sort(),
 		// Nothing of it is offered for a commit, but what else is put there is.
-		status: git('status', '--porcelain', '--untracked-files=all').includes('.agent'),
-		core: (await write('.agent/core.json', '{}'), git('status', '--porcelain', '--untracked-files=all').includes('.agent/core.json')),
+		status: git('status', '--porcelain', '--untracked-files=all').includes('.nazar'),
+		core: (await write('.nazar/core.json', '{}'), git('status', '--porcelain', '--untracked-files=all').includes('.nazar/core.json')),
 	}, { folder: ['.gitignore', 'symbols'], status: false, core: true });
 
 	/** @type {any[]} */
@@ -226,14 +226,14 @@ async function symbolMap() {
 		await write('shapes/base.py', 'class Form:\n    pass\n');
 		await until(async () => told.length >= 2);
 		assert.deepStrictEqual(told.map(({ uri, symbols }) => `${vscode.workspace.asRelativePath(uri)} ${symbols[0].name} ${symbols[0].bases?.[0].target}`).sort(), ['shapes/base.py Form undefined', 'shapes/round.py Circle undefined']);
-		await until(async () => (await onDisk('.agent/symbols/shapes.md')).includes('**Form**'));
+		await until(async () => (await onDisk('.nazar/symbols/shapes.md')).includes('**Form**'));
 		told.length = 0;
 		await vscode.workspace.fs.delete(file('shapes'), { recursive: true });
-		await until(async () => told.length >= 2 && !await exists(file('.agent/symbols/shapes.md')));
+		await until(async () => told.length >= 2 && !await exists(file('.nazar/symbols/shapes.md')));
 		assert.deepStrictEqual(told.map(({ symbols }) => symbols), [undefined, undefined]);
 	} finally {
 		view.dispose();
-		await vscode.workspace.fs.delete(file('.agent'), { recursive: true });
+		await vscode.workspace.fs.delete(file('.nazar'), { recursive: true });
 	}
 }
 
@@ -602,26 +602,26 @@ async function askMode() {
 }
 
 async function planMode() {
-	const files = async () => (await vscode.workspace.fs.readDirectory(file('.agent/tmp'))).map(([name]) => name).sort();
+	const files = async () => (await vscode.workspace.fs.readDirectory(file('.nazar/tmp'))).map(([name]) => name).sort();
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const { done } = await sendAndArrive('Plan the greeting', 'plan');
 	await answerQuestion('Hi');
 	await answerQuestion('Only my friends');
 	await done;
 	const requests = await log('/log/claude');
-	const plan = `.agent/tmp/${(await files())[1]}`;
+	const plan = `.nazar/tmp/${(await files())[1]}`;
 	const second = plan.replace('.md', '_2.md');
 	const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: file('').fsPath, encoding: 'utf8' });
 	assert.deepStrictEqual({
 		tools: requests.at(-1).tools.map((/** @type {any} */ tool) => tool.name).slice(5),
 		answers: lastResults(requests.slice(0, -3)).slice(1),
 		saved: requests.slice(-3).flatMap((/** @type {any} */ request) => lastResults([request])),
-		name: /^\.agent\/tmp\/plan_\d{4}-\d\d-\d\d\.md$/.test(plan),
+		name: /^\.nazar\/tmp\/plan_\d{4}-\d\d-\d\d\.md$/.test(plan),
 		plan: await onDisk(plan),
 		second: await onDisk(second),
 		pending: await pending(),
 		sneaky: await exists(file('sneaky.js')),
-		status: status.includes('.agent/tmp'),
+		status: status.includes('.nazar/tmp'),
 	}, {
 		tools: ['ask_user', 'save_plan', 'check_command'],
 		answers: ['The user\'s answer: Hi', 'The user\'s answer: Only my friends', 'Invalid input: "options" must be a list of objects with the texts "label", "detail"', unknown('create_file')],
@@ -671,9 +671,9 @@ async function planMode() {
 
 async function runMode() {
 	const isWindows = process.platform === 'win32';
-	await vscode.workspace.fs.createDirectory(file('.agent/tmp'));
+	await vscode.workspace.fs.createDirectory(file('.nazar/tmp'));
 	if (!isWindows) {
-		symlinkSync('../../src', file('.agent/tmp/linked').fsPath);
+		symlinkSync('../../src', file('.nazar/tmp/linked').fsPath);
 	}
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const { done } = await sendAndArrive('Try a script', 'run');
@@ -683,16 +683,16 @@ async function runMode() {
 	const app = await onDisk('src/app.js');
 	assert.deepStrictEqual({ results: results.filter((_, /** @type {number} */ index) => !isWindows || index !== 2), app, pending: await pending() }, {
 		results: [
-			'Wrote .agent/tmp/try.js.',
-			'name has to be a file within .agent/tmp. In this mode no other files can be written.',
-			...(isWindows ? [] : ['Tool failed: .agent/tmp/linked/app.js cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.']),
+			'Wrote .nazar/tmp/try.js.',
+			'name has to be a file within .nazar/tmp. In this mode no other files can be written.',
+			...(isWindows ? [] : ['Tool failed: .nazar/tmp/linked/app.js cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.']),
 			unknown('propose_edit'),
 			'Exit code 0.\ntried',
 		],
 		app: original,
 		pending: [],
 	});
-	await vscode.workspace.fs.delete(file('.agent'), { recursive: true });
+	await vscode.workspace.fs.delete(file('.nazar'), { recursive: true });
 }
 
 async function inlineEdit() {

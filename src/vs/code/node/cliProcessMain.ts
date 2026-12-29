@@ -20,6 +20,7 @@ import { ConfigurationService } from '../../platform/configuration/common/config
 import { IDownloadService } from '../../platform/download/common/download.js';
 import { DownloadService } from '../../platform/download/common/downloadService.js';
 import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
+import { moveDataFromOldName } from '../../platform/environment/node/renamedData.js';
 import { INativeEnvironmentService } from '../../platform/environment/common/environment.js';
 import { NativeEnvironmentService } from '../../platform/environment/node/environmentService.js';
 import { ExtensionGalleryServiceWithNoStorageService } from '../../platform/extensionManagement/common/extensionGalleryService.js';
@@ -355,6 +356,8 @@ class CliMain extends Disposable {
 }
 
 export async function main(argv: NativeParsedArgs): Promise<void> {
+	moveDataFromOldName(argv, product);
+
 	const cliMain = new CliMain(argv);
 
 	try {

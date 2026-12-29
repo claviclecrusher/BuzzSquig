@@ -6,7 +6,7 @@
 // The code the user marked as important, and which uncommitted lines are the user's own.
 
 /** Where the marks of a workspace folder are kept, relative to it. */
-export const coreMarksPath = '.agent/core.json';
+export const coreMarksPath = '.nazar/core.json';
 
 export interface ICoreMark {
 	readonly id: string;

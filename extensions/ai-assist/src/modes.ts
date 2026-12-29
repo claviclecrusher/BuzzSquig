@@ -63,9 +63,9 @@ export function isRiskyCommand(command: string): boolean {
 		});
 }
 
-/** The path below `.agent/tmp` that `name` means, and undefined when it leads elsewhere. */
+/** The path below `.nazar/tmp` that `name` means, and undefined when it leads elsewhere. */
 export function tempPath(name: string): string | undefined {
-	const parts = name.trim().replace(/\\/g, '/').replace(/^(?:\.\/)?\.agent\/tmp\//, '').split('/').filter(part => part && part !== '.');
+	const parts = name.trim().replace(/\\/g, '/').replace(/^(?:\.\/)?\.nazar\/tmp\//, '').split('/').filter(part => part && part !== '.');
 	return !parts.length || /^\s*(?:[\\/]|[a-zA-Z]:)/.test(name) || /[\\/]\s*$/.test(name) || parts.includes('..') ? undefined : parts.join('/');
 }
 

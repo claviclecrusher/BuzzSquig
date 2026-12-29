@@ -377,7 +377,7 @@ async function transferServer(
     onProgress: (message: string) => void
 ): Promise<void> {
     const url = await resolveServerDownloadUrl(installOptions, request);
-    const localPath = path.join(os.tmpdir(), `buzzsquig-server-${installOptions.id}.tar.gz`);
+    const localPath = path.join(os.tmpdir(), `nazar-server-${installOptions.id}.tar.gz`);
     try {
         logger.info(`The host cannot download the server. Downloading ${url} on this computer`);
         onProgress('Downloading its editor part on this computer...');

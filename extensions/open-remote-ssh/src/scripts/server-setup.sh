@@ -129,7 +129,7 @@ validate_installed_commit() {
 
 # One lock for each user: another user can't open a lock file that is not theirs. Not in the home folder,
 # where file locks may not work (NFS).
-LOCKFILE="$TMP_DIR/buzzsquig-server-install-$(id -u).lock"
+LOCKFILE="$TMP_DIR/nazar-server-install-$(id -u).lock"
 
 if command -v flock >/dev/null 2>&1; then
   # Automatic file descriptor allocation ({FD}) requires bash >= 4.1,
@@ -180,6 +180,11 @@ if [[ -z $OS_RELEASE_ID ]]; then
   if [[ -z $OS_RELEASE_ID ]]; then
     OS_RELEASE_ID="unknown"
   fi
+fi
+
+# Until December 2026 the server was called buzzsquig-server. Its settings and extensions are taken over once.
+if [[ "$SERVER_DATA_DIR" == "$HOME/.nazar-server" && -d "$HOME/.buzzsquig-server" && ! -e "$SERVER_DATA_DIR" ]]; then
+  mv "$HOME/.buzzsquig-server" "$SERVER_DATA_DIR" || echo "Warning: could not move $HOME/.buzzsquig-server to $SERVER_DATA_DIR"
 fi
 
 # Create installation folder

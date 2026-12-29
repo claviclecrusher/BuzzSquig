@@ -17,8 +17,8 @@ suite('getUpdateFromRelease', () => {
 		tag_name: `build-${newCommit}`,
 		created_at: '2026-12-29T00:30:00Z',
 		assets: [
-			{ name: 'buzzsquig-server-linux-x64.tar.gz', browser_download_url: 'https://example.com/server', digest: `sha256:${'1'.repeat(64)}` },
-			{ name: 'BuzzSquigUserSetup-x64-1.151.1.exe', browser_download_url: 'https://example.com/setup', digest: `sha256:${'2'.repeat(64)}` },
+			{ name: 'nazar-server-linux-x64.tar.gz', browser_download_url: 'https://example.com/server', digest: `sha256:${'1'.repeat(64)}` },
+			{ name: 'NazarUserSetup-x64-1.151.1.exe', browser_download_url: 'https://example.com/setup', digest: `sha256:${'2'.repeat(64)}` },
 		]
 	};
 

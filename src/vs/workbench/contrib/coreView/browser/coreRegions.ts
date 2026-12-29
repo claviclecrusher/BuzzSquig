@@ -182,7 +182,7 @@ export class CoreRegions extends Disposable {
 
 	private _isOwnFolder(uri: URI): boolean {
 		const folder = this._workspaceService.getWorkspaceFolder(uri);
-		return !!folder && isEqualOrParent(uri, joinPath(folder.uri, '.agent'));
+		return !!folder && isEqualOrParent(uri, joinPath(folder.uri, '.nazar'));
 	}
 
 	private _doUpdateFiles(): void {

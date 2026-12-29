@@ -1330,7 +1330,7 @@
             "localization": {
                 "description": {
                     "key": "updateMode",
-                    "value": "Configure whether BuzzSquig looks for a newer version. Versions are fetched from its releases on GitHub."
+                    "value": "Configure whether Nazar looks for a newer version. Versions are fetched from its releases on GitHub."
                 },
                 "enumDescriptions": [
                     {

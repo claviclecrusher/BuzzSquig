@@ -1,6 +1,6 @@
 # AI Assist
 
-The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, OpenAI, a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp), or Claude Code on your own server through the Connector, with your own keys; nothing goes through a third-party service.
+The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenAI, a local OpenAI-compatible server (Ollama, LM Studio, llama.cpp), or Claude Code on your own server through the Connector, with your own keys; nothing goes through a third-party service.
 
 ## Features
 
@@ -11,17 +11,17 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
   | **Ask** | no | no | Answers, and highlights the related places in yellow |
   | **Plan** | no | no | Checks the request against the code, points out what you misunderstand, and lets you decide what is open |
   | **Edit** | proposes | no | You accept or reject each change |
-  | **Run** | no | after your approval | Runs what you ask for. Scripts it needs are temporary files in `.agent/tmp` |
+  | **Run** | no | after your approval | Runs what you ask for. Scripts it needs are temporary files in `.nazar/tmp` |
   | **Auto** | at once | at once | Changes, runs and repeats until the task is done. The changes stay marked, so you can accept or reject them afterwards |
 
   - The assistant gets only the tools of the mode, so it cannot do more than the mode allows. One thing is only an instruction to it: in Run mode, that a command you approve does not change the code of the project.
   - A message sent while the assistant works in another mode waits for the end of that answer.
-  - **Plan** shows each open point with buttons for the options and a field for an answer of your own. What was decided is saved in `.agent/tmp/plan_<date>.md` and updated as you decide more; a second plan on the same day gets `_2`. To carry it out, switch to Edit or Auto and ask for it.
+  - **Plan** shows each open point with buttons for the options and a field for an answer of your own. What was decided is saved in `.nazar/tmp/plan_<date>.md` and updated as you decide more; a second plan on the same day gets `_2`. To carry it out, switch to Edit or Auto and ask for it.
   - **Auto** asks before commands that could delete, end or publish something, such as `rm`, `git push` or `sudo`. It recognizes them by the words in the command, so it misses, for example, a script that deletes files. It also asks before the changes listed under "Files that need your word". It stops after `aiAssist.chat.maxToolRounds` rounds, and **Continue** lets it go on.
-  - `.agent/tmp` is ignored by git. Nothing in it is deleted by itself.
+  - `.nazar/tmp` is ignored by git. Nothing in it is deleted by itself.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
-  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.agent` folder](#the-agent-folder).
+  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-agent-folder).
   - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
@@ -74,9 +74,9 @@ The built-in AI assistant of BuzzSquig, a fork of VS Code. It talks to Claude, O
 
 The extension turns off the built-in Copilot features by default (`chat.disableAIFeatures`). Set that to `false` to have both.
 
-### The `.agent` folder
+### The `.nazar` folder
 
-The first message in a project creates `.agent` in it, for what the assistant can refer to:
+The first message in a project creates `.nazar` in it, for what the assistant can refer to:
 
 | File | Content | In git |
 |---|---|---|
@@ -84,7 +84,9 @@ The first message in a project creates `.agent` in it, for what the assistant ca
 | `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
 
-The symbol files are left out of git because they change with nearly every edit and can be made again at any time. Whatever else is put into `.agent` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
+Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay.
+
+The symbol files are left out of git because they change with nearly every edit and can be made again at any time. Whatever else is put into `.nazar` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
 
 It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, except what the project ignores, files over 1 MB and notebooks. Classes are matched by name, in Python with the help of the imports. When several classes fit, or a class is made while the program runs, the relation shows the name without a target.
 
@@ -96,7 +98,7 @@ The structure view shows the project as blocks: folders, the files in them, and 
 - **Calls.** An arrow joins the calls between two blocks next to each other and says in how many places they are. Click a class or a function to see its calls one by one, from function to function and across files; `Esc` ends that. A double click, or the button at the right of the name, opens the code.
 - **Which calls are known.** Only those that the code itself makes certain, such as `self.split(x)`, a function that the file imports, or a method of a class that a field holds. In Python, calling such a field (`self.attn(x)`) counts as a call of `forward`. Calls of objects in variables, parameters and lists are left out.
 - **Class Relations** adds lines for what a class holds (diamond) and extends (triangle), between classes that are shown.
-- **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.agent/core.json`, which git does not ignore, and move along when the code is edited in the editor.
+- **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.nazar/core.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
 - **Uncommitted changes** of your own are shown until they are committed. The code of a new file is shown once it is added to git (`git add`). AI changes you accepted do not count as your own.
 - The code in the blocks can be edited and saved with `Ctrl+S`.
@@ -128,7 +130,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI, local servers and the Connector through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
-- `src/symbolMap.ts` keeps the symbol map and writes `.agent`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
+- `src/symbolMap.ts` keeps the symbol map and writes `.nazar`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.

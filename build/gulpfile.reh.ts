@@ -358,7 +358,7 @@ function packageTask(type: string, platform: string, arch: string, sourceFolderN
 			.pipe(util.cleanNodeModules(path.join(import.meta.dirname, '.moduleignore')))
 			.pipe(util.cleanNodeModules(path.join(import.meta.dirname, `.moduleignore.${process.platform}`)));
 		const deps = cleanedDeps
-			// BuzzSquig ships without the Copilot runtime: only the SDK's JavaScript stays, which the server
+			// Nazar ships without the Copilot runtime: only the SDK's JavaScript stays, which the server
 			// bundle imports when it starts, without the platform packages that hold the runtime.
 			.pipe(filter(['**', '!**/node_modules/@microsoft/copilot-sdk-*/**'], { dot: true }))
 			.pipe(filter(getCopilotExcludeFilter(platform, arch)))

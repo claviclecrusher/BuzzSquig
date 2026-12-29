@@ -51,7 +51,7 @@ interface IAvailableUpdate {
 
 const RELAUNCH_ARGUMENTS_FILE_PREFIX = 'relaunch-args-';
 
-/** Stands for the product quality, which BuzzSquig does not have, in the update mode and in file names. */
+/** Stands for the product quality, which Nazar does not have, in the update mode and in file names. */
 const RELEASE_QUALITY = 'release';
 
 export class Win32UpdateService extends AbstractUpdateService implements IRelaunchHandler {

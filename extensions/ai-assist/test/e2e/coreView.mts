@@ -173,6 +173,9 @@ for (const [name, text] of Object.entries(files)) {
 git('init', '-q');
 git('add', '.');
 git('commit', '-q', '-m', 'Start');
+// A mark from before December 2026, when the folder was called .agent, next to a file of another tool
+write('.agent/core.json', JSON.stringify({ version: 1, marks: [{ path: 'data.py', startLine: 1, endLine: 1, firstLine: '', lastLine: '', note: 'Old mark' }] }));
+write('.agent/rules/style.md', 'of another tool');
 const lineOf = (name: string, text: string) => read(name)!.split('\n').findIndex(line => line.includes(text)) + 1;
 
 const attention = lineOf('model.py', 'att = (q @');
@@ -281,6 +284,15 @@ async function command(name: string): Promise<void> {
 const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
 
 const steps: Record<string, () => Promise<void>> = {
+	async 'take over the mark in .agent'() {
+		await editor.until('the mark is in .nazar', async () => read('.nazar/core.json')?.includes('Old mark') === true, 2 * soon);
+		check([read('.agent/core.json'), read('.agent/rules/style.md')], [undefined, 'of another tool'], 'only what belongs to the editor was moved');
+		await open('data.py');
+		await editor.until('and shown', async () => await page.locator('.core-view-mark-line').count() === 1, soon);
+		await page.keyboard.press('Control+KeyW');
+		write('.nazar/core.json', JSON.stringify({ version: 1, marks: [] }));
+		await sleep(1500);
+	},
 	async 'switch to the structure view and back'() {
 		await open('model.py', lineOf('model.py', 'class Block'));
 		await page.locator('.editor-actions .codicon-core-view-icon').click();
@@ -338,7 +350,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Shift+ArrowDown');
 		await page.keyboard.press('Shift+End');
 		await command('Mark as Important Code');
-		await editor.until('the mark is saved', async () => JSON.parse(read('.agent/core.json')!).marks[0].endLine === attention + 1, soon);
+		await editor.until('the mark is saved', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 1, soon);
 		await editor.until('and shown in the editor', async () => await page.locator('.core-view-mark-line').count() === 2, soon);
 		await page.keyboard.press('Alt+KeyQ');
 		await shows(everything);
@@ -361,7 +373,7 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await region.evaluate(node => node.classList.contains('is-dirty')), true, 'it is shown as not saved');
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('saved', async () => read('model.py')!.includes('att.softmax(dim=-1)\n        att = att + 1\n'), soon);
-		await editor.until('the mark moved along', async () => JSON.parse(read('.agent/core.json')!).marks[0].endLine === attention + 2, soon);
+		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/core.json')!).marks[0].endLine === attention + 2, soon);
 		await editor.until('it counts as uncommitted', async () => await region.locator('.tag.own').count() === 1, 2 * soon);
 		await picture('4-edited');
 	},
@@ -393,7 +405,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await question.getByRole('button', { name: 'Mark', exact: true }).click();
 		await editor.until('the second place is asked for', async () => (await (await chat()).locator('.step.waiting').innerText()).includes('Imports'), 2 * soon);
 		await question.getByRole('button', { name: 'Skip' }).click();
-		await editor.until('only the first is marked', async () => JSON.stringify(JSON.parse(read('.agent/core.json')!).marks.map((mark: { note?: string }) => mark.note)) === '["Attention score"]', soon);
+		await editor.until('only the first is marked', async () => JSON.stringify(JSON.parse(read('.nazar/core.json')!).marks.map((mark: { note?: string }) => mark.note)) === '["Attention score"]', soon);
 		await block('CausalSelfAttention').locator('.core-region-header .note', { hasText: 'Attention score' }).waitFor();
 	},
 	async 'the own changes go with the commit'() {
@@ -415,14 +427,14 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
-		await editor.until('nothing is marked', async () => JSON.parse(read('.agent/core.json')!).marks.length === 0, soon);
+		await editor.until('nothing is marked', async () => JSON.parse(read('.nazar/core.json')!).marks.length === 0, soon);
 		await block('GPT').locator('.core-block-header .name').dblclick();
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('at the class', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class GPT')}`), soon);
 	},
 	async 'add and exclude important code in the editor'() {
 		const bar = page.locator('.core-marks-bar');
-		const marks = () => JSON.parse(read('.agent/core.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
+		const marks = () => JSON.parse(read('.nazar/core.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
 		const are = (what: string, expected: string[]) => editor.until(what, async () => JSON.stringify(marks()) === JSON.stringify(expected), soon);
 		await page.locator('.editor-actions .codicon-star-empty').click();
 		await bar.waitFor();

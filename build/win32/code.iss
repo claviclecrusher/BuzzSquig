@@ -8,11 +8,12 @@
 AppId={#AppId}
 AppName={#NameLong}
 AppVerName={#NameVersion}
-AppPublisher=BuzzSquig contributors
+AppPublisher=Nazar contributors
 AppPublisherURL=https://github.com/claviclecrusher/BuzzSquig
 AppSupportURL=https://github.com/claviclecrusher/BuzzSquig
 AppUpdatesURL=https://github.com/claviclecrusher/BuzzSquig
 DefaultGroupName={#NameLong}
+UsePreviousGroup=no
 AllowNoIcons=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=VSCodeSetup
@@ -75,6 +76,15 @@ Type: filesandordirs; Name: "{app}\{#VersionedResourcesFolder}\resources\app\nod
 Type: files; Name: "{app}\{#VersionedResourcesFolder}\resources\app\node_modules.asar"; Check: IsNotBackgroundUpdate
 Type: files; Name: "{app}\{#VersionedResourcesFolder}\resources\app\Credits_45.0.2454.85.html"; Check: IsNotBackgroundUpdate
 
+; Until December 2026 the application was called BuzzSquig. It keeps its AppId, so the setup updates that installation in its folder.
+Type: files; Name: "{app}\BuzzSquig.exe"
+Type: files; Name: "{app}\BuzzSquig.VisualElementsManifest.xml"
+Type: files; Name: "{app}\bin\buzzsquig"
+Type: files; Name: "{app}\bin\buzzsquig.cmd"
+Type: files; Name: "{autoprograms}\BuzzSquig\BuzzSquig.lnk"
+Type: dirifempty; Name: "{autoprograms}\BuzzSquig"
+Type: files; Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\BuzzSquig.lnk"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_"
 Type: filesandordirs; Name: "{app}\bin"
@@ -120,6 +130,8 @@ Source: "appx\{#AppxPackageDll}"; DestDir: "{code:GetDestDir}\{#VersionedResourc
 [Icons]
 Name: "{group}\{#NameLong}"; Filename: "{app}\{#ExeBasename}.exe"; AppUserModelID: "{#AppUserId}"; Check: ShouldUpdateShortcut(ExpandConstant('{group}\{#NameLong}.lnk'))
 Name: "{autodesktop}\{#NameLong}"; Filename: "{app}\{#ExeBasename}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"; Check: ShouldUpdateShortcut(ExpandConstant('{autodesktop}\{#NameLong}.lnk'))
+; An update does not select the task, so the shortcut of BuzzSquig is replaced here. CurStepChanged deletes the old one.
+Name: "{autodesktop}\{#NameLong}"; Filename: "{app}\{#ExeBasename}.exe"; AppUserModelID: "{#AppUserId}"; Check: HasBuzzSquigDesktopIcon
 Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#NameLong}"; Filename: "{app}\{#ExeBasename}.exe"; Tasks: quicklaunchicon; AppUserModelID: "{#AppUserId}"; Check: ShouldUpdateShortcut(ExpandConstant('{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#NameLong}.lnk'))
 
 [Run]
@@ -1311,6 +1323,9 @@ Root: {#EnvironmentRootKey}; Subkey: "{#EnvironmentKey}"; ValueType: expandsz; V
 
 ; App Paths - allows running code from Explorer address bar
 Root: {#EnvironmentRootKey}; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ApplicationName}.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ExeBasename}.exe"; Flags: uninsdeletekey
+; The entries of BuzzSquig, which would start a file that is gone. The others have the same names as before (RegValueName).
+Root: {#EnvironmentRootKey}; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\buzzsquig.exe"; ValueType: none; Flags: deletekey
+Root: {#SoftwareClassesRootKey}; Subkey: "Software\Classes\Applications\BuzzSquig.exe"; ValueType: none; Flags: deletekey
 ; Remove the "Path" value previously written here; ShellExecute appends it to the launched process PATH, polluting the env. Default value above is enough to resolve `code` from Explorer/Run.
 Root: {#EnvironmentRootKey}; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ApplicationName}.exe"; ValueType: none; ValueName: "Path"; Flags: deletevalue
 
@@ -1541,6 +1556,11 @@ begin
   Result := not (IsBackgroundUpdate() and FileExists(Path));
 end;
 
+function HasBuzzSquigDesktopIcon(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{autodesktop}\BuzzSquig.lnk'));
+end;
+
 // Check if VS Code created a cancel file to signal that the update should be aborted
 function CancelFileExists(): Boolean;
 begin
@@ -1644,7 +1664,8 @@ begin
   if IsBackgroundUpdate() then
     Result := ''
   else
-    Result := '{#AppMutex}';
+    // The second is of BuzzSquig, which this setup updates
+    Result := '{#AppMutex},buzzsquig';
 end;
 
 function GetSetupMutex(Value: string): string;
@@ -1825,6 +1846,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     LogContextMenuInstallState();
+    DeleteFile(ExpandConstant('{autodesktop}\BuzzSquig.lnk'));
 
 #ifdef AppxPackageName
     // Remove the appx package when user has forced Windows 10 context menus via
