@@ -1,0 +1,142 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import './media/coreView.css';
+import { $, append, Dimension, getWindow, isHTMLElement, reset, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
+import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { CoreRegions, ICoreRegion } from './coreRegions.js';
+
+/** What the structure view and the algorithm view have in common: a bar over a part that scrolls, with code editors that are only there while they are visible. */
+export abstract class ProjectViewPane<TView extends IDisposable> extends EditorPane {
+
+	protected _root!: HTMLElement;
+	protected _toolbar!: HTMLElement;
+	protected _message!: HTMLElement;
+	protected _scroller!: HTMLElement;
+	/** For lists and hovers of the code editors, which would be cut off or misplaced in the part that scrolls. */
+	protected _overflow!: HTMLElement;
+
+	protected readonly _data = this._register(new MutableDisposable<DisposableStore>());
+	protected _regions: CoreRegions | undefined;
+	protected readonly _views = this._register(new DisposableMap<string, TView>());
+	/** How high the code editor of each region wants to be. */
+	protected readonly _heights = new Map<string, number>();
+	protected _dimension = new Dimension(0, 0);
+	private readonly _toolbarStore = this._register(new DisposableStore());
+	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
+	private _needsUpdate = false;
+
+	constructor(
+		id: string,
+		group: IEditorGroup,
+		telemetryService: ITelemetryService,
+		themeService: IThemeService,
+		storageService: IStorageService,
+		private readonly _editorService: IEditorService,
+	) {
+		super(id, group, telemetryService, themeService, storageService);
+	}
+
+	/** Goes to the next or previous AI change. */
+	abstract goToChange(direction: 'next' | 'previous'): void;
+
+	/** Computes from the data where everything is. */
+	protected abstract _update(): void;
+
+	/** Draws what is visible. */
+	protected abstract _render(): void;
+
+	protected _createParts(parent: HTMLElement, label: string): void {
+		this._root = append(parent, $('.core-view', { tabindex: '-1' }));
+		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': label }));
+		this._scroller = append(this._root, $('.core-view-scroller'));
+		this._message = append(this._root, $('.core-view-message'));
+		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
+	}
+
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+		if (visible) {
+			this._schedule();
+		}
+	}
+
+	override dispose(): void {
+		// The code editors go before the texts they show.
+		this._views.clearAndDisposeAll();
+		super.dispose();
+	}
+
+	override focus(): void {
+		super.focus();
+		this._root.focus();
+	}
+
+	override layout(dimension: Dimension): void {
+		this._dimension = dimension;
+		this._root.style.width = `${dimension.width}px`;
+		this._root.style.height = `${dimension.height}px`;
+		this._schedule();
+	}
+
+	protected _openCode(uri: URI, line: number): void {
+		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
+		this._editorService.openEditor({ resource: uri, options }, this.group);
+	}
+
+	/** Updates and draws with the next frame. */
+	protected _schedule(): void {
+		this._needsUpdate = true;
+		this._scheduleRender();
+	}
+
+	protected _scheduleRender(): void {
+		if (!this._frame.value && this._root && this.isVisible()) {
+			this._frame.value = scheduleAtNextAnimationFrame(getWindow(this._root), () => {
+				this._frame.clear();
+				if (this._needsUpdate) {
+					this._needsUpdate = false;
+					this._update();
+				}
+				this._render();
+			});
+		}
+	}
+
+	protected _setEditorHeight(id: string, height: number): void {
+		if (this._heights.get(id) !== height) {
+			this._heights.set(id, height);
+			this._schedule();
+		}
+	}
+
+	protected _forgetHeightsExcept(regions: readonly ICoreRegion[]): void {
+		const ids = new Set(regions.map(region => region.id));
+		for (const id of [...this._heights.keys()]) {
+			if (!ids.has(id)) {
+				this._heights.delete(id);
+			}
+		}
+	}
+
+	/** Fills the bar anew. A button in it that had the focus is gone then, so the view gets it. */
+	protected _fillToolbar(fill: (store: DisposableStore) => void): void {
+		const active = this._root.ownerDocument.activeElement;
+		const hadFocus = isHTMLElement(active) && this._toolbar.contains(active);
+		this._toolbarStore.clear();
+		reset(this._toolbar);
+		fill(this._toolbarStore);
+		if (hadFocus) {
+			this._root.focus();
+		}
+	}
+}
