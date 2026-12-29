@@ -92,7 +92,7 @@
 
 .core-view-switch .core-button {
 	height: 20px;
-	padding: 0 10px;
+	padding: 0 7px;
 }
 
 .core-view-switch .core-button[aria-pressed="true"] {
