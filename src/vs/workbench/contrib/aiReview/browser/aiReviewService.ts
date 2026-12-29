@@ -7,12 +7,11 @@ import { raceTimeout, RunOnceScheduler, SequencerByKey, timeout } from '../../..
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
-import { distinct, equals } from '../../../../base/common/arrays.js';
+import { distinct } from '../../../../base/common/arrays.js';
 import { isWeb } from '../../../../base/common/platform.js';
-import { LcsDiff } from '../../../../base/common/diff/diff.js';
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -33,13 +32,11 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
 import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewCellState, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewNewCell, IAiReviewReason, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
-import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.js';
-import { NotebookCellTextModel } from '../../notebook/common/model/notebookCellTextModel.js';
 import { NotebookTextModel } from '../../notebook/common/model/notebookTextModel.js';
-import { NotebookCellsChangeType } from '../../notebook/common/notebookCommon.js';
+import { AiReviewCells, IPendingState } from './aiReviewCells.js';
 import { AiReviewFile } from './aiReviewFile.js';
 import { AiReviewNotebooks } from './aiReviewNotebooks.js';
-import { IReviewedText, join, pieces, rangesOf, withEol, withText } from './aiReviewText.js';
+import { normalizeEol, withEol } from './aiReviewText.js';
 
 const storageKey = 'aiReview.pending';
 
@@ -57,24 +54,6 @@ interface IStoredFile {
 	readonly cell?: IAiReviewCellState;
 }
 
-/** What waits for review in a file or cell that gets followed. */
-interface IPendingState {
-	readonly original: string;
-	readonly isNew: boolean;
-	readonly isEdited?: boolean;
-	readonly isRemoved?: boolean;
-	readonly edit?: ISerializedStringEdit;
-	readonly reasons?: readonly IAiReviewReason[];
-}
-
-/** What waits for review in a cell that is not followed at the moment. Its line breaks are all `\n`. */
-interface IWaitingCell extends IReviewedText {
-	readonly isEdited: boolean;
-	readonly isRemoved: boolean;
-	readonly by: string;
-	readonly reasons?: readonly IAiReviewReason[];
-}
-
 /** A file under review with what keeps it alive. */
 class TrackedFile extends Disposable {
 
@@ -86,7 +65,18 @@ class TrackedFile extends Disposable {
 	) {
 		super();
 		this._reference = reference;
+		this._register(toDisposable(() => disposeWhenClosed(file.original)));
 		this._register(file);
+		this._register(toDisposable(() => this.release()));
+	}
+
+	/** Has `disposable` as long as the file is followed. */
+	keep(disposable: IDisposable): void {
+		if (this._store.isDisposed) {
+			disposable.dispose();
+		} else {
+			this._register(disposable);
+		}
 	}
 
 	get isHeld(): boolean {
@@ -105,11 +95,6 @@ class TrackedFile extends Disposable {
 		this._reference = undefined;
 		reference?.dispose();
 	}
-
-	override dispose(): void {
-		super.dispose();
-		this.release();
-	}
 }
 
 /** The text of `hunks`, before the decision about them. */
@@ -127,7 +112,6 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private readonly _onDidAccept = this._register(new Emitter<IAiReviewAccepted>());
 	readonly onDidAccept = this._onDidAccept.event;
 
-	private readonly _stores = new Map<TrackedFile, IDisposable>();
 	private readonly _tracked = observableValue<readonly TrackedFile[]>(this, []);
 
 	readonly pendingFiles: IObservable<readonly AiReviewFile[]> = derived(this, reader => {
@@ -149,8 +133,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private readonly _notebooks: AiReviewNotebooks;
 	/** Notebooks the AI created. Rejecting them deletes them. */
 	private readonly _newNotebooks = new ResourceSet();
-	/** Listeners to the notebooks with cells that are followed. */
-	private readonly _notebookListeners = new Map<NotebookTextModel, IDisposable>();
+	private readonly _cells: AiReviewCells;
 
 	/** Work on one file at a time. */
 	private readonly _sequencer = new SequencerByKey<string>();
@@ -182,6 +165,14 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	) {
 		super();
 		this._notebooks = this._instantiationService.createInstance(AiReviewNotebooks);
+		this._cells = this._register(new AiReviewCells(this._notebooks, {
+			isOwnChange: () => this._isOwnChange,
+			getFile: uri => this.getFile(uri),
+			track: async (uri, by, from) => (await this._track(uri, by, from)).file,
+			untrack: uri => this._untrack(uri),
+			work: (uri, task) => this._work(uri, task),
+			save: uri => this._saveUnless(false, uri),
+		}));
 		this._register(this._textModelService.registerTextModelContentProvider(aiReviewOriginalScheme, this));
 		this._register(this._workingCopyFileService.onDidRunWorkingCopyFileOperation(event => event.waitUntil(this._onDidRunFileOperation(event))));
 		this._register(this._fileService.onDidFilesChange(event => this._onDidFilesChange(event)));
@@ -216,9 +207,6 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		super.dispose();
 		for (const { file } of this._tracked.get()) {
 			this._untrack(file.uri);
-		}
-		for (const listener of this._notebookListeners.values()) {
-			listener.dispose();
 		}
 	}
 
@@ -760,11 +748,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			from ??= waiting;
 		}
 
-		const store = new DisposableStore();
 		const modified = reference.object.textEditorModel;
 		const originalUri = uri.with({ scheme: aiReviewOriginalScheme, authority: '', query: String(++this._lastOriginalId), fragment: '' });
 		const original = this._modelService.createModel(from?.original ?? modified.getValue(), this._languageService.createById(modified.getLanguageId()), originalUri);
-		store.add(toDisposable(() => disposeWhenClosed(original)));
 		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, from?.isNew ?? false, by);
 		if (from?.isEdited) {
 			file.markEdited();
@@ -786,13 +772,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			file.setReasons(from.reasons);
 		}
 		const tracked = new TrackedFile(file, reference);
-		store.add(tracked);
-		this._listenToNotebook(uri);
-		store.add(modified.onDidChangeLanguage(() => original.setLanguage(modified.getLanguageId())));
+		this._cells.listenTo(uri);
+		tracked.keep(modified.onDidChangeLanguage(() => original.setLanguage(modified.getLanguageId())));
 		// Editors ask for the original by its address; without a reference of ours the first of them to close takes it away.
-		this._keepReference(originalUri, store);
-		store.add(modified.onWillDispose(() => this._untrack(uri)));
-		store.add(autorun(reader => {
+		this._textModelService.createModelReference(originalUri).then(reference => tracked.keep(reference));
+		tracked.keep(modified.onWillDispose(() => this._untrack(uri)));
+		tracked.keep(autorun(reader => {
 			const pending = file.pending.read(reader);
 			if (!pending) {
 				this._releaseDecided(uri);
@@ -801,191 +786,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				this._holdAgain(tracked);
 			}
 		}));
-		this._stores.set(tracked, store);
 		this._tracked.set([...this._tracked.get(), tracked], undefined);
 		return tracked;
-	}
-
-	/**
-	 * Follows the cells when others take their place: a notebook that changed on the disk, for example because
-	 * it was run there, comes back with new cells.
-	 */
-	private _listenToNotebook(cell: URI): void {
-		const notebook = this._notebooks.getModel(cell);
-		if (!notebook || this._notebookListeners.has(notebook)) {
-			return;
-		}
-		const store = new DisposableStore();
-		this._notebookListeners.set(notebook, store);
-		// The Jupyter extension fills in the metadata of a new cell shortly after it was added, while it is saved
-		// or later. The notebook must not stay unsaved because of that.
-		let hasUserChanges = this._notebooks.isDirty(notebook.uri) && !this._isOwnChange;
-		store.add(this._notebooks.onDidSave(uri => {
-			if (isEqual(uri, notebook.uri) && !this._notebooks.isDirty(uri)) {
-				hasUserChanges = false;
-			}
-		}));
-		store.add(notebook.onDidChangeContent(({ rawEvents }) => {
-			if (this._isOwnChange) {
-				return;
-			}
-			if (!hasUserChanges && rawEvents.every(event => event.kind === NotebookCellsChangeType.ChangeCellMetadata || event.kind === NotebookCellsChangeType.ChangeDocumentMetadata)) {
-				this._work(notebook.uri, () => this._saveUnless(false, notebook.uri));
-			} else if (this._notebooks.isDirty(notebook.uri)) {
-				// It is not when the notebook gets loaded again because it changed on the disk.
-				hasUserChanges = true;
-			}
-		}));
-
-		let cells = notebook.cells.slice();
-		let changedCell: NotebookCellTextModel | undefined;
-		const gone = new Map<NotebookCellTextModel, IWaitingCell>();
-		store.add(notebook.onDidChangeContent(({ rawEvents }) => {
-			for (const event of rawEvents) {
-				if (event.kind === NotebookCellsChangeType.ChangeCellContent) {
-					changedCell = notebook.cells[event.index];
-				}
-			}
-			if (!equals(cells, notebook.cells)) {
-				const before = cells;
-				cells = notebook.cells.slice();
-				this._onDidReplaceCells(notebook, before, cells, changedCell, gone);
-				changedCell = undefined;
-			}
-		}));
-		store.add(notebook.onWillDispose(() => {
-			store.dispose();
-			this._notebookListeners.delete(notebook);
-		}));
-	}
-
-	/**
-	 * What waits for review goes on waiting in the cells that took over its text: after a cell was split or
-	 * joined with others, or when the notebook was loaded again after another program changed it.
-	 *
-	 * @param changedCell The cell that was changed last, when nothing else happened since.
-	 * @param gone What waited in cells that are not there any more. Undo can bring them back.
-	 */
-	private _onDidReplaceCells(notebook: NotebookTextModel, before: readonly NotebookCellTextModel[], after: readonly NotebookCellTextModel[], changedCell: NotebookCellTextModel | undefined, gone: Map<NotebookCellTextModel, IWaitingCell>): void {
-		const wasThere = new Set(before);
-		const isThere = new Set(after);
-		const textOf = (cell: NotebookCellTextModel) => normalizeEol(cell.getValue());
-		const waiting = new Map<NotebookCellTextModel, IWaitingCell>();
-		for (const cell of before) {
-			const file = isThere.has(cell) ? undefined : this.getFile(cell.uri);
-			if (file) {
-				if (file.pending.get()) {
-					const state = { ...withEol(file.reviewed, '\n'), isEdited: file.isEdited, isRemoved: file.isRemoved.get(), by: file.by, reasons: file.getReasons() };
-					waiting.set(cell, state);
-					gone.set(cell, state);
-				}
-				this._untrack(cell.uri);
-			}
-		}
-
-		const follow = (cell: NotebookCellTextModel, state: IWaitingCell, versionBefore?: number) => {
-			if (!state.isNew && state.edit.isEmpty()) {
-				return;
-			}
-			this._work(notebook.uri, async () => {
-				if (!notebook.cells.includes(cell)) {
-					gone.set(cell, state);
-					return;
-				}
-				const { file } = await this._track(cell.uri, state.by, { ...state, edit: state.edit.toJson() });
-				if (versionBefore !== undefined) {
-					file.setNothingWaitedIn(versionBefore);
-				}
-				await file.settled();
-			});
-		};
-		const stateOf = (cell: NotebookCellTextModel): IReviewedText => {
-			const text = textOf(cell);
-			return waiting.get(cell) ?? { text, original: text, edit: StringEdit.empty, isNew: false };
-		};
-
-		// Cells that are the same, or that others with the same text took the place of.
-		const keys = (cells: readonly NotebookCellTextModel[], others: ReadonlySet<NotebookCellTextModel>) => ({ getElements: () => cells.map(cell => others.has(cell) ? `${cell.handle}` : `text ${textOf(cell)}`) });
-		const { changes } = new LcsDiff(keys(before, isThere), keys(after, wasThere)).ComputeDiff(false);
-		let start = 0;
-		for (const { originalStart, originalLength, modifiedStart } of [...changes, { originalStart: before.length, originalLength: 0, modifiedStart: after.length }]) {
-			for (let index = start; index < originalStart; index++) {
-				const state = waiting.get(before[index]);
-				if (state) {
-					waiting.delete(before[index]);
-					follow(after[modifiedStart - originalStart + index], state);
-				}
-			}
-			start = originalStart + originalLength;
-		}
-
-		const added = new Set<NotebookCellTextModel>();
-		for (const { originalStart, originalLength, modifiedStart, modifiedLength } of changes) {
-			const oldCells = before.slice(originalStart, originalStart + originalLength).filter(cell => !isThere.has(cell));
-			const newCells = after.slice(modifiedStart, modifiedStart + modifiedLength).filter(cell => !wasThere.has(cell)).filter(cell => {
-				const state = gone.get(cell);
-				gone.delete(cell);
-				if (state?.text !== textOf(cell)) {
-					return true;
-				}
-				follow(cell, state);
-				return false;
-			});
-			const oldTexts = oldCells.map(textOf);
-			const newTexts = newCells.map(textOf);
-			const previous = after[modifiedStart - 1];
-			const by = oldCells.map(cell => waiting.get(cell)?.by).find(by => by !== undefined);
-			if (newCells.length && by !== undefined) {
-				const separator = newTexts.join('') === oldTexts.join('\n') ? '' : '\n';
-				const text = withText(join(oldCells.map(stateOf), '\n'), newTexts.join(separator));
-				pieces(text, rangesOf(newTexts, separator)).forEach((piece, index) => follow(newCells[index], { ...piece, isEdited: true, isRemoved: false, by }));
-				oldCells.forEach(cell => waiting.delete(cell));
-			} else if (newCells.length && !oldCells.length && previous) {
-				// The user split the cell before them.
-				const file = this.getFile(previous.uri);
-				const taken = file?.takeCut(newTexts.join('').replace(/\n/g, file.modified.getEOL()));
-				if (file && taken) {
-					pieces(withEol(taken, '\n'), rangesOf(newTexts, '')).forEach((piece, index) => follow(newCells[index], { ...piece, isEdited: true, isRemoved: false, by: file.by }));
-				} else {
-					newCells.forEach(cell => added.add(cell));
-				}
-			} else if (oldCells.length && !newCells.length && previous === changedCell && previous && oldTexts.join('').trim() && textOf(previous).endsWith(`\n${oldTexts.join('\n')}`)) {
-				// The user joined them with the cell before them, which has their text already.
-				const file = this.getFile(previous.uri);
-				if (by === undefined && !file?.pending.get()) {
-					continue;
-				}
-				const text = file ? withEol(file.reviewed, '\n') : stateOf(previous);
-				const [head] = pieces(text, [new OffsetRange(0, text.text.length - oldTexts.join('\n').length - 1)]);
-				const joined = join([head, ...oldCells.map(stateOf)], '\n');
-				if (file) {
-					file.adopt(withEol(joined, file.modified.getEOL()));
-				} else {
-					// Each change of a text has the version after the last one.
-					const version = previous.textModel?.getAlternativeVersionId();
-					follow(previous, { ...joined, isEdited: true, isRemoved: false, by: by! }, version && version - 1);
-				}
-				oldCells.forEach(cell => waiting.delete(cell));
-			}
-		}
-
-		// Another program can also have moved a cell.
-		for (const [cell, state] of waiting) {
-			const moved = [...added].find(other => textOf(other) === textOf(cell));
-			if (moved) {
-				added.delete(moved);
-				follow(moved, state);
-			}
-		}
-	}
-
-	private async _keepReference(uri: URI, store: DisposableStore): Promise<void> {
-		const reference = await this._textModelService.createModelReference(uri);
-		if (store.isDisposed) {
-			reference.dispose();
-		} else {
-			store.add(reference);
-		}
 	}
 
 	private async _holdAgain(tracked: TrackedFile): Promise<void> {
@@ -1009,11 +811,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		const removed = this._tracked.get().filter(({ file }) => isEqual(file.uri, uri) || isEqual(file.resource, uri));
 		if (removed.length) {
 			this._tracked.set(this._tracked.get().filter(tracked => !removed.includes(tracked)), undefined);
-			for (const tracked of removed) {
-				const store = this._stores.get(tracked);
-				this._stores.delete(tracked);
-				store?.dispose();
-			}
+			removed.forEach(tracked => tracked.dispose());
 		}
 	}
 
@@ -1158,8 +956,4 @@ function disposeWhenClosed(model: ITextModel): void {
 /** What waits in a file or cell that the AI just made. */
 function newState(reason: string | undefined): IPendingState {
 	return { original: '', isNew: true, ...(reason ? { reasons: [{ startLine: 1, endLine: Number.MAX_SAFE_INTEGER, text: reason }] } : {}) };
-}
-
-function normalizeEol(text: string): string {
-	return text.replace(/\r\n/g, '\n');
 }
