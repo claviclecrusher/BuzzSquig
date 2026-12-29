@@ -2,14 +2,13 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import './media/coreView.css';
-import { $, addDisposableListener, append, Dimension, EventType, getWindow, isHTMLElement, reset, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventType, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IMouseWheelEvent, StandardWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { clamp } from '../../../../base/common/numbers.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -17,14 +16,12 @@ import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMa
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -32,13 +29,15 @@ import { AiReviewController, hunkLines } from '../../aiReview/browser/aiReviewCo
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { Direction, ILayout, IPlacedNode, IRoute, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { Direction, ILayout, IPlacedNode, layoutNested, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
 import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
 import { CoreChanges } from './coreChanges.js';
+import { blockLayer, CoreViewLines, IBox, ILine, ISelectedLine, relationDepth } from './coreViewLines.js';
+import { ProjectViewPane } from './projectViewPane.js';
 import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
@@ -48,48 +47,21 @@ const minReadableZoom = 0.7;
 const maxZoom = 2;
 /** Blocks this far outside of the visible part are there already. */
 const overscan = 400;
-const maxLabelLength = 28;
-const svgNamespace = 'http://www.w3.org/2000/svg';
-
-/** The blocks of a depth are over the lines between them, and those are over the blocks around them. Lines of relations cross all of these. */
-const relationDepth = -1;
-const relationLayer = 1000;
-const blockLayer = 1001;
-const selectionLayer = 1002;
 const relationsKey = 'coreView.showsRelations';
 const directionKey = 'coreView.direction';
 /** The height that a closed block has for each line at its side. */
 const lineHeight = 18;
 
-interface ILine {
-	readonly kind: 'call' | 'has' | 'inherits';
-	readonly route: IRoute;
-	readonly label: string;
-	readonly change?: StructureChange;
-	/** The blocks at this depth hide the line, those around them do not. */
-	readonly depth: number;
-}
-
 /** The folders, files, classes and functions of the project as a block diagram of what calls what, with the important and the changed code. */
-export class CoreViewPane extends EditorPane {
+export class CoreViewPane extends ProjectViewPane<BlockView> {
 
 	static readonly ID = coreViewEditorId;
 
-	private _root!: HTMLElement;
-	private _toolbar!: HTMLElement;
-	private _message!: HTMLElement;
-	private _scroller!: HTMLElement;
 	private _canvas!: HTMLElement;
 	private _content!: HTMLElement;
-	/** The lines between the blocks at each depth, from the outside. */
-	private readonly _svgs: SVGSVGElement[] = [];
-	/** The lines of what is selected, over the blocks. */
-	private _selectionSvg!: SVGSVGElement;
-	private _overflow!: HTMLElement;
+	private _lineLayers!: CoreViewLines;
 
-	private readonly _data = this._register(new MutableDisposable<DisposableStore>());
 	private _changes: CoreChanges | undefined;
-	private _regions: CoreRegions | undefined;
 	private _graph = CoreGraph.empty;
 	private _structure = new Structure(CoreGraph.empty, () => undefined);
 	private _graphKey: { readonly structure: unknown; readonly shown: string } | undefined;
@@ -103,18 +75,13 @@ export class CoreViewPane extends EditorPane {
 	private _showsRelations: boolean;
 	private _direction: Direction;
 	private readonly _allMembers = new Set<string>();
-	private readonly _heights = new Map<string, number>();
 
 	private _blocks = new Map<string, IBlock>();
 	private _containers = new Map<string, IContainerBlock>();
 	private _lines: readonly ILine[] = [];
-	private _selectedLines: readonly { readonly points: readonly Point[]; readonly change?: StructureChange }[] = [];
+	private _selectedLines: readonly ISelectedLine[] = [];
 	private _layout: ILayout = { nodes: new Map(), width: 0, height: 0 };
-	private readonly _views = this._register(new DisposableMap<string, BlockView>());
 	private readonly _containerViews = this._register(new DisposableMap<string, ContainerView>());
-	private readonly _toolbarStore = this._register(new DisposableStore());
-	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
-	private _needsUpdate = false;
 	/** The block to bring into view with the next update. */
 	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping } } | undefined;
 	/** The block that was brought into view, until the user moves on. Blocks grow when their code arrives, and it stays in view. */
@@ -122,7 +89,6 @@ export class CoreViewPane extends EditorPane {
 	/** The block that stays where it is on the screen when the others move. */
 	private _anchor: string | undefined;
 	private readonly _zoom = observableValue(this, 1);
-	private _dimension = new Dimension(0, 0);
 	private _currentChange: { readonly file: string; readonly line: number } | undefined;
 	private readonly _host: IBlockHost & { toggle(id: string): void };
 
@@ -134,13 +100,13 @@ export class CoreViewPane extends EditorPane {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
-		@IEditorService private readonly _editorService: IEditorService,
+		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 	) {
-		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService);
+		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
 		this._direction = _storageService.get(directionKey, StorageScope.PROFILE) === 'down' ? 'down' : 'right';
 		const pane = this;
@@ -172,30 +138,17 @@ export class CoreViewPane extends EditorPane {
 				this._schedule();
 			},
 			editorHeight: region => this._heights.get(region.id) ?? estimateEditorHeight(region, codeLineHeight(this._configurationService), maxEditorHeight),
-			setEditorHeight: (id, height) => {
-				if (this._heights.get(id) !== height) {
-					this._heights.set(id, height);
-					this._schedule();
-				}
-			},
+			setEditorHeight: (id, height) => this._setEditorHeight(id, height),
 			hold: region => this._regions?.hold(region),
 			release: () => this._regions?.release(),
 		};
 	}
 
 	protected createEditor(parent: HTMLElement): void {
-		this._root = append(parent, $('.core-view', { tabindex: '-1' }));
-		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Structure View") }));
-		this._scroller = append(this._root, $('.core-view-scroller'));
-		this._message = append(this._root, $('.core-view-message'));
+		this._createParts(parent, localize('toolbar', "Structure View"));
 		this._canvas = append(this._scroller, $('.core-view-canvas'));
 		this._content = append(this._canvas, $('.core-view-content'));
-		this._selectionSvg = this._createSvg(selectionLayer);
-		this._selectionSvg.append(this._marker('core-view-call', 'M3 1L13 6L3 11Z', 12), this._marker('core-view-has', 'M1 6L7 2L13 6L7 10Z'), this._marker('core-view-inherits', 'M1 6L12 1L12 11Z'));
-		this._selectionSvg.append(...['selected-call', 'added', 'removed'].map(kind => this._marker(`core-view-${kind}`, 'M3 1L13 6L3 11Z', 12)));
-		this._selectionSvg.classList.add('of-selection');
-		// Lists and hovers of the code editors. Not in the zoomed part, where they would be misplaced.
-		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
+		this._lineLayers = new CoreViewLines(this._content, margin);
 
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => this._scheduleRender()));
 		for (const type of [EventType.MOUSE_WHEEL, EventType.MOUSE_DOWN, EventType.KEY_DOWN]) {
@@ -217,26 +170,6 @@ export class CoreViewPane extends EditorPane {
 			}
 		}));
 		this._register(addDisposableListener(this._scroller, EventType.MOUSE_DOWN, event => this._startDrag(event)));
-	}
-
-	private _createSvg(layer: number): SVGSVGElement {
-		const svg = this._content.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, 'svg'));
-		svg.classList.add('core-view-lines');
-		svg.style.zIndex = String(layer);
-		svg.setAttribute('aria-hidden', 'true');
-		return svg;
-	}
-
-	/** `end` is the place in the shape that is at the end of the line. */
-	private _marker(id: string, path: string, end = 1): SVGMarkerElement {
-		const marker = this._root.ownerDocument.createElementNS(svgNamespace, 'marker');
-		for (const [name, value] of Object.entries({ id, viewBox: '0 0 14 12', refX: String(end), refY: '6', markerWidth: '14', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' })) {
-			marker.setAttribute(name, value);
-		}
-		const shape = this._root.ownerDocument.createElementNS(svgNamespace, 'path');
-		shape.setAttribute('d', path);
-		marker.append(shape);
-		return marker;
 	}
 
 	private _startDrag(event: MouseEvent): void {
@@ -302,31 +235,6 @@ export class CoreViewPane extends EditorPane {
 		}));
 	}
 
-	protected override setEditorVisible(visible: boolean): void {
-		super.setEditorVisible(visible);
-		if (visible) {
-			this._schedule();
-		}
-	}
-
-	override dispose(): void {
-		// The code editors go before the texts they show.
-		this._views.clearAndDisposeAll();
-		super.dispose();
-	}
-
-	override focus(): void {
-		super.focus();
-		this._root.focus();
-	}
-
-	override layout(dimension: Dimension): void {
-		this._dimension = dimension;
-		this._root.style.width = `${dimension.width}px`;
-		this._root.style.height = `${dimension.height}px`;
-		this._schedule();
-	}
-
 	// --- what is open
 
 	private _blockOfOrigin(): { id: string } | undefined {
@@ -358,11 +266,6 @@ export class CoreViewPane extends EditorPane {
 			this._open = new Set([...this._open, ...this._structure.pathTo(node.file)]);
 			this._isChosen = true;
 		}
-	}
-
-	private _openCode(uri: URI, line: number): void {
-		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
-		this._editorService.openEditor({ resource: uri, options }, this.group);
 	}
 
 	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. */
@@ -399,25 +302,7 @@ export class CoreViewPane extends EditorPane {
 
 	// --- from the data to the diagram
 
-	private _schedule(): void {
-		this._needsUpdate = true;
-		this._scheduleRender();
-	}
-
-	private _scheduleRender(): void {
-		if (!this._frame.value && this._root && this.isVisible()) {
-			this._frame.value = scheduleAtNextAnimationFrame(getWindow(this._root), () => {
-				this._frame.clear();
-				if (this._needsUpdate) {
-					this._needsUpdate = false;
-					this._update();
-				}
-				this._render();
-			});
-		}
-	}
-
-	private _update(): void {
+	protected _update(): void {
 		const regions = this._regions?.regions ?? [];
 		const notes = this._regions?.notes ?? [];
 		this._updateGraph(regions, notes);
@@ -511,20 +396,11 @@ export class CoreViewPane extends EditorPane {
 			const [startRow, stopRow] = [row(from, fromMember), row(to, toMember)];
 			return { points: direction === 'down' ? routeRows(start, startRow, stop, stopRow, index) : routeAcross(start, startRow, stop, stopRow, index, obstacles), change };
 		});
-		const depth = Math.max(0, ...this._lines.map(line => line.depth === relationDepth ? 0 : line.depth));
-		while (this._svgs.length <= depth + 1) {
-			this._svgs.push(this._createSvg(this._svgs.length ? 2 * this._svgs.length - 1 : relationLayer));
-		}
 		this._applySize();
 		this._keepPlace(before);
-		this._renderToolbar();
+		this._fillToolbar(store => this._fillStructureToolbar(store));
 		this._renderMessage();
-		const ids = new Set(regions.map(region => region.id));
-		for (const id of [...this._heights.keys()]) {
-			if (!ids.has(id)) {
-				this._heights.delete(id);
-			}
-		}
+		this._forgetHeightsExcept(regions);
 	}
 
 	/** How many classes and functions are added and removed in each block. A class counts as one, with all that is in it. */
@@ -609,10 +485,7 @@ export class CoreViewPane extends EditorPane {
 		this._content.style.width = `${width}px`;
 		this._content.style.height = `${height}px`;
 		this._content.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
-		for (const svg of [...this._svgs, this._selectionSvg]) {
-			svg.setAttribute('width', String(width));
-			svg.setAttribute('height', String(height));
-		}
+		this._lineLayers.setSize(width, height);
 	}
 
 	/** Scrolls so that what the user looks at stays where it is although the blocks moved. */
@@ -664,7 +537,7 @@ export class CoreViewPane extends EditorPane {
 
 	// --- drawing
 
-	private _render(): void {
+	protected _render(): void {
 		const hasFocus = () => this._root.contains(this._root.ownerDocument.activeElement);
 		const hadFocus = hasFocus();
 		const zoom = this._zoom.get();
@@ -672,7 +545,7 @@ export class CoreViewPane extends EditorPane {
 		const top = this._scroller.scrollTop / zoom - margin - overscan;
 		const right = left + this._scroller.clientWidth / zoom + 2 * overscan;
 		const bottom = top + this._scroller.clientHeight / zoom + 2 * overscan;
-		const isVisible = (box: { x: number; y: number; width: number; height: number }) => box.x < right && box.x + box.width > left && box.y < bottom && box.y + box.height > top;
+		const isVisible = (box: IBox) => box.x < right && box.x + box.width > left && box.y < bottom && box.y + box.height > top;
 
 		for (const [id, view] of [...this._views]) {
 			const place = this._layout.nodes.get(id);
@@ -730,52 +603,10 @@ export class CoreViewPane extends EditorPane {
 			view.domNode.classList.toggle('is-origin', origin === id);
 			view.update(block);
 		}
-		this._renderLines(isVisible);
+		this._lineLayers.draw(this._lines, this._selectedLines, isVisible);
 		if (hadFocus && !hasFocus()) {
 			// It was in code that is not shown any more.
 			this._root.focus();
-		}
-	}
-
-	private _renderLines(isVisible: (box: { x: number; y: number; width: number; height: number }) => boolean): void {
-		for (const child of [...this._svgs, this._selectionSvg].flatMap(svg => [...svg.children])) {
-			if (child.localName !== 'marker') {
-				child.remove();
-			}
-		}
-		const create = (parent: Element, name: string, attributes: Record<string, string | number>) => {
-			const element = parent.appendChild(this._root.ownerDocument.createElementNS(svgNamespace, name));
-			for (const [key, value] of Object.entries(attributes)) {
-				element.setAttribute(key, String(value));
-			}
-			return element;
-		};
-		const draw = (svg: SVGSVGElement, points: readonly Point[], attributes: Record<string, string>) => {
-			const xs = points.map(point => point[0]);
-			const ys = points.map(point => point[1]);
-			const box = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs) + 1, height: Math.max(...ys) - Math.min(...ys) + 1 };
-			if (!isVisible(box)) {
-				return false;
-			}
-			create(svg, 'path', { d: points.map(([x, y], index) => `${index ? 'L' : 'M'}${x + margin} ${y + margin}`).join(''), ...attributes });
-			return true;
-		};
-		for (const { kind, route, label, depth, change } of this._lines) {
-			const svg = this._svgs[depth + 1];
-			if (!draw(svg, route.points, { class: `core-line ${kind} ${change ?? ''}`, [kind === 'call' ? 'marker-end' : 'marker-start']: `url(#core-view-${change ?? kind})` }) || !label) {
-				continue;
-			}
-			const [x, y] = [route.label[0] + margin, route.label[1] + margin];
-			if (kind === 'call') {
-				const width = 10 + 6.5 * label.length;
-				create(svg, 'rect', { class: `count ${change ?? ''}`, x: x - width / 2, y: y - 8, width, height: 16, rx: 8 });
-				create(svg, 'text', { class: `count ${change ?? ''}`, x, y: y + 4 }).textContent = label;
-			} else {
-				create(svg, 'text', { x: x + 6, y }).textContent = label.length > maxLabelLength ? `${label.slice(0, maxLabelLength - 1)}…` : label;
-			}
-		}
-		for (const { points, change } of this._selectedLines) {
-			draw(this._selectionSvg, points, { class: `core-line ${change ?? ''}`, 'marker-end': `url(#core-view-${change ?? 'selected-call'})` });
 		}
 	}
 
@@ -803,12 +634,7 @@ export class CoreViewPane extends EditorPane {
 
 	// --- the bar at the top
 
-	private _renderToolbar(): void {
-		const store = this._toolbarStore;
-		const hadFocus = isHTMLElement(this._root.ownerDocument.activeElement) && this._toolbar.contains(this._root.ownerDocument.activeElement);
-		store.clear();
-		reset(this._toolbar);
-
+	private _fillStructureToolbar(store: DisposableStore): void {
 		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
 
 		if (this._structure.containers.size) {
@@ -848,9 +674,6 @@ export class CoreViewPane extends EditorPane {
 		}
 		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
 		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
-		if (hadFocus) {
-			this._root.focus();
-		}
 	}
 
 	private _renderMessage(): void {

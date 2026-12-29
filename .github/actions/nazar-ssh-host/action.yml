@@ -1,0 +1,64 @@
+name: Prepare an SSH host for the tests of Nazar
+description: >-
+  Installs Ubuntu with an SSH server in WSL, for the user `tester`. A step that connects to it first runs `./start-ssh-host.ps1`. The server is at 127.0.0.1:2222,
+  the key in the file `key` of RUNNER_TEMP and the password in SSH_TEST_PASSWORD.
+
+inputs:
+  ubuntu:
+    description: The version of Ubuntu with its point release, such as 20.04.5
+    required: true
+  packages:
+    description: More packages to install
+    required: true
+  setup:
+    description: More commands for root, started in the workspace
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Ubuntu with an SSH server
+      shell: pwsh
+      env:
+        SETUP: ${{ inputs.setup }}
+      run: |
+        $release = '${{ inputs.ubuntu }}' -replace '\.\d+$'
+        curl.exe -fsSL -o rootfs.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/$release/release/ubuntu-base-${{ inputs.ubuntu }}-base-amd64.tar.gz
+        if ($LASTEXITCODE -ne 0) { throw "download failed" }
+        wsl.exe --import ssh-host "$env:RUNNER_TEMP\ssh-host" rootfs.tar.gz --version 1
+        if ($LASTEXITCODE -ne 0) { throw "wsl --import failed" }
+        ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\key"
+        # The password only exists on this runner
+        $password = [guid]::NewGuid().ToString('N')
+        "SSH_TEST_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        $script = @'
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -q > /dev/null
+        apt-get install -yq openssh-server wget ${{ inputs.packages }} > /dev/null
+        useradd -m -s /bin/bash tester
+        echo "tester:PASSWORD" | chpasswd
+        mkdir -p /home/tester/.ssh /run/sshd
+        echo "PUBLICKEY" > /home/tester/.ssh/authorized_keys
+        chown -R tester:tester /home/tester
+        chmod 700 /home/tester/.ssh
+        chmod 600 /home/tester/.ssh/authorized_keys
+        ssh-keygen -A
+        printf 'Port 2222\nListenAddress 127.0.0.1\nPasswordAuthentication yes\nUsePAM yes\n' > /etc/ssh/sshd_config
+        # /run is empty again when the distribution starts the next time
+        printf '#!/bin/sh\nmkdir -p /run/sshd\nexec /usr/sbin/sshd -D -e\n' > /usr/local/bin/start-sshd
+        chmod +x /usr/local/bin/start-sshd
+        '@
+        $script = ($script + "`n" + $env:SETUP).Replace('PASSWORD', $password).Replace('PUBLICKEY', (Get-Content "$env:RUNNER_TEMP\key.pub")).Replace("`r", '')
+        [IO.File]::WriteAllText("$PWD\setup.sh", $script + "`n")
+        wsl.exe -d ssh-host -u root --cd "$PWD" bash ./setup.sh
+        if ($LASTEXITCODE -ne 0) { throw "setup failed" }
+        # WSL ends a distribution without a foreground process, and the runner ends the processes of a step with it:
+        # each step that needs the server starts it
+        @'
+        Start-Process -WindowStyle Hidden wsl.exe -ArgumentList '-d', 'ssh-host', '-u', 'root', '/usr/local/bin/start-sshd' -RedirectStandardError sshd.log
+        for ($i = 0; -not (Test-NetConnection 127.0.0.1 -Port 2222 -InformationLevel Quiet -WarningAction SilentlyContinue); $i++) {
+          if ($i -eq 10) { Get-Content sshd.log; throw "the SSH server does not answer" }
+          Start-Sleep 1
+        }
+        '@ | Out-File -FilePath start-ssh-host.ps1 -Encoding utf8

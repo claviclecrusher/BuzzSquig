@@ -111,6 +111,18 @@
 		return out;
 	}
 
+	/** A button that sends `message` to the extension. @param {object} message @param {Record<string, string>} attributes @param {(Node | string)[]} children */
+	function messageButton(message, attributes, children) {
+		const button = el('button', attributes, children);
+		button.addEventListener('click', () => vscode.postMessage(message));
+		return button;
+	}
+
+	/** @param {string} label @param {object} message @param {string} [kind] */
+	function actionButton(label, message, kind) {
+		return messageButton(message, kind ? { class: kind } : {}, [label]);
+	}
+
 	/** @param {string} text @param {string} language */
 	function codeBlock(text, language) {
 		/** @param {string} label @param {string} title @param {string} type */
@@ -245,9 +257,7 @@
 	/** @param {string} path @param {number} [line] @param {number} [endLine] @param {string} [label] instead of the path and the lines */
 	function fileLink(path, line, endLine, label) {
 		const place = line ? `${path}:${line}${endLine && endLine !== line ? `-${endLine}` : ''}` : path;
-		const link = el('button', { class: 'file', title: label ? `Open ${place}` : 'Open' }, [label ?? place]);
-		link.addEventListener('click', () => vscode.postMessage({ type: 'open', path, line, endLine }));
-		return link;
+		return messageButton({ type: 'open', path, line, endLine }, { class: 'file', title: label ? `Open ${place}` : 'Open' }, [label ?? place]);
 	}
 
 	/** What is attached, as a link where there is a file to open. @param {any} reference */
@@ -339,11 +349,7 @@
 		}
 		if (step.state === 'waiting') {
 			/** @param {string} label @param {string} answer @param {string} title @param {string} [kind] */
-			const button = (label, answer, title, kind) => {
-				const button = el('button', { title, class: kind ?? '' }, [label]);
-				button.addEventListener('click', () => vscode.postMessage({ type: 'answerCommand', id: step.id, answer }));
-				return button;
-			};
+			const button = (label, answer, title, kind) => messageButton({ type: 'answerCommand', id: step.id, answer }, { title, class: kind ?? '' }, [label]);
 			node.append(el('div', { class: 'question' }, step.kind === 'stop' ? [
 				button('Stop It', 'run', 'End this command with everything it started', 'primary'),
 				button('Let It Run', 'skip', 'The command goes on'),
@@ -410,13 +416,6 @@
 		return out;
 	}
 
-	/** @param {string} label @param {object} message @param {string} [kind] */
-	function actionButton(label, message, kind) {
-		const button = el('button', kind ? { class: kind } : {}, [label]);
-		button.addEventListener('click', () => vscode.postMessage(message));
-		return button;
-	}
-
 	/** The button that leads out of a problem. @param {{kind: string, provider: string} | undefined} problem */
 	function solution(problem) {
 		switch (problem?.kind) {
@@ -448,8 +447,7 @@
 			}
 			if (message.id) {
 				// Hidden while an answer is written.
-				const restore = el('button', { class: 'small text', title: 'Put the files back to before this message and edit the message' }, ['↩ Go back here']);
-				restore.addEventListener('click', () => vscode.postMessage({ type: 'restore', index }));
+				const restore = messageButton({ type: 'restore', index }, { class: 'small text', title: 'Put the files back to before this message and edit the message' }, ['↩ Go back here']);
 				meta.append(restore);
 			}
 			node.append(meta);
@@ -482,8 +480,7 @@
 		}
 		if (message.unfinished && !state.busy && index === state.history.length - 1) {
 			const fix = message.error ? solution(message.problem) : undefined;
-			const goOn = el('button', {}, [message.content || message.parts?.length ? 'Continue' : 'Try Again']);
-			goOn.addEventListener('click', () => vscode.postMessage({ type: 'continue' }));
+			const goOn = messageButton({ type: 'continue' }, {}, [message.content || message.parts?.length ? 'Continue' : 'Try Again']);
 			// Without a key, trying again only gives the same answer; with a new one it goes on by itself.
 			const useless = message.problem?.kind === 'noKey' && state.missingKey === message.problem.provider;
 			node.append(el('div', { class: 'question' }, [...(fix ? [fix] : []), ...(useless ? [] : [goOn])]));
@@ -623,13 +620,11 @@
 	function renderQueue() {
 		queueBar.hidden = !state.queue.length;
 		queueBar.replaceChildren(...state.queue.map((text, index) => {
-			const remove = el('button', { class: 'small', title: 'Do not send', 'aria-label': 'Do not send' }, [icon('reject')]);
-			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeQueued', index }));
+			const remove = messageButton({ type: 'removeQueued', index }, { class: 'small', title: 'Do not send', 'aria-label': 'Do not send' }, [icon('reject')]);
 			return el('div', { class: 'queued', title: 'The assistant gets this after its current step' }, [el('span', {}, [text || 'Picture']), remove]);
 		}));
 		if (state.queue.length) {
-			const now = el('button', { title: 'Stop the current work and start with this' }, ['Stop and Send Now']);
-			now.addEventListener('click', () => vscode.postMessage({ type: 'sendQueued' }));
+			const now = messageButton({ type: 'sendQueued' }, { title: 'Stop the current work and start with this' }, ['Stop and Send Now']);
 			queueBar.append(now);
 		}
 	}
@@ -651,8 +646,7 @@
 			chips.append(toggle);
 		}
 		state.references.forEach((reference, index) => {
-			const remove = el('button', { class: 'remove', title: 'Remove', 'aria-label': `Remove ${reference.path}` }, ['×']);
-			remove.addEventListener('click', () => vscode.postMessage({ type: 'removeReference', index }));
+			const remove = messageButton({ type: 'removeReference', index }, { class: 'remove', title: 'Remove', 'aria-label': `Remove ${reference.path}` }, ['×']);
 			chips.append(el('span', { class: 'chip' }, [referenceLabel(reference), remove]));
 		});
 	}
@@ -664,11 +658,7 @@
 			return;
 		}
 		/** @param {string} label @param {string} command @param {string} title @param {string} [kind] */
-		const action = (label, command, title, kind) => {
-			const button = el('button', { title, class: kind ?? '' }, [label]);
-			button.addEventListener('click', () => vscode.postMessage({ type: 'command', command }));
-			return button;
-		};
+		const action = (label, command, title, kind) => messageButton({ type: 'command', command }, { title, class: kind ?? '' }, [label]);
 		pendingBar.append(el('div', { class: 'pending-header' }, [
 			el('span', { class: 'title', title: 'Files with changes that wait for review' }, [state.pending.length === 1 ? '1 file' : `${state.pending.length} files`]),
 			action('Review', 'aiReview.reviewAll', 'Show all changes side by side', 'quiet'),
@@ -678,20 +668,17 @@
 		const list = el('div', { class: 'pending-files' });
 		for (const file of state.pending) {
 			/** @param {'open' | 'accept' | 'reject'} name */
-			const send = name => vscode.postMessage({ type: 'review', action: name, uri: file.uri });
+			const review = name => ({ type: 'review', action: name, uri: file.uri });
 			const slash = file.path.lastIndexOf('/');
-			const open = el('button', { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
+			const open = messageButton(review('open'), { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
 				el('span', { class: 'name' }, [file.path.slice(slash + 1)]),
 				el('span', { class: 'folder' }, [slash > 0 ? file.path.slice(0, slash) : '']),
 				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : []),
 				...(file.linesAdded ? [el('span', { class: 'added' }, [`+${file.linesAdded}`])] : []),
 				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
 			]);
-			open.addEventListener('click', () => send('open'));
-			const reject = el('button', { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, [icon('reject')]);
-			reject.addEventListener('click', () => send('reject'));
-			const accept = el('button', { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, [icon('accept')]);
-			accept.addEventListener('click', () => send('accept'));
+			const reject = messageButton(review('reject'), { class: 'small', title: 'Reject the changes in this file', 'aria-label': `Reject ${file.path}` }, [icon('reject')]);
+			const accept = messageButton(review('accept'), { class: 'small', title: 'Accept the changes in this file', 'aria-label': `Accept ${file.path}` }, [icon('accept')]);
 			list.append(el('div', { class: 'pending-row' }, [open, accept, reject]));
 		}
 		pendingBar.append(list);
@@ -718,7 +705,7 @@
 		const received = Date.now();
 		backgroundBar.replaceChildren(el('div', { class: 'pending-files' }, state.background.map(command => {
 			/** @param {'show' | 'stop' | 'remove'} action */
-			const send = action => vscode.postMessage({ type: 'background', action, id: command.id });
+			const background = action => ({ type: 'background', action, id: command.id });
 			const isRunning = command.state === 'running' || command.state === 'stopping';
 			const failed = command.state === 'lost' || (command.state === 'ended' && command.exitCode !== 0);
 			const how = command.state === 'stopping' ? 'stopping' : command.state === 'stopped' ? 'stopped' : command.state === 'lost' ? 'gone' : command.state === 'ended' ? (failed ? `exit code ${command.exitCode}` : 'done') : '';
@@ -728,17 +715,15 @@
 			if (isRunning) {
 				times.push(showTime);
 			}
-			const open = el('button', { class: 'pending-file', title: `${command.command}${command.folder ? `\nin ${command.folder}` : ''}\n\nClick to see its output`, 'aria-label': `Background command ${command.id}, ${how || 'running'}: ${command.command}. Show output` }, [
+			const open = messageButton(background('show'), { class: 'pending-file', title: `${command.command}${command.folder ? `\nin ${command.folder}` : ''}\n\nClick to see its output`, 'aria-label': `Background command ${command.id}, ${how || 'running'}: ${command.command}. Show output` }, [
 				el('span', { class: 'number' }, [String(command.id)]),
 				el('span', { class: `dot ${isRunning ? 'running' : failed ? 'failed' : 'done'}` }),
 				el('span', { class: 'command-text' }, [command.command]),
 				...(how ? [el('span', { class: 'time' }, [how])] : []),
 				time,
 			]);
-			open.addEventListener('click', () => send('show'));
-			const end = el('button', { class: 'small', title: isRunning ? 'Stop this command' : 'Remove it from the list, with its output', 'aria-label': `${isRunning ? 'Stop' : 'Remove'} background command ${command.id}` }, [icon(isRunning ? 'stop' : 'reject')]);
+			const end = messageButton(background(isRunning ? 'stop' : 'remove'), { class: 'small', title: isRunning ? 'Stop this command' : 'Remove it from the list, with its output', 'aria-label': `${isRunning ? 'Stop' : 'Remove'} background command ${command.id}` }, [icon(isRunning ? 'stop' : 'reject')]);
 			/** @type {HTMLButtonElement} */ (end).disabled = command.state === 'stopping';
-			end.addEventListener('click', () => send(isRunning ? 'stop' : 'remove'));
 			return el('div', { class: 'pending-row' }, [open, end]);
 		})));
 		if (times.length) {
@@ -804,10 +789,7 @@
 		renderChips();
 		renderQueue();
 
-		modelSelect.replaceChildren(...state.models.map(model => {
-			const option = el('option', { value: model.id }, [model.label]);
-			return option;
-		}));
+		modelSelect.replaceChildren(...state.models.map(model => el('option', { value: model.id }, [model.label])));
 		if (state.model) {
 			modelSelect.value = state.model;
 		}

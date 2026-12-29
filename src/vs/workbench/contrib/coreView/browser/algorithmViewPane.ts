@@ -2,25 +2,21 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import './media/coreView.css';
-import { $, addDisposableListener, append, Dimension, EventType, getWindow, isHTMLElement, reset, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, EventType, isHTMLElement, reset } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { URI } from '../../../../base/common/uri.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -29,6 +25,7 @@ import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
 import { algorithmViewEditorId, CoreViewCommandId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
+import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
@@ -60,32 +57,19 @@ interface IChange {
 }
 
 /** Only the important code and the code the AI changed, as much of it as fits, by file or as the user arranged it. */
-export class AlgorithmViewPane extends EditorPane {
+export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 
 	static readonly ID = algorithmViewEditorId;
 
-	private _root!: HTMLElement;
-	private _toolbar!: HTMLElement;
-	private _message!: HTMLElement;
-	private _scroller!: HTMLElement;
 	private _content!: HTMLElement;
 	private _notes!: HTMLElement;
-	private _overflow!: HTMLElement;
 
-	private readonly _data = this._register(new MutableDisposable<DisposableStore>());
-	private _regions: CoreRegions | undefined;
 	private _isReady = false;
 	private _places: readonly IPlace[] = [];
 	private _columns = 1;
 	private _columnWidth = 0;
-	private readonly _heights = new Map<string, number>();
-	private readonly _views = this._register(new DisposableMap<string, RegionView>());
 	private readonly _headings = this._register(new DisposableStore());
 	private readonly _noteStore = this._register(new DisposableStore());
-	private readonly _toolbarStore = this._register(new DisposableStore());
-	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
-	private _needsUpdate = false;
-	private _dimension = new Dimension(0, 0);
 	/** Where the user comes from, until its code is there or they scroll. */
 	private _from: { readonly file: string; readonly line: number } | undefined;
 	/** The region that the user moved, until it is at its new place or they do something else. */
@@ -103,26 +87,21 @@ export class AlgorithmViewPane extends EditorPane {
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
-		@IEditorService private readonly _editorService: IEditorService,
+		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IDialogService private readonly _dialogService: IDialogService,
 	) {
-		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService);
+		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService);
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
 			get editorWidth() { return Math.max(0, pane._columnWidth - 2); },
 			maxEditorHeight,
 			openCode: (uri, line) => this._openCode(uri, line),
-			setEditorHeight: (id, height) => {
-				if (this._heights.get(id) !== height) {
-					this._heights.set(id, height);
-					this._schedule();
-				}
-			},
+			setEditorHeight: (id, height) => this._setEditorHeight(id, height),
 			hold: region => this._regions?.hold(region),
 			release: () => this._regions?.release(),
 			movesOf: region => this._movesOf(region),
@@ -131,13 +110,11 @@ export class AlgorithmViewPane extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
-		this._root = append(parent, $('.core-view.algorithm-view', { tabindex: '-1' }));
-		this._toolbar = append(this._root, $('.core-view-toolbar', { role: 'toolbar', 'aria-label': localize('toolbar', "Algorithm View") }));
-		this._scroller = append(this._root, $('.core-view-scroller'));
-		this._message = append(this._root, $('.core-view-message.over'));
+		this._createParts(parent, localize('toolbar', "Algorithm View"));
+		this._root.classList.add('algorithm-view');
+		this._message.classList.add('over');
 		this._content = append(this._scroller, $('.algorithm-view-content'));
 		this._notes = append(this._content, $('.algorithm-view-notes'));
-		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => {
 			if (this.isVisible()) {
 				this._scrollTop = this._scroller.scrollTop;
@@ -183,31 +160,7 @@ export class AlgorithmViewPane extends EditorPane {
 		if (visible) {
 			// Out of the window it loses that.
 			this._scroller.scrollTop = this._scrollTop;
-			this._schedule();
 		}
-	}
-
-	override dispose(): void {
-		// The code editors go before the texts they show.
-		this._views.clearAndDisposeAll();
-		super.dispose();
-	}
-
-	override focus(): void {
-		super.focus();
-		this._root.focus();
-	}
-
-	override layout(dimension: Dimension): void {
-		this._dimension = dimension;
-		this._root.style.width = `${dimension.width}px`;
-		this._root.style.height = `${dimension.height}px`;
-		this._schedule();
-	}
-
-	private _openCode(uri: URI, line: number): void {
-		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
-		this._editorService.openEditor({ resource: uri, options }, this.group);
 	}
 
 	/** Goes to the next or previous AI change. */
@@ -277,28 +230,10 @@ export class AlgorithmViewPane extends EditorPane {
 
 	// --- from the data to the places
 
-	private _schedule(): void {
-		this._needsUpdate = true;
-		this._scheduleRender();
-	}
-
-	private _scheduleRender(): void {
-		if (!this._frame.value && this._root && this.isVisible()) {
-			this._frame.value = scheduleAtNextAnimationFrame(getWindow(this._root), () => {
-				this._frame.clear();
-				if (this._needsUpdate) {
-					this._needsUpdate = false;
-					this._update();
-				}
-				this._render();
-			});
-		}
-	}
-
-	private _update(): void {
+	protected _update(): void {
 		const regions = inShownOrder((this._regions?.regions ?? []).map(region => ({ region, ...pieceOf(region) }))).map(({ region }) => region);
 		// Without this the bar takes the place of the code it is measured with.
-		this._renderToolbar(regions);
+		this._fillToolbar(store => this._fillAlgorithmToolbar(regions, store));
 		const width = (this._scroller.clientWidth || this._dimension.width) - 2 * margin;
 		this._columns = columnCount(width, gap, regions.length);
 		const columnWidth = Math.floor((width - (this._columns - 1) * gap) / this._columns);
@@ -343,12 +278,7 @@ export class AlgorithmViewPane extends EditorPane {
 				view.layout();
 			}
 		}
-		const ids = new Set(regions.map(region => region.id));
-		for (const id of [...this._heights.keys()]) {
-			if (!ids.has(id)) {
-				this._heights.delete(id);
-			}
-		}
+		this._forgetHeightsExcept(regions);
 	}
 
 	/** Scrolls so that what the user looks at stays where it is although the code above it changed. */
@@ -381,7 +311,7 @@ export class AlgorithmViewPane extends EditorPane {
 		return margin + column * (this._columnWidth + gap);
 	}
 
-	private _render(): void {
+	protected _render(): void {
 		const top = this._scroller.scrollTop - overscan;
 		const bottom = this._scroller.scrollTop + this._scroller.clientHeight + overscan;
 		const shown = new Map(this._places.filter(place => place.top < bottom && place.top + place.height > top || this._views.get(place.region.id)?.editor.hasWidgetFocus()).map(place => [place.region.id, place]));
@@ -432,11 +362,7 @@ export class AlgorithmViewPane extends EditorPane {
 		}
 	}
 
-	private _renderToolbar(regions: readonly ICoreRegion[]): void {
-		const store = this._toolbarStore;
-		const hadFocus = isHTMLElement(this._root.ownerDocument.activeElement) && this._toolbar.contains(this._root.ownerDocument.activeElement);
-		store.clear();
-		reset(this._toolbar);
+	private _fillAlgorithmToolbar(regions: readonly ICoreRegion[], store: DisposableStore): void {
 		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowAlgorithms, this._commandService, store, this._hoverService);
 		const marks = regions.reduce((sum, region) => sum + region.marks.length, 0);
 		append(this._toolbar, $('span.core-view-hint.marks')).textContent = marks === 1 ? localize('oneMark', "1 piece of important code") : localize('marks', "{0} pieces of important code", marks);
@@ -445,9 +371,6 @@ export class AlgorithmViewPane extends EditorPane {
 		}
 		append(this._toolbar, $('.core-view-space'));
 		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._commandService, store, this._hoverService);
-		if (hadFocus) {
-			this._root.focus();
-		}
 	}
 
 	private _renderMessage(hasNotes: boolean): void {
