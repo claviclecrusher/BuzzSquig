@@ -19,6 +19,8 @@ export interface ICoreMark {
 	readonly firstLine: string;
 	readonly lastLine: string;
 	readonly note?: string;
+	/** Its place in the algorithm view, once the user moved something there. */
+	readonly order?: number;
 }
 
 interface ICoreMarksFile {
@@ -53,6 +55,7 @@ export function parseMarks(text: string, newId: () => string): ICoreMark[] {
 			firstLine: typeof mark.firstLine === 'string' ? mark.firstLine : '',
 			lastLine: typeof mark.lastLine === 'string' ? mark.lastLine : '',
 			...(typeof mark.note === 'string' && mark.note ? { note: mark.note } : {}),
+			...(Number.isInteger(mark.order) ? { order: mark.order } : {}),
 		});
 	}
 	return marks;
@@ -67,7 +70,7 @@ export function serializeMarks(marks: readonly ICoreMark[]): string {
 	const sorted = [...marks].sort((a, b) => a.path === b.path ? a.startLine - b.startLine : a.path < b.path ? -1 : 1);
 	const content: ICoreMarksFile = {
 		version: 1,
-		marks: sorted.map(({ path, startLine, endLine, firstLine, lastLine, note }) => ({ path, startLine, endLine, firstLine, lastLine, ...(note ? { note } : {}) })),
+		marks: sorted.map(({ path, startLine, endLine, firstLine, lastLine, note, order }) => ({ path, startLine, endLine, firstLine, lastLine, ...(note ? { note } : {}), ...(order !== undefined ? { order } : {}) })),
 	};
 	return JSON.stringify(content, undefined, '\t') + '\n';
 }

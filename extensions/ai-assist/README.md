@@ -111,6 +111,8 @@ The structure view shows the project as blocks: folders, the files in them, and 
 
 The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the structure view.
 
+The arrows at the top right of a piece of important code move it up and down, also between the code of other files. The order is saved with the marks in `.nazar/core.json`. AI changes outside of the important code stay next to the code around them. **Order by File** at the top goes back to the order of files and lines.
+
 In the editor, the star at the top right highlights the important code and opens a bar:
 
 - **Up and down** (`Alt+,` and `Alt+.`; with `Ctrl` on macOS) go through the important code of the file and then on to the next file.

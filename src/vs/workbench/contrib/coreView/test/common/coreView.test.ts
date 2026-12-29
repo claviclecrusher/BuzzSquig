@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { columnCount, fillColumns, refillColumns } from '../../common/algorithmLayout.js';
+import { columnCount, fillColumns, inShownOrder, neighbourChange, placeBefore, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
 import { layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
@@ -235,9 +235,9 @@ suite('Structure view', () => {
 
 		test('are written and read again', () => {
 			let id = 0;
-			const marks = [{ ...mark(5, 9, 'a', 'b'), note: 'n' }, mark(1, 2, 'c', 'd')];
+			const marks = [{ ...mark(5, 9, 'a', 'b'), note: 'n', order: 0 }, mark(1, 2, 'c', 'd')];
 			const read = parseMarks(serializeMarks(marks), () => String(++id));
-			assert.deepStrictEqual(read.map(({ startLine, note }) => [startLine, note]), [[1, undefined], [5, 'n']]);
+			assert.deepStrictEqual(read.map(({ startLine, note, order }) => [startLine, note, order]), [[1, undefined, undefined], [5, 'n', 0]]);
 		});
 
 		test('do not lead out of the folder, and damaged ones are left out', () => {
@@ -304,6 +304,36 @@ suite('Structure view', () => {
 			assert.deepStrictEqual(refillColumns([10, 10, 10, 10, 10, 10], 2, [0, 1, 1, 1, 1, 1]), [0, 0, 0, 1, 1, 1]);
 			assert.deepStrictEqual(refillColumns([10, 10], 2, [0, undefined]), [0, 1]);
 			assert.deepStrictEqual(refillColumns([10, 10], 1, [0, 1]), [0, 0]);
+		});
+
+		const pieces = (...ids: string[]) => ids.map(id => {
+			const { file, line, order } = /^(?<file>[a-z])(?<line>\d+)(?:#(?<order>\d+))?$/.exec(id)!.groups!;
+			return { id: file + line, file, startLine: Number(line), endLine: Number(line) + 1, order: order ? Number(order) : undefined };
+		});
+
+		test('code is shown as arranged, and what has no place next to the code around it', () => {
+			const shown = (...ids: string[]) => inShownOrder(pieces(...ids)).map(({ id }) => id).join(' ');
+			assert.deepStrictEqual([
+				shown('b1', 'a9', 'a1'),
+				shown('a1#2', 'a5#0', 'b1#1'),
+				shown('a1#2', 'a3', 'a4', 'a5#0', 'b1#1', 'c1'),
+				shown('a1', 'a2', 'a5#1', 'b1#0'),
+			], ['a1 a9 b1', 'a5 b1 a1', 'a5 b1 a1 a3 a4 c1', 'b1 a1 a2 a5']);
+		});
+
+		test('code is moved before other code', () => {
+			assert.deepStrictEqual([
+				placeBefore(pieces('a1', 'a5', 'b1'), ['b1'], ['a5']),
+				placeBefore(pieces('a1#1', 'a5#2', 'b1#0'), ['a1', 'a5'], ['b1']),
+				placeBefore(pieces('a1', 'b1'), ['b1'], ['gone']),
+			], [['a1', 'b1', 'a5'], ['a1', 'a5', 'b1'], ['a1', 'b1']]);
+		});
+
+		test('goes through the changes in the order in which they are shown', () => {
+			const shown = inShownOrder(pieces('a1#2', 'a11', 'a21#0', 'b1#1'));
+			const changes = shown.map(({ id, startLine }, piece) => ({ id, piece, startLine }));
+			const go = (at: string | undefined, direction: 'next' | 'previous') => neighbourChange(shown, changes, at ? { file: at[0], line: Number(at.slice(1)) } : undefined, direction)?.id;
+			assert.deepStrictEqual([undefined, 'a21', 'b1', 'a1', 'a5', 'a11'].map(at => [go(at, 'next'), go(at, 'previous')]), [['a21', 'a11'], ['b1', 'a11'], ['a1', 'a21'], ['a11', 'b1'], ['a11', 'a1'], ['a21', 'a1']]);
 		});
 	});
 
