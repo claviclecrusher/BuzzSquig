@@ -265,7 +265,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		const osProxyResolverPlatformPackage = gulp.src(getOSProxyResolverPlatformFiles(platform, arch), { base: '.', dot: true, allowEmpty: true });
 		// `cleanedDeps` has already dropped dot files; keep those of the platform packages, such as SDK plugin manifests.
 		const deps = merge(cleanedDeps, osProxyResolverPlatformPackage)
-			// BuzzSquig ships without the Copilot runtime (the SDK stays a build-time dependency of the agent host sources).
+			// Nazar ships without the Copilot runtime (the SDK stays a build-time dependency of the agent host sources).
 			.pipe(filter(['**', '!**/node_modules/@microsoft/copilot-sdk*/**', '!**/node_modules/@github/copilot*/**'], { dot: true }))
 			.pipe(filter(getCopilotExcludeFilter(platform, arch), { dot: true }))
 			.pipe(filter(getCopilotTgrepExcludeFilter(platform, arch), { dot: true }))

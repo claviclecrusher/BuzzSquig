@@ -1,6 +1,6 @@
 # Remote - SSH
 
-Opens folders on other machines over SSH. This is [Open Remote - SSH](https://github.com/jeanp413/open-remote-ssh) 0.6.2 by jeanp413 (MIT, see `LICENSE.txt`), changed for BuzzSquig and built into it, so nothing has to be installed. Its version number starts with 100 so that a copy from an extension registry never replaces it.
+Opens folders on other machines over SSH. This is [Open Remote - SSH](https://github.com/jeanp413/open-remote-ssh) 0.6.2 by jeanp413 (MIT, see `LICENSE.txt`), changed for Nazar and built into it, so nothing has to be installed. Its version number starts with 100 so that a copy from an extension registry never replaces it.
 
 ## Requirements of the SSH host
 
@@ -12,7 +12,7 @@ Opens folders on other machines over SSH. This is [Open Remote - SSH](https://gi
 
 1. Choose **Connect to Server...** on the Welcome page or in the menu at the bottom left.
 2. Type an address such as `user@host` or `user@host:2222`, or choose a server: the ones you used before and those in the SSH configuration file (`~/.ssh/config`, on Windows `C:\Users\<you>\.ssh\config`) are listed.
-3. Choose a folder of the server. The first connection installs the server part in `~/.buzzsquig-server` on the host.
+3. Choose a folder of the server. The first connection installs the server part in `~/.nazar-server` on the host.
 
 `Remote-SSH: Open SSH Configuration File...` opens the configuration. An example:
 

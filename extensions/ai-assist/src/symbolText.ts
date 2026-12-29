@@ -122,7 +122,7 @@ const mapFile = (folder: string) => folder ? `${folder}.md` : '_root.md';
 /** Texts that were made before, with what they were made from. */
 export type Made = Map<string /* folder */, { readonly from: readonly (readonly MapSymbol[])[]; readonly paths: string; readonly text: string }>;
 
-/** The files of `.agent/symbols`, by path in it. What is in `made` and did not change is taken from there. */
+/** The files of `.nazar/symbols`, by path in it. What is in `made` and did not change is taken from there. */
 export function mapFiles(files: Files, made: Made = new Map()): Map<string, string> {
 	const result = new Map<string, string>();
 	const overview: string[] = [];

@@ -23,12 +23,12 @@ test('commands that Auto asks about', () => {
 	];
 	const safe = [
 		'python train.py --lr 0.1', 'pytest -q', 'npm run test', 'npm run format', 'git status', 'git diff HEAD~1', 'git reset HEAD a.py', 'git checkout -b new', 'git commit -m "Add rmsnorm"', 'git stash',
-		'ls -la', 'node --version', 'python .agent/tmp/check.py > out.txt', 'cat form.txt', 'make -j8', 'docker run image', 'find . -name "*.py"', 'curl https://x.org -o x', 'Get-ChildItem', 'chmod +x run.sh',
+		'ls -la', 'node --version', 'python .nazar/tmp/check.py > out.txt', 'cat form.txt', 'make -j8', 'docker run image', 'find . -name "*.py"', 'curl https://x.org -o x', 'Get-ChildItem', 'chmod +x run.sh',
 	];
 	assert.deepStrictEqual({ missed: risky.filter(command => !isRiskyCommand(command)), wrong: safe.filter(isRiskyCommand) }, { missed: [], wrong: [] });
 });
 
 test('temporary files stay in their folder', () => {
-	assert.deepStrictEqual(['a.py', 'x/./b.py', '.agent/tmp/a.py', 'x\\y.py', '../a.py', 'x/../../a.py', '/etc/a', 'C:\\a', '', 'x/', '.'].map(tempPath), ['a.py', 'x/b.py', 'a.py', 'x/y.py', undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+	assert.deepStrictEqual(['a.py', 'x/./b.py', '.nazar/tmp/a.py', 'x\\y.py', '../a.py', 'x/../../a.py', '/etc/a', 'C:\\a', '', 'x/', '.'].map(tempPath), ['a.py', 'x/b.py', 'a.py', 'x/y.py', undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 	assert.deepStrictEqual([planName(new Date(2026, 0, 5), 1), planName(new Date(2026, 11, 29), 2)], ['plan_2026-01-05.md', 'plan_2026-12-29_2.md']);
 });

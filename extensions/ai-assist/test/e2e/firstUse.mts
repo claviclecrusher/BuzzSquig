@@ -70,7 +70,9 @@ const internet = new Relay(Number(new URL(mock.url).port));
 await internet.start();
 if (options.part !== 'errors') {
 	// A server left over from an earlier test would not know this mock.
-	ssh('pkill -u "$(id -u)" -f "[.]buzzsquig-server/bin" || true');
+	ssh('pkill -u "$(id -u)" -f "[.]nazar-server/bin" || true');
+	// What the server had under its old name, to be taken over
+	ssh('rm -rf ~/.nazar-server ~/.buzzsquig-server; mkdir -p ~/.buzzsquig-server/extensions; echo kept > ~/.buzzsquig-server/extensions/of-the-user.txt');
 	ssh('rm -rf ~/first-use; mkdir -p ~/first-use/src; sed -i /ANTHROPIC_BASE_URL/d ~/.profile; cat >> ~/.profile', `export ANTHROPIC_BASE_URL=http://127.0.0.1:${internet.port}\n`);
 	ssh(`cat > ~/first-use/${file}`, before);
 }
@@ -204,6 +206,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await answer(password(), options.password);
 		await picture('connecting', 1500);
 		await until('the folders of the server are offered', async () => await input().inputValue() === `/home/${options.user}/`, 150_000);
+		await until('the server has what it had under its old name', async () => ssh('cat ~/.nazar-server/extensions/of-the-user.txt; ls -d ~/.buzzsquig-server 2> /dev/null || true').trim() === 'kept');
 		await picture('folders', 1500);
 	},
 	async 'open a folder'() {

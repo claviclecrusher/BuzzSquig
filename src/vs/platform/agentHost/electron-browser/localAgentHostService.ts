@@ -148,7 +148,7 @@ function notifyOnFatalAgentHostStartError(notificationService: INotificationServ
  * Keeps management-channel calls on the same MessagePort generation as the
  * connected AHP transport.
  */
-const BUZZSQUIG_NO_AGENT_HOST: boolean = true;
+const NAZAR_NO_AGENT_HOST: boolean = true;
 
 export class LocalAgentHostManagementConnection extends Disposable {
 
@@ -383,8 +383,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	startAgentHost(): void {
-		// BuzzSquig ships without the Copilot runtime that the Agent Host process loads, so it is never started.
-		if (BUZZSQUIG_NO_AGENT_HOST) {
+		// Nazar ships without the Copilot runtime that the Agent Host process loads, so it is never started.
+		if (NAZAR_NO_AGENT_HOST) {
 			return;
 		}
 		if (!this._protocolClient) {

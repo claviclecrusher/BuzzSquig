@@ -173,7 +173,7 @@ test('Rust: a trait implemented in another file', async () => {
 	assert.deepStrictEqual({ relations: relations(model), parent: model.files.get('b.rs')[1].parent }, { relations: ['a.rs#A T b.rs#T'], parent: 'a.rs#A' });
 });
 
-test('The files of .agent/symbols', async () => {
+test('The files of .nazar/symbols', async () => {
 	const files = mapFiles((await mapOf(project)).files);
 	assert.deepStrictEqual([...files.keys()].sort(), ['_overview.md', '_root.md', 'pkg.md']);
 	assert.strictEqual(files.get('pkg.md').split('## Symbols')[0].split('## Class diagram')[1].trim(), [

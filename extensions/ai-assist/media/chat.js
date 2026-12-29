@@ -27,7 +27,7 @@
 		ask: 'Ask: answers questions and highlights the related places. Changes and runs nothing.',
 		plan: 'Plan: checks your request against the code, lets you decide what is open, and saves the plan. Changes and runs nothing.',
 		edit: 'Edit: proposes changes, which you accept or reject. Runs nothing.',
-		run: 'Run: runs what you ask for; you approve each command. Writes only temporary files, in .agent/tmp.',
+		run: 'Run: runs what you ask for; you approve each command. Writes only temporary files, in .nazar/tmp.',
 		auto: 'Auto: changes, runs and repeats until the task is done. Asks only before commands that could delete, end or publish something.',
 	};
 

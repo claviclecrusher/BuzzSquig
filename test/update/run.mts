@@ -6,7 +6,7 @@
 // End-to-end test of the update on Windows: installs the editor, makes it look like an older build, offers it the
 // same installer as the latest release, clicks "Update", and waits for the restarted editor.
 //
-//   node test/update/run.mts --setup <BuzzSquigUserSetup .exe> --out <folder for the editor, logs and pictures>
+//   node test/update/run.mts --setup <NazarUserSetup .exe> --out <folder for the editor, logs and pictures>
 //
 // Not as administrator: the editor does not update itself then. Playwright has to be resolvable (NODE_PATH works).
 
@@ -27,7 +27,7 @@ const { values } = parseArgs({ options: { setup: { type: 'string' }, out: { type
 const setup = path.resolve(values.setup!);
 const out = path.resolve(values.out!);
 const editor = path.join(out, 'editor');
-const executable = path.join(editor, 'BuzzSquig.exe');
+const executable = path.join(editor, 'Nazar.exe');
 const productFile = path.join(editor, 'resources', 'app', 'product.json');
 
 function powershell(command: string): string {
@@ -97,7 +97,7 @@ try {
 		timeout: 60_000
 	});
 	const page = await app.firstWindow();
-	const prompt = page.locator('.notifications-toasts .notification-list-item', { hasText: 'A new version of BuzzSquig is available' });
+	const prompt = page.locator('.notifications-toasts .notification-list-item', { hasText: 'A new version of Nazar is available' });
 	await prompt.waitFor({ timeout: 60_000 });
 	await sleep(1000);
 	console.log(`Offered: ${await prompt.locator('.notification-list-item-message').innerText()}`);

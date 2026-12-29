@@ -5,10 +5,10 @@ Depends: @@DEPENDS@@
 Recommends: @@RECOMMENDS@@
 Priority: optional
 Architecture: @@ARCHITECTURE@@
-Maintainer: BuzzSquig contributors <noreply@github.com>
+Maintainer: Nazar contributors <noreply@github.com>
 Homepage: https://github.com/claviclecrusher/BuzzSquig
 Installed-Size: @@INSTALLEDSIZE@@
 Description: Code editor with a built-in AI assistant.
- BuzzSquig is a fork of Code - OSS (the open source base of Visual Studio
+ Nazar is a fork of Code - OSS (the open source base of Visual Studio
  Code) with an AI assistant that works with Claude, OpenAI or a local model.
  Unofficial; not affiliated with Microsoft.

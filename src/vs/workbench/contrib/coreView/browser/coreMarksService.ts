@@ -21,9 +21,11 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
+import { moveFromAgentFolder } from './agentFolder.js';
 
 export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the structure view."));
 
@@ -66,10 +68,12 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		@ITextFileService private readonly _textFileService: ITextFileService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ILogService private readonly _logService: ILogService,
+		@IWorkspaceTrustManagementService private readonly _trustService: IWorkspaceTrustManagementService,
 	) {
 		super();
 		this._ready = this._readAll();
 		this._register(this._workspaceService.onDidChangeWorkspaceFolders(() => this._readAll()));
+		this._register(this._trustService.onDidChangeTrust(() => this._readAll()));
 		this._register(this._fileService.onDidFilesChange(event => {
 			for (const folder of this._workspaceService.getWorkspace().folders) {
 				if (event.contains(this._fileOf(folder))) {
@@ -191,7 +195,13 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		if (this._marks.get().some(mark => !isOpen(mark.uri))) {
 			this._set(this._marks.get().filter(mark => isOpen(mark.uri)));
 		}
-		await Promise.all(folders.map(folder => this._queue.queue(() => this._read(folder))));
+		await this._trustService.workspaceTrustInitialized;
+		await Promise.all(folders.map(folder => this._queue.queue(async () => {
+			if (this._trustService.isWorkspaceTrusted()) {
+				await moveFromAgentFolder(folder.uri, this._fileService).catch(error => this._logService.warn('[coreView] could not move the files of .agent', error));
+			}
+			await this._read(folder);
+		})));
 	}
 
 	private async _read(folder: IWorkspaceFolder): Promise<void> {

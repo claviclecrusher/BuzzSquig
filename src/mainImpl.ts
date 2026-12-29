@@ -9,11 +9,12 @@ import * as os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { configurePortable } from './bootstrap-node.js';
 import { bootstrapESM } from './bootstrap-esm.js';
-import { app, protocol, crashReporter, Menu, contentTracing, session } from 'electron';
+import { app, dialog, protocol, crashReporter, Menu, contentTracing, session } from 'electron';
 import minimist from 'minimist';
 import { product } from './bootstrap-meta.js';
 import { parse } from './vs/base/common/jsonc.js';
 import { getUserDataPath } from './vs/platform/environment/node/userDataPath.js';
+import { moveDataFromOldName } from './vs/platform/environment/node/renamedData.js';
 import * as perf from './vs/base/common/performance.js';
 import { resolveNLSConfiguration } from './vs/base/node/nls.js';
 import { getUNCHost, addUNCHostToAllowlist } from './vs/base/node/unc.js';
@@ -34,6 +35,11 @@ perf.mark('code/didLoadMainBundle');
 const portable = configurePortable(product);
 
 const args = parseCLIArgs();
+// Before argv.json is read or created
+const notMoved = moveDataFromOldName(args, product);
+if (notMoved.length) {
+	dialog.showErrorBox('Nazar', `The data of BuzzSquig could not be taken over from:\n${notMoved.join('\n')}\n\nNothing in there was changed. Nazar starts without it.`);
+}
 // Configure static command line arguments
 perf.mark('code/willConfigureCommandlineSwitches');
 const argvConfig = configureCommandlineSwitchesSync(args);

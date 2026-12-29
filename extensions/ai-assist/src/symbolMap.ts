@@ -15,7 +15,7 @@ import { findText, generatedMark, Made, mapFiles, promptText } from './symbolTex
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
-// or when the structure view asks for it, follows the files from then on, and is written to `.agent/symbols`
+// or when the structure view asks for it, follows the files from then on, and is written to `.nazar/symbols`
 // from the first message on.
 
 const maxFiles = 20_000;
@@ -30,9 +30,9 @@ const updateDelay = 500;
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
 const cacheVersion = 2;
-const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.agent)\//;
+const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
-const agentFolder = '.agent';
+const agentFolder = '.nazar';
 const ignoreText = `# Written by AI Assist. What it can make again at any time is not committed.
 # Other files in this folder, such as what you marked as important, are.
 /symbols/
@@ -369,7 +369,7 @@ export class SymbolMap implements vscode.Disposable {
 		}
 	}
 
-	/** Writes the map to `.agent/symbols` of each workspace folder, after what is being written. */
+	/** Writes the map to `.nazar/symbols` of each workspace folder, after what is being written. */
 	private write(): void {
 		this.writing = this.writing.then(async () => {
 			for (const folder of vscode.workspace.workspaceFolders ?? []) {

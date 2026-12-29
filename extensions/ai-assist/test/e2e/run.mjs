@@ -162,7 +162,7 @@ const claudeScripts = {
 			{ tool: 'write_temp_file', input: { name: '../../src/app.js', content: '' } },
 			{ tool: 'write_temp_file', input: { name: 'linked/app.js', content: '' } },
 			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Bye' } },
-			{ tool: 'run_command', input: { command: 'node .agent/tmp/try.js' } },
+			{ tool: 'run_command', input: { command: 'node .nazar/tmp/try.js' } },
 		],
 		[{ text: 'Tried it.' }],
 	],

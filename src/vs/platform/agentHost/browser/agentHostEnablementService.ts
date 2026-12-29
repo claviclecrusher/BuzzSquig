@@ -47,7 +47,7 @@ class BrowserAgentHostEnablementService extends AgentHostEnablementService {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IManagedSettingsService managedSettingsService: IManagedSettingsService,
 	) {
-		// BuzzSquig ships without the Copilot runtime that the Agent Host loads, so the Agent Host is never available.
+		// Nazar ships without the Copilot runtime that the Agent Host loads, so the Agent Host is never available.
 		super(false, configurationService, contextKeyService, managedSettingsService);
 	}
 }

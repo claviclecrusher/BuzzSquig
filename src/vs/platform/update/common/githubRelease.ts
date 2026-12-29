@@ -32,7 +32,7 @@ export function getUpdateFromRelease(release: IGitHubRelease, current: { readonl
 	}
 
 	for (const asset of release.assets) {
-		const name = /^BuzzSquigUserSetup-(\w+)-(\d+\.\d+\.\d+)\.exe$/.exec(asset.name);
+		const name = /^NazarUserSetup-(\w+)-(\d+\.\d+\.\d+)\.exe$/.exec(asset.name);
 		const sha256hash = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? '')?.[1];
 		if (name?.[1] === arch && sha256hash) {
 			return { version: commit, productVersion: name[2], timestamp, url: asset.browser_download_url, sha256hash };

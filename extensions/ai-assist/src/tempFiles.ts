@@ -6,10 +6,10 @@
 import * as vscode from 'vscode';
 import { hasLink, protectedReason } from './protectedFiles';
 
-// `.agent/tmp`: the plans, and the scripts written in Run mode. These files are not part of the project, so
+// `.nazar/tmp`: the plans, and the scripts written in Run mode. These files are not part of the project, so
 // they do not wait for review, and git leaves them out.
 
-export const tempFolder = '.agent/tmp';
+export const tempFolder = '.nazar/tmp';
 
 /** Writes `text` to `relative`, a path from `tempPath`, in the temporary folder of `folder`. */
 export async function writeTempFile(folder: vscode.Uri, relative: string, text: string): Promise<void> {

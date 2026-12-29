@@ -1,0 +1,53 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import { joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { parseMarks } from '../common/coreMarks.js';
+
+/** What the application writes into its folder of a project, and how to tell that it did. Other tools use `.agent` too. */
+const ownEntries: readonly { readonly name: string; readonly proof: string; readonly isOwn: (text: string) => boolean }[] = [
+	{ name: 'core.json', proof: 'core.json', isOwn: isMarksFile },
+	{ name: 'tmp', proof: 'tmp/.gitignore', isOwn: text => text.trim() === '*' },
+	{ name: 'symbols', proof: 'symbols/_overview.md', isOwn: text => text.startsWith('<!-- Written by AI Assist') },
+	// The last one: it keeps the others out of git
+	{ name: '.gitignore', proof: '.gitignore', isOwn: text => text.startsWith('# Written by AI Assist') },
+];
+
+/**
+ * Until December 2026 `.nazar` was called `.agent`. Moves what the application wrote there, and removes the
+ * folder when nothing else is in it. What `.nazar` has already is left where it is.
+ */
+export async function moveFromAgentFolder(folder: URI, fileService: IFileService): Promise<void> {
+	const from = joinPath(folder, '.agent');
+	const to = joinPath(folder, '.nazar');
+	const [old, current] = await fileService.resolveAll([{ resource: from }, { resource: to }]);
+	// A link leads to files that may belong to something else
+	if (!old.success || !old.stat?.isDirectory || old.stat.isSymbolicLink || current.stat?.isSymbolicLink) {
+		return;
+	}
+	for (const { name, proof, isOwn } of ownEntries) {
+		const entry = old.stat.children?.find(child => child.name === name);
+		if (!entry || entry.isSymbolicLink || current.stat?.children?.some(child => child.name === name)) {
+			continue;
+		}
+		const text = await fileService.readFile(joinPath(from, proof)).then(content => content.value.toString(), () => undefined);
+		if (text !== undefined && isOwn(text)) {
+			await fileService.move(joinPath(from, name), joinPath(to, name));
+		}
+	}
+	if (!(await fileService.resolve(from)).children?.length) {
+		await fileService.del(from);
+	}
+}
+
+function isMarksFile(text: string): boolean {
+	try {
+		parseMarks(text, () => '');
+		return true;
+	} catch {
+		return false;
+	}
+}
