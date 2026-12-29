@@ -143,8 +143,8 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		const osNodeRelease = release();
 		this.telemetryService.publicLog2<WindowsUpdateInitEvent, WindowsUpdateInitClassification>('windowsUpdateInit', { osRelease, osNodeRelease });
 
-		// Without an update URL there are no updates to miss as administrator, so nothing to warn about.
-		if (this.updateSource && this.productService.target === 'user' && await this.nativeHostMainService.isAdmin(undefined)) {
+		// Without an update URL, or with updates turned off for this start, there are no updates to miss as administrator, so nothing to warn about.
+		if (this.updateSource && !this.environmentMainService.disableUpdates && this.productService.target === 'user' && await this.nativeHostMainService.isAdmin(undefined)) {
 			this.setState(State.Disabled(DisablementReason.RunningAsAdmin));
 			this.logService.info('update#ctor - updates are disabled due to running as Admin in user setup');
 			return;
