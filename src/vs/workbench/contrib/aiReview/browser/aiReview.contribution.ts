@@ -5,7 +5,7 @@
 
 import { Emitter } from '../../../../base/common/event.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -66,7 +66,7 @@ function isInChat(accessor: ServicesAccessor): boolean {
 }
 
 /** The structure view and the algorithm view show the changes themselves, in code editors of their own. */
-function activeProjectView(accessor: ServicesAccessor): Pick<ProjectViewPane<IDisposable>, 'changeEditor'> | undefined {
+function activeProjectView(accessor: ServicesAccessor): Pick<ProjectViewPane, 'changeEditor'> | undefined {
 	const pane = accessor.get(IEditorService).activeEditorPane;
 	return pane instanceof ProjectViewPane && isProjectView(pane.getId()) ? pane : undefined;
 }

@@ -160,10 +160,21 @@ kbd {
 	cursor: pointer;
 }
 
+/* There the background of code is as dark as the color of links. */
+.vscode-high-contrast-light .markdown code.link {
+	color: var(--vscode-textPreformat-foreground);
+	text-decoration: underline;
+}
+
 .markdown pre {
 	margin: 0;
 	overflow-x: auto;
 	padding: 8px 10px;
+}
+
+/* The app gives code a color for its own background, which in high contrast is the opposite of the one here. */
+pre code {
+	color: inherit;
 }
 
 .markdown pre code {
