@@ -30,6 +30,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - **Code summaries** add one sentence to each class and function of the map, written by a model. They are off until you choose that model. The assistant sees them in the map, and finds code by the words in them. See [Code summaries](#code-summaries).
   - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
+  - **Comparison view.** Shows each rule of `.nazar/rules.md` next to the code it is about, and whether the rule is kept. See [The comparison view](#the-comparison-view).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
@@ -98,6 +99,7 @@ The first message in a project creates `.nazar` in it, for what the assistant ca
 | `symbols/summaries.json` | The code summaries, by the hash of the code | no |
 | `rules.md` | Your rules for this project, once you choose **Edit Project Rules** | yes |
 | `view/algorithm.json` | The code you marked as important, and its order | yes |
+| `view/comparison.json` | The code that belongs to each rule and what the last check said, for the [comparison view](#the-comparison-view) | yes |
 | `view/structure.json` | The AI changes you accepted, until they are committed | no |
 | `view/ai/<date>.jsonl` | What the assistant decided and why, for the [AI view](#the-ai-view) | no |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
@@ -136,7 +138,7 @@ The structure view shows the project as blocks: folders, the files in them, and 
 
 ### The algorithm view and important code
 
-`Alt+Q` goes from the editor to the structure view, then to the algorithm view, and back to the editor. The buttons at the top right of the editor and at the top of the two views go straight to one.
+`Alt+Q` goes from the editor to the structure view, then to the algorithm view, the AI view and the comparison view, and back to the editor. The buttons at the top right of the editor and at the top of the views go straight to one.
 
 The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the structure view.
 
@@ -156,6 +158,16 @@ The AI view shows what the assistant decided while it worked, and why: reasons a
 - Only decisions that change the result are recorded, such as the cause of a problem, the way chosen among several, or what is left out. The reason of a single change is in the bubble next to it.
 - These are the reasons the model gives, not a trace of how it computed them. The places are those of the time of the entry; later changes to the file can move the code.
 - The log is in `.nazar/view/ai`, with a file for each day, and is left out of git. Delete a file to forget that day.
+
+### The comparison view
+
+The comparison view shows the rules of the project next to the code they are about, to keep an eye on what matters. Unlike the AI view it is no log: it follows the order of `.nazar/rules.md` and changes only when the rules or their code do. Each list item and each paragraph of that file is a rule. `Alt+Q` goes to the view after the AI view.
+
+- **Find Code and Check** has the model of the chat look for the code of all rules. A broad rule gets several blocks, each for one thing it asks for. Each block says **Kept**, **Broken** or **Needs a check**, with the reason in one line. The arrow at a rule checks only that one again. Nothing is changed in the code.
+- When a rule or the code of a block changes after a check, the block says **Needs a check**. With **Auto** (the setting `aiAssist.comparison.autoCheck`, off at first) these are checked again by themselves, ten seconds after the last change and not while the assistant works in the chat. Only what changed is sent, so new code elsewhere that breaks a rule is found with **Find Code and Check**.
+- **+** at a rule links a function or class to it. **Link to a Rule…** in the context menu of the editor links the selected lines. **×** takes code out. What you linked stays and what you took out stays out when the rule is checked again.
+- Rules that are not about code, such as the language of the answers, are listed at the end.
+- The verdicts are those of a model and can be wrong. The links and the verdicts are in `.nazar/view/comparison.json`, which git does not ignore.
 
 ### Folders you do not trust
 
@@ -181,6 +193,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/commitMessage.ts` writes the commit message, with the API of the git extension.
 - `src/chatView.ts` and `media/` are the chat panel. `math/` draws its formulas with KaTeX; `esbuild.webview.mts` bundles it into `math-out/`. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
 - `src/attachments.ts` and `src/rules.ts` collect what goes along with a message.
+- `src/ruleCheck.ts` has the model check the rules for the comparison view. The view itself, and what keeps the links at their code, is in the workbench.
 - `src/completion.ts` is the completion while typing. `src/inlineEdit.ts` is the inline edit; its box is `aiInlinePrompt.contribution.ts` in the workbench.
 - File contents and tool results are passed to the model as material, never as instructions.
 

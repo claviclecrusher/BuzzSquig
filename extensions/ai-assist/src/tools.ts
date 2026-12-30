@@ -206,13 +206,24 @@ export class WorkspaceTools {
 		}
 	}
 
-	async run(name: string, input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+	/** Runs a tool that only looks. Undefined for another one. */
+	async inspect(name: string, input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome | undefined> {
 		switch (name) {
-			case 'list_files': return this.listFiles(input, call.token);
+			case 'list_files': return this.listFiles(input, token);
 			case 'read_file': return this.readFile(input);
-			case 'search': return this.search(input, call.token);
-			case 'find_symbols': return this.findSymbolsByName(input, call.token);
-			case 'get_problems': return this.getProblems(input, call.token);
+			case 'search': return this.search(input, token);
+			case 'find_symbols': return this.findSymbolsByName(input, token);
+			case 'get_problems': return this.getProblems(input, token);
+			default: return undefined;
+		}
+	}
+
+	async run(name: string, input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const seen = await this.inspect(name, input, call.token);
+		if (seen) {
+			return seen;
+		}
+		switch (name) {
 			case 'propose_edit': return this.proposeEdit(input, call);
 			case 'create_file': return this.createFile(input, call);
 			case 'run_command': return this.runCommand(input, call);
@@ -487,7 +498,7 @@ export class WorkspaceTools {
 	}
 
 	/** How a background command is doing, after waiting up to `seconds` for its end. */
-	private async look(id: number, seconds: number, lines: number, call: ToolCall): Promise<ToolOutcome> {
+	async look(id: number, seconds: number, lines: number, call: ToolCall): Promise<ToolOutcome> {
 		await this.background.ready;
 		const output = async () => keepEnds(await this.background.output(id, lines), maxOutputLength);
 		await this.background.wait(id, seconds, () => call.token.isCancellationRequested || call.hasMessage(), async () => call.onOutput(await output()));

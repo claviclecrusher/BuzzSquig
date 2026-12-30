@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// End-to-end test of the structure view and the algorithm view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
+// End-to-end test of the structure view, the algorithm view, the AI view and the comparison view (src/vs/workbench/contrib/coreView), used with keys and clicks, on a folder of this
 // computer or on one of a real SSH server. The model is the mock of mock.mjs.
 //
 //   node extensions/ai-assist/test/e2e/coreView.mts --app <editor executable> --out <empty folder for logs and screenshots>
@@ -151,54 +151,54 @@ write('.agent/rules/style.md', 'of another tool');
 const lineOf = (name: string, text: string) => read(name)!.split('\n').findIndex(line => line.includes(text)) + 1;
 
 const attention = lineOf('model.py', 'att = (q @');
-const mock = await startMockServer({
-	claude: {
-		'Try SiLU': [
-			[
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.GELU()', replace: 'self.act = nn.SiLU()', reason: 'SiLU trains more stably in this model' } },
-				{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 200', reason: 'The loss jumps after 100 steps' } },
-			],
-			[{ text: 'Changed.' }],
+/** What the model does, by a piece of the message. */
+const scripts: Record<string, object[][]> = {
+	'Try SiLU': [
+		[
+			{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.GELU()', replace: 'self.act = nn.SiLU()', reason: 'SiLU trains more stably in this model' } },
+			{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 200', reason: 'The loss jumps after 100 steps' } },
 		],
-		'Try GELU': [
-			[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.SiLU()', replace: 'self.act = nn.GELU()', reason: 'GELU is what the paper uses' } }],
-			[{ text: 'Changed.' }],
+		[{ text: 'Changed.' }],
+	],
+	'Try GELU': [
+		[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.SiLU()', replace: 'self.act = nn.GELU()', reason: 'GELU is what the paper uses' } }],
+		[{ text: 'Changed.' }],
+	],
+	'Use flash attention': [
+		[
+			{ tool: 'propose_edit', input: { path: 'model.py', find: files['model.py'].slice(files['model.py'].indexOf('class LayerNorm'), files['model.py'].indexOf('class CausalSelfAttention')), replace: '', reason: 'RMSNorm takes its place' } },
+			{ tool: 'propose_edit', input: { path: 'model.py', find: 'class GPT(nn.Module):', replace: 'class RMSNorm(nn.Module):\n    def forward(self, x):\n        return x\n\n\nclass GPT(nn.Module):' } },
+			{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_1 = LayerNorm(config.n_embd)', replace: 'self.ln_1 = RMSNorm()' } },
+			{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_2 = LayerNorm(config.n_embd)', replace: 'self.ln_2 = RMSNorm()' } },
+			{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_f = LayerNorm(config.n_embd)', replace: 'self.ln_f = RMSNorm()' } },
+			{ tool: 'propose_edit', input: { path: 'model.py', find: '    def forward(self, idx):', replace: '    def crop(self, size):\n        return size\n\n    def forward(self, idx):' } },
 		],
-		'Use flash attention': [
-			[
-				{ tool: 'propose_edit', input: { path: 'model.py', find: files['model.py'].slice(files['model.py'].indexOf('class LayerNorm'), files['model.py'].indexOf('class CausalSelfAttention')), replace: '', reason: 'RMSNorm takes its place' } },
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'class GPT(nn.Module):', replace: 'class RMSNorm(nn.Module):\n    def forward(self, x):\n        return x\n\n\nclass GPT(nn.Module):' } },
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_1 = LayerNorm(config.n_embd)', replace: 'self.ln_1 = RMSNorm()' } },
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_2 = LayerNorm(config.n_embd)', replace: 'self.ln_2 = RMSNorm()' } },
-				{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.ln_f = LayerNorm(config.n_embd)', replace: 'self.ln_f = RMSNorm()' } },
-				{ tool: 'propose_edit', input: { path: 'model.py', find: '    def forward(self, idx):', replace: '    def crop(self, size):\n        return size\n\n    def forward(self, idx):' } },
-			],
-			[{ text: 'Changed.' }],
+		[{ text: 'Changed.' }],
+	],
+	'Find the cause': [
+		[{
+			tool: 'record_decisions', input: {
+				reasons: [
+					{ id: 'r1', text: 'NaN appears only after step 3000', source: '' },
+					{ id: 'r2', text: 'The learning rate stays at its peak', source: 'train.py:4-6' },
+					{ id: 'r3', text: 'The gradient norm grows from 1.2 to 340', source: 'python train.py' },
+				],
+				decisions: [{ id: 'd1', text: 'The cause is the learning rate, not the attention', reasons: 'r1, r2, r3' }],
+			},
+		}],
+		[{ tool: 'record_decisions', input: { reasons: [], decisions: [{ id: 'd2', text: 'Halve the warmup', reasons: 'r2, r3' }] } }],
+		[{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 50', reason: 'The rate peaks too late', decision: 'd2' } }],
+		[{ text: 'Found.' }],
+	],
+	'Mark the important code': [
+		[
+			{ tool: 'mark_important', input: { path: 'model.py', start_line: attention, end_line: attention + 2, note: 'Attention score' } },
+			{ tool: 'mark_important', input: { path: 'model.py', start_line: 1, end_line: 2, note: 'Imports' } },
 		],
-		'Find the cause': [
-			[{
-				tool: 'record_decisions', input: {
-					reasons: [
-						{ id: 'r1', text: 'NaN appears only after step 3000', source: '' },
-						{ id: 'r2', text: 'The learning rate stays at its peak', source: 'train.py:4-6' },
-						{ id: 'r3', text: 'The gradient norm grows from 1.2 to 340', source: 'python train.py' },
-					],
-					decisions: [{ id: 'd1', text: 'The cause is the learning rate, not the attention', reasons: 'r1, r2, r3' }],
-				},
-			}],
-			[{ tool: 'record_decisions', input: { reasons: [], decisions: [{ id: 'd2', text: 'Halve the warmup', reasons: 'r2, r3' }] } }],
-			[{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 50', reason: 'The rate peaks too late', decision: 'd2' } }],
-			[{ text: 'Found.' }],
-		],
-		'Mark the important code': [
-			[
-				{ tool: 'mark_important', input: { path: 'model.py', start_line: attention, end_line: attention + 2, note: 'Attention score' } },
-				{ tool: 'mark_important', input: { path: 'model.py', start_line: 1, end_line: 2, note: 'Imports' } },
-			],
-			[{ text: 'Marked.' }],
-		],
-	},
-});
+		[{ text: 'Marked.' }],
+	],
+};
+const mock = await startMockServer({ claude: scripts });
 
 let folder = pathToFileURL(root).toString();
 const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
@@ -220,9 +220,10 @@ if (isRemote) {
 } else {
 	await editor.until('files of the folder', async () => await page.locator('.explorer-folders-view .monaco-list-row').count() > 0);
 }
-const core = page.locator('.core-view:not(.algorithm-view, .ai-view)');
+const core = page.locator('.core-view:not(.algorithm-view, .ai-view, .comparison-view)');
 const algorithms = page.locator('.algorithm-view');
 const ai = page.locator('.ai-view');
+const comparison = page.locator('.comparison-view');
 const block = (name: string) => core.locator('.core-block').filter({ has: page.locator('.core-block-header .name', { hasText: new RegExp(`^${name.replace('.', '\\.')}$`) }) });
 const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Functions of ${file}"]`);
 const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
@@ -283,6 +284,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await algorithms.waitFor();
 		await page.keyboard.press('Alt+KeyQ');
 		await ai.waitFor();
+		await page.keyboard.press('Alt+KeyQ');
+		await comparison.waitFor();
 		await page.keyboard.press('Alt+KeyQ');
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('the cursor is where it was', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class Block')}`), soon);
@@ -529,7 +532,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('and on with the keyboard', async () => await places() === [third, first, second].join(), soon);
 		await editor.until('the order is saved', async () => JSON.stringify(orders()) === '[1,2,0]', soon);
 		await picture('9-order');
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 5; i++) {
 			await page.keyboard.press('Alt+KeyQ');
 		}
 		await editor.until('and stays', async () => await places() === [third, first, second].join(), soon);
@@ -547,6 +550,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('saved', async () => read('train.py')!.includes('/ warmup\n    # end\n'), soon);
 		await region.locator('.star').click();
 		await editor.until('no longer important', async () => await algorithms.locator('.core-region').count() === 2, soon);
+		await page.keyboard.press('Alt+KeyQ');
 		await page.keyboard.press('Alt+KeyQ');
 		await page.keyboard.press('Alt+KeyQ');
 		await page.locator('.core-marks-bar').getByRole('button', { name: 'Close' }).click();
@@ -573,6 +577,68 @@ const steps: Record<string, () => Promise<void>> = {
 		await ai.locator('.decision .ai-view-link').click();
 		await editor.until('the changed line', async () => (await page.locator('.tab.active').innerText()).includes('train.py') && (await page.locator('.statusbar').innerText()).includes('Ln 5,'), soon);
 	},
+	async 'the comparison view shows the rules with their code'() {
+		write('.nazar/rules.md', '<!-- not a rule -->\n# Training\n\n- Experiments can be repeated\n- The warmup has 100 steps\n\n# Answers\n\n- Answer in Korean\n');
+		await page.keyboard.press('Alt+KeyQ');
+		await comparison.or(core).waitFor();
+		await page.locator('.core-view-switch').getByRole('button', { name: 'Go to the comparison view' }).click();
+		const cards = comparison.locator('.comparison-card');
+		await editor.until('the rules', async () => JSON.stringify(await comparison.locator('.comparison-text').allInnerTexts()) === JSON.stringify(['Experiments can be repeated', 'The warmup has 100 steps', 'Answer in Korean']), 2 * soon);
+		const [att, act, warmup] = [lineOf('model.py', 'att = (q @'), lineOf('model.py', 'self.act = '), lineOf('train.py', 'warmup = ')];
+		const kept = (title: string, places: string) => ({ title, verdict: 'kept', reason: '', places });
+		scripts['Check these rules'] = [
+			[
+				{ tool: 'report_rule', input: { rule: 2, blocks: [{ title: 'Too early', verdict: 'kept', reason: '', places: 'train.py:1' }] } },
+				{ tool: 'read_file', input: { path: 'model.py' } },
+				{ tool: 'read_file', input: { path: 'train.py' } },
+			],
+			[
+				{ tool: 'report_rule', input: { rule: 1, blocks: [kept('The attention is computed the same way', `model.py:${att}-${att + 1}`), { title: 'The activation is fixed', verdict: 'kept', reason: '', places: `model.py:${act}\ntrain.py:1` }] } },
+				{ tool: 'report_rule', input: { rule: 2, blocks: [{ title: 'warmup is 100', verdict: 'broken', reason: 'It is 50 here', places: `train.py:${warmup}` }] } },
+				{ tool: 'report_rule', input: { rule: 3, blocks: [] } },
+			],
+			[{ text: 'Done' }],
+		];
+		await comparison.getByRole('button', { name: 'Have the AI find the code' }).click();
+		const blocks = comparison.locator('.comparison-block');
+		const states = async () => (await blocks.locator('.state').allInnerTexts()).map(text => text.trim()).join();
+		await editor.until('each block with its state', async () => await states() === 'Kept,Kept,Broken' && await comparison.getByRole('button', { name: 'Have the AI find the code' }).isEnabled(), 2 * soon);
+		await editor.until('the code of each', async () => await comparison.locator('.core-region').count() === 4, soon);
+		check(await code(blocks.nth(2)), [read('train.py')!.split('\n')[warmup - 1].trim()], 'only the lines that matter');
+		check([await cards.count(), await comparison.locator('.comparison-row .text').innerText()], [2, 'Answer in Korean'], 'a rule without code is at the end');
+		check(JSON.parse(read('.nazar/view/comparison.json')!).rules.length, 3, 'kept in the project');
+		await picture('11-comparison');
+
+		await blocks.nth(2).locator('.view-lines:not(.line-delete) .view-line').click();
+		await page.keyboard.press('End');
+		await page.keyboard.type('0');
+		await editor.until('changed code needs a check', async () => await states() === 'Kept,Kept,Needs a check', soon);
+		await page.keyboard.press('Control+KeyZ');
+		await editor.until('and none when it is as before', async () => await states() === 'Kept,Kept,Broken', soon);
+
+		await blocks.nth(1).getByRole('button', { name: 'Take this code out' }).last().click();
+		await editor.until('one piece of code less', async () => await comparison.locator('.core-region').count() === 3, soon);
+		await comparison.locator('.comparison-row').getByRole('button', { name: 'Link code to this rule' }).click();
+		await page.locator('.quick-input-widget input[type=text]').fill('get_lr');
+		await page.locator('.quick-input-list .monaco-list-row', { hasText: 'get_lr' }).first().waitFor();
+		await page.keyboard.press('Enter');
+		await editor.until('linked by hand', async () => await cards.count() === 3 && await states() === 'Kept,Kept,Broken,Needs a check', soon);
+		await picture('12-linked');
+		await comparison.getByRole('button', { name: /^Go to the next block: Broken/ }).click();
+		check(await blocks.nth(2).evaluate(node => node === node.ownerDocument.activeElement), true, 'goes to what is broken');
+
+		// By itself: only what changed.
+		scripts['Check these rules'] = [
+			[{ tool: 'read_file', input: { path: 'train.py' } }],
+			[{ tool: 'report_rule', input: { rule: 1, blocks: [kept('It is about get_lr', `train.py:${lineOf('train.py', 'def get_lr')}-${lineOf('train.py', 'def get_lr') + 1}`)] } }],
+			[{ text: 'Done' }],
+		];
+		await comparison.getByRole('button', { name: 'Check rules and blocks again by itself' }).click();
+		await editor.until('checked by itself', async () => await states() === 'Kept,Kept,Broken,Kept', 2 * soon + 10_000);
+		await comparison.getByRole('button', { name: 'Check rules and blocks again by itself' }).click();
+		await page.locator('.core-view-switch').getByRole('button', { name: 'Go to the editor view' }).click();
+		await page.locator('.part.editor .monaco-editor').first().waitFor();
+	},
 	async 'takes the place of all editor groups'() {
 		await page.keyboard.press('Control+Backslash');
 		await editor.until('two groups', async () => await page.locator('.editor-group-container:visible').count() === 2, soon);
@@ -584,6 +650,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the algorithm view as well', async () => Math.abs(await width('.algorithm-view') - await width('.part.editor')) < 4, soon);
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('and the AI view', async () => Math.abs(await width('.ai-view') - await width('.part.editor')) < 4, soon);
+		await page.keyboard.press('Alt+KeyQ');
+		await editor.until('and the comparison view', async () => Math.abs(await width('.comparison-view') - await width('.part.editor')) < 4, soon);
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('all are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
 	},

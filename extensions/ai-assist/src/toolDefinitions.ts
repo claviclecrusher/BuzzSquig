@@ -304,6 +304,38 @@ const decisionTool: ToolDefinition = {
 	},
 };
 
+/** For the comparison view: what the model found about a rule. */
+const reportRuleTool: ToolDefinition = {
+	name: 'report_rule',
+	description: 'Report what you found about one rule: its blocks, each with the code that belongs to it and whether that code keeps to the rule. Call it once for each rule you were given, as soon as you are done with that rule. Another call for the same rule takes the place of the earlier one.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			rule: { type: 'integer', description: 'The number of the rule.' },
+			blocks: {
+				type: 'array',
+				description: 'One block for each separate thing that the rule asks for in the code. Empty when the rule is not about the code of the project.',
+				items: {
+					type: 'object',
+					properties: {
+						title: { type: 'string', description: 'What the code has to do for the rule, in one short sentence, in the language of the rule. For a rule that asks for one thing this can be close to the rule itself.' },
+						verdict: { type: 'string', description: '"kept": the code does what the title says. "broken": it does not, or only in part. "unclear": the code alone does not tell.' },
+						reason: { type: 'string', description: 'Why, in one short sentence in the language of the rule: for "broken" what is wrong, for "unclear" what would have to be known. Leave it empty for "kept" when the code speaks for itself.' },
+						places: { type: 'string', description: 'The code, one place on each line as path:first-last, such as "src/train.py:12-14". Only the lines that matter: usually a few, at most a function. When code that the rule asks for is missing, the place where it belongs.' },
+					},
+					required: ['title', 'verdict', 'reason', 'places'],
+					additionalProperties: false,
+				},
+			},
+		},
+		required: ['rule', 'blocks'],
+		additionalProperties: false,
+	},
+};
+
+/** The tools to check the rules with: none of them changes anything. */
+export const ruleCheckTools: readonly ToolDefinition[] = [...readTools.filter(({ name }) => name !== 'get_problems'), reportRuleTool];
+
 /** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	const look = withCommands ? [checkCommandTool] : [];

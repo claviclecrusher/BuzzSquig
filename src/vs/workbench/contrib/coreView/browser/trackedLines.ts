@@ -1,0 +1,165 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { IObservable, observableValue } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
+import { IModelDecorationOptions, ITextModel } from '../../../../editor/common/model.js';
+import { IModelContentChange } from '../../../../editor/common/model/mirrorTextModel.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
+import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
+import { anchorOf, findMark, ILineAnchors, ILines } from '../common/coreMarks.js';
+
+/** Lines of a file that are remembered. */
+export interface ITrackedLines extends ILineAnchors {
+	readonly id: string;
+	readonly uri: URI;
+	/** The code was not found in the file any more. */
+	readonly isLost: boolean;
+}
+
+/** Lines of files that move with the text of the files that are loaded. */
+export class TrackedLines<T extends ITrackedLines> extends Disposable {
+
+	private readonly _items = observableValue<readonly T[]>(this, []);
+	readonly items: IObservable<readonly T[]> = this._items;
+	/** The files with such lines that are loaded, and the decoration of each item in them. */
+	private readonly _models = this._register(new DisposableMap<string>());
+	private readonly _decorations = new Map<string, { readonly model: ITextModel; readonly id: string }>();
+
+	constructor(
+		private readonly _options: IModelDecorationOptions,
+		private readonly _modelService: IModelService,
+	) {
+		super();
+		this._register(this._modelService.onModelAdded(model => this._watch(model)));
+		this._register(this._modelService.onModelRemoved(model => this._models.deleteAndDispose(model.uri.toString())));
+	}
+
+	set(items: readonly T[]): void {
+		const kept = new Set(items.map(item => `${item.id} ${item.uri}`));
+		for (const [id, { model, id: decoration }] of [...this._decorations]) {
+			if (!kept.has(`${id} ${model.uri}`)) {
+				this._decorations.delete(id);
+				if (!model.isDisposed()) {
+					model.deltaDecorations([decoration], []);
+				}
+			}
+		}
+		this._items.set(items, undefined);
+		for (const uri of new Set(items.map(item => item.uri.toString()))) {
+			const model = this._modelService.getModel(URI.parse(uri));
+			if (model) {
+				this._watch(model);
+			}
+		}
+	}
+
+	/** Finds the items of a loaded file in its text and lets them move with it. */
+	private _watch(model: ITextModel): void {
+		const key = model.uri.toString();
+		if (!this._items.get().some(item => item.uri.toString() === key)) {
+			return;
+		}
+		this._find(model);
+		if (!this._models.has(key)) {
+			const store = new DisposableStore();
+			store.add(model.onDidChangeContent(event => this._onDidChangeContent(model, event)));
+			store.add(toDisposable(() => {
+				for (const [id, decoration] of [...this._decorations]) {
+					if (decoration.model === model) {
+						this._decorations.delete(id);
+					}
+				}
+			}));
+			this._models.set(key, store);
+		}
+	}
+
+	/** Finds the items that have no place in the text yet, or lost it. */
+	private _find(model: ITextModel): void {
+		const key = model.uri.toString();
+		const missing = this._items.get().filter(item => item.uri.toString() === key && !this._decorations.has(item.id));
+		if (!missing.length) {
+			return;
+		}
+		const lines = model.getLinesContent();
+		const found = new Map(missing.map(item => [item.id, findMark(item, lines)]));
+		for (const [id, range] of found) {
+			if (range) {
+				this._place(model, id, range);
+			}
+		}
+		if (missing.some(item => !item.isLost || found.get(item.id))) {
+			this._items.set(this._items.get().map(item => found.has(item.id) ? { ...item, ...found.get(item.id), isLost: !found.get(item.id) } : item), undefined);
+		}
+	}
+
+	private _place(model: ITextModel, id: string, { startLine, endLine }: ILines): void {
+		const old = this._decorations.get(id);
+		const [decoration] = model.deltaDecorations(old ? [old.id] : [], [{ range: new Range(startLine, 1, endLine, model.getLineMaxColumn(endLine)), options: this._options }]);
+		this._decorations.set(id, { model, id: decoration });
+	}
+
+	private _onDidChangeContent(model: ITextModel, { changes }: IModelContentChangedEvent): void {
+		for (const item of this._items.get()) {
+			const decoration = this._decorations.get(item.id);
+			const change = decoration?.model === model ? changes.find(({ range }) => isAround(range, item)) : undefined;
+			if (!decoration || !change) {
+				continue;
+			}
+			// The decoration cannot tell where the code is in a text that replaced more than it, or that it is gone.
+			const start = changes.reduce((offset, other) => other.rangeOffset < change.rangeOffset ? offset + other.text.length - other.rangeLength : offset, change.rangeOffset);
+			const place = findMark(item, model.getLinesContent()) ?? replacedLines(item, change, model.getPositionAt(start).lineNumber, model.getPositionAt(start + change.text.length).lineNumber);
+			if (place) {
+				this._place(model, item.id, place);
+			} else {
+				model.deltaDecorations([decoration.id], []);
+				this._decorations.delete(item.id);
+			}
+		}
+		this._readDecorations();
+		if (changes.some(({ range, text }) => range.startLineNumber !== range.endLineNumber || text.includes('\n'))) {
+			this._find(model);
+		}
+	}
+
+	/** Takes over where the items are in the loaded files. */
+	private _readDecorations(): void {
+		let isChanged = false;
+		const items = this._items.get().map(item => {
+			const decoration = this._decorations.get(item.id);
+			const range = decoration && !decoration.model.isDisposed() ? decoration.model.getDecorationRange(decoration.id) : undefined;
+			if (!decoration || !range) {
+				return item;
+			}
+			const firstLine = anchorOf(decoration.model.getLineContent(range.startLineNumber));
+			const lastLine = anchorOf(decoration.model.getLineContent(range.endLineNumber));
+			if (item.startLine === range.startLineNumber && item.endLine === range.endLineNumber && item.firstLine === firstLine && item.lastLine === lastLine) {
+				return item;
+			}
+			isChanged = true;
+			return { ...item, startLine: range.startLineNumber, endLine: range.endLineNumber, firstLine, lastLine };
+		});
+		if (isChanged) {
+			this._items.set(items, undefined);
+		}
+	}
+}
+
+/** Whether a change took away all lines of an item and more. */
+function isAround(range: IRange, { startLine, endLine }: ILines): boolean {
+	return range.startLineNumber < startLine && range.endLineNumber >= endLine || range.startLineNumber === startLine && range.startColumn === 1 && range.endLineNumber > endLine;
+}
+
+/** The new lines of a change that replaced the lines of an item and none around them. `first` and `last` are where its text starts and ends. */
+function replacedLines({ startLine, endLine }: ILines, { range, text }: IModelContentChange, first: number, last: number): ILines | undefined {
+	const isAfterBreak = range.startLineNumber === startLine - 1 && /^\r?\n/.test(text);
+	const isBeforeBreak = range.endLineNumber === endLine + 1 && range.endColumn === 1 && text.endsWith('\n');
+	if (!text.trim() || !isAfterBreak && range.startLineNumber !== startLine || !isBeforeBreak && range.endLineNumber !== endLine) {
+		return undefined;
+	}
+	return { startLine: isAfterBreak ? first + 1 : first, endLine: isBeforeBreak ? last - 1 : last };
+}

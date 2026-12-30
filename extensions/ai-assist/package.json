@@ -419,6 +419,12 @@
           "scope": "application",
           "markdownDescription": "Write the summary of a function again by itself when much of it changed, and of new functions. Off: only when you press **Update** below the chat's input box. The first summaries of a project always wait for the button."
         },
+        "aiAssist.comparison.autoCheck": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Check the rules in `.nazar/rules.md` again by itself, ten seconds after they or their code changed, with the model of the chat. Only what changed is checked: code elsewhere that breaks a rule is found with **Find Code and Check** in the comparison view. The first check of a project always waits for that button."
+        },
         "aiAssist.summary.changedPercent": {
           "type": "number",
           "default": 20,

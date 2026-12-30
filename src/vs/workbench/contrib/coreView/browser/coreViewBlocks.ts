@@ -71,6 +71,10 @@ export interface IRegionHost {
 	/** The ways it can be moved, where the user arranges the code. */
 	movesOf?(region: ICoreRegion): { readonly up: boolean; readonly down: boolean } | undefined;
 	move?(region: ICoreRegion, direction: 'up' | 'down'): void;
+	/** What to say about it, instead of the notes of its marks. */
+	noteOf?(region: ICoreRegion): string;
+	/** Takes it out of the view, where it can be. */
+	removalOf?(region: ICoreRegion): (() => void) | undefined;
 }
 
 /** What a block can ask for. */
@@ -559,7 +563,7 @@ export class RegionView extends Disposable {
 		star.setAttribute('aria-pressed', String(isMarked));
 		const name = region.symbol?.name ?? fileName(region.uri.toString());
 		addButton(this._header, 'symbol', name, localize('openRegion', "Open in the editor view"), () => this._host.openCode(region.uri, region.startLine), store, this._hoverService);
-		const note = region.marks.map(mark => mark.note).filter(note => note).join(' · ');
+		const note = this._host.noteOf?.(region) ?? region.marks.map(mark => mark.note).filter(note => note).join(' · ');
 		append(this._header, $('span.note')).textContent = note;
 		if (region.hunks.length) {
 			append(this._header, $('span.tag.ai')).textContent = localize('aiChange', "AI change");
@@ -571,6 +575,10 @@ export class RegionView extends Disposable {
 		append(this._header, $('span.place')).textContent = region.startLine === region.endLine
 			? `${fileName(region.uri.toString())} ${region.startLine}`
 			: `${fileName(region.uri.toString())} ${region.startLine}-${region.endLine}`;
+		const remove = this._host.removalOf?.(region);
+		if (remove) {
+			iconButton(this._header, Codicon.close, localize('unlinkPlace', "Take this code out"), remove, store, this._hoverService);
+		}
 		const moves = this._host.movesOf?.(region);
 		this._moveButtons = undefined;
 		if (moves) {

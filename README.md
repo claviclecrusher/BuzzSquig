@@ -21,7 +21,7 @@
 Nazar is a fork of [Visual Studio Code](https://github.com/microsoft/vscode). The editor, the terminal, the debugger and Git work as you know them. What Nazar adds is an AI assistant whose work you can check, and views that show what a change means for the whole project.
 
 - **You decide about every AI change.** Each one waits in the editor with Accept, Reject and the reason for it.
-- **You see the project, not only the file.** Four views show the code, its structure, its important parts and the decisions of the AI.
+- **You see the project, not only the file.** Five views show the code, its structure, its important parts, the decisions of the AI, and whether your rules are kept.
 - **SSH is built in.** The servers of your SSH configuration are on the start page, one click away.
 - **Your keys, your models.** Use Claude, OpenAI, a local model or Claude Code on your own server. Requests go straight to the one you chose.
 
@@ -41,7 +41,7 @@ The assistant writes its changes into your files at once, so you can build and r
 | `Alt+Shift+J` / `Alt+Shift+K` | Next / previous file |
 | `Alt+Shift+Y` / `Alt+Shift+N` | Accept / reject the file |
 
-## Four views of your code
+## Five views of your code
 
 `Alt+Q` goes from one view to the next.
 
@@ -65,7 +65,13 @@ Each decision of the assistant is joined to the reasons it rests on, with links 
 
 ![The AI view: reasons on the left, decisions on the right, joined by arrows](.github/readme/ai-view.png)
 
-The fourth view is the editor itself.
+### Comparison: your rules next to the code
+
+Each rule in `.nazar/rules.md` stands next to the code it is about. The AI finds that code and says for each piece whether the rule is kept, broken or needs a check, and you can add and remove code yourself. When a rule or its code changes, it is marked for another check.
+
+![The comparison view: rules on the left, the code of each on the right with whether the rule is kept](.github/readme/comparison.png)
+
+The fifth view is the editor itself.
 
 ## An assistant with clear limits
 
@@ -131,14 +137,14 @@ When a new version is out, Nazar offers it at the start and installs it with one
 
 - Extensions come from [Open VSX](https://open-vsx.org), not from the Microsoft Marketplace. Some Microsoft extensions, such as Pylance, are not there.
 - Copilot features are switched off by default.
-- The structure view, the algorithm view and the AI view are part of the editor, not an extension.
+- The structure, algorithm, AI and comparison views are part of the editor, not an extension.
 - Nazar has its own releases and does not follow the monthly updates of VS Code.
 
 Compared with Cursor, two things are missing: search by meaning (embeddings) and web search.
 
 ## Your project folder
 
-With your first message, Nazar creates a `.nazar` folder in the project. It holds your marks, your rules, the plans, the symbol map and the log of the AI view. The marks and the rules can be committed. The other files that Nazar writes there are ignored by Git. [The manual](extensions/ai-assist/README.md#the-nazar-folder) lists every file.
+With your first message, Nazar creates a `.nazar` folder in the project. It holds your marks, your rules and the code linked to them, the plans, the symbol map and the log of the AI view. The marks, the rules and their links can be committed. The other files that Nazar writes there are ignored by Git. [The manual](extensions/ai-assist/README.md#the-nazar-folder) lists every file.
 
 ## Build from source
 
@@ -171,7 +177,7 @@ The [Nazar Build](.github/workflows/buzzsquig-build.yml) workflow makes the Wind
 | [`extensions/ai-assist`](extensions/ai-assist) | The assistant: chat, modes, models, symbol map |
 | [`extensions/open-remote-ssh`](extensions/open-remote-ssh) | The SSH connection |
 | [`src/vs/workbench/contrib/aiReview`](src/vs/workbench/contrib/aiReview) | The review of AI changes in the editor |
-| [`src/vs/workbench/contrib/coreView`](src/vs/workbench/contrib/coreView) | The structure, algorithm and AI views |
+| [`src/vs/workbench/contrib/coreView`](src/vs/workbench/contrib/coreView) | The structure, algorithm, AI and comparison views |
 
 Found a bug or missing something? [Open an issue](https://github.com/claviclecrusher/Nazar/issues/new).
 
