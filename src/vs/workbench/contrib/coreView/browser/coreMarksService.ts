@@ -2,11 +2,11 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { Sequencer } from '../../../../base/common/async.js';
+import { Sequencer, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
-import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
+import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
 import { themeColorFromId } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -15,14 +15,15 @@ import { ModelDecorationOptions } from '../../../../editor/common/model/textMode
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { localize } from '../../../../nls.js';
-import { FileOperation, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileChangeType, FileOperation, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { anchorOf, coreMarksPath, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
+import { MovedFiles } from '../../aiReview/browser/movedFiles.js';
+import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
 import { moveFromAgentFolder, moveMarks } from './agentFolder.js';
@@ -38,6 +39,9 @@ const markDecoration = ModelDecorationOptions.register({
 	minimap: { color: themeColorFromId(coreMarkColor), position: MinimapPosition.Gutter },
 	stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 });
+
+/** A larger file is not read to find out whether it is one that was moved. */
+const maxMovedSize = 5_000_000;
 
 interface IFolderState {
 	/** What the file says as far as it is known, to tell the changes of others from the own ones. */
@@ -56,6 +60,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 
 	private readonly _folders = new Map<string, IFolderState>();
 	private readonly _queue = new Sequencer();
+	private readonly _movedFiles: MovedFiles;
 	private readonly _ready: Promise<void>;
 
 	constructor(
@@ -71,6 +76,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		super();
 		this._tracked = this._register(new TrackedLines(markDecoration, modelService));
 		this.marks = this._tracked.items;
+		this._movedFiles = new MovedFiles(this._fileService);
 		this._ready = this._readAll();
 		this._register(this._workspaceService.onDidChangeWorkspaceFolders(() => this._readAll()));
 		this._register(this._trustService.onDidChangeTrust(() => this._readAll()));
@@ -80,6 +86,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 					this._queue.queue(() => this._tryRead(folder));
 				}
 			}
+			this._followMoves(event);
 		}));
 		this._register(this._fileService.onDidRunOperation(event => {
 			if (event.isOperation(FileOperation.MOVE)) {
@@ -291,6 +298,43 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		if (text !== state?.text) {
 			await this._fileService.writeFile(this._fileOf(folder), VSBuffer.fromString(text));
 			this._folders.set(key, { text, isBroken: false });
+		}
+	}
+
+	/** Another program, such as `git mv`, tells no move: a file is gone and another one is new. */
+	private _followMoves(event: FileChangesEvent): void {
+		const marked = new Map(this.marks.get().map(({ uri }) => [uri.toString(), uri]));
+		if (marked.size) {
+			this._movedFiles.note(event);
+		}
+		for (const uri of marked.values()) {
+			if (event.contains(uri, FileChangeType.DELETED)) {
+				this._followWhenMoved(uri);
+			}
+		}
+	}
+
+	private async _followWhenMoved(uri: URI): Promise<void> {
+		// Some tools replace a file by deleting and creating it.
+		await timeout(1000);
+		if (this._store.isDisposed || await this._fileService.exists(uri)) {
+			return;
+		}
+		const target = await this._movedFiles.find(uri, async (candidate, size) => {
+			const marks = this.marks.get().filter(mark => isEqual(mark.uri, uri) && !mark.isLost);
+			if (!marks.length || size > maxMovedSize || !this._workspaceService.getWorkspaceFolder(candidate)) {
+				return false;
+			}
+			const lines = (await this._textFileService.read(candidate)).value.split(/\r\n|\r|\n/);
+			const hasSameName = basename(candidate) === basename(uri);
+			// Under another name only the same code at the same lines tells that it is the file.
+			return marks.every(mark => {
+				const place = findMark(mark, lines);
+				return !!place && (hasSameName || place.startLine === mark.startLine && place.endLine === mark.endLine);
+			});
+		});
+		if (target && !this._store.isDisposed) {
+			this._onDidMove(uri, target);
 		}
 	}
 

@@ -49,7 +49,7 @@ export interface ILogRequest {
 	readonly mode: string;
 	/** Empty when the message was only a picture. */
 	readonly text: string;
-	/** The newest first. */
+	/** In the order they were made. */
 	readonly decisions: readonly ILogDecision[];
 	/** Next to the decisions they belong to, so that few arrows cross. */
 	readonly reasons: readonly ILogReason[];
@@ -115,10 +115,7 @@ export function parseAiLog(text: string): ILogRequest[] {
 			}
 		}
 	}
-	return [...requests.values()].reverse().map(request => {
-		const decisions = request.decisions.reverse();
-		return { ...request, decisions, reasons: arrange(request.reasons, decisions) };
-	});
+	return [...requests.values()].reverse().map(request => ({ ...request, reasons: arrange(request.reasons, request.decisions) }));
 }
 
 /** Orders the reasons by where their decisions are on average. */

@@ -33,14 +33,12 @@ import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services
 import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewReason, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
 import { AiReviewFile, IRejectionStep } from './aiReviewFile.js';
 import { normalizeEol, withEol } from './aiReviewText.js';
+import { MovedFiles } from './movedFiles.js';
 
 const storageKey = 'aiReview.pending';
 const lostKey = 'aiReview.lost';
 /** Of what another program took away only the latest is kept: most of it never comes back. */
 const maxLost = 50;
-/** How long after a new file is there an old one that is gone can have been moved to it. */
-const moveTime = 10_000;
-const maxMoveTargets = 200;
 
 /** What waits for review in a file that gets followed. */
 interface IPendingState {
@@ -136,8 +134,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private _notRestored: IStoredFile[] = [];
 	/** Changes that waited until another program took them out of their file or the file away, such as `git stash` or `git switch`. They wait again when they are back. */
 	private _lost: IStoredFile[] = [];
-	/** Files and folders that other programs made just now. */
-	private _madeByOthers: { readonly uri: URI; readonly time: number }[] = [];
+	private readonly _movedFiles: MovedFiles;
 	private readonly _saveScheduler: RunOnceScheduler;
 	private _lastOriginalId = 0;
 
@@ -156,6 +153,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
+		this._movedFiles = new MovedFiles(this._fileService);
 		this._register(this._textModelService.registerTextModelContentProvider(aiReviewOriginalScheme, this));
 		this._register(this._workingCopyFileService.onDidRunWorkingCopyFileOperation(event => event.waitUntil(this._onDidRunFileOperation(event))));
 		this._register(this._fileService.onDidFilesChange(event => this._onDidFilesChange(event)));
@@ -629,9 +627,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	private _onDidFilesChange(event: FileChangesEvent): void {
-		if (event.rawAdded.length && this.pendingFiles.get().length) {
-			const time = Date.now();
-			this._madeByOthers = [...this._madeByOthers.filter(made => time - made.time < moveTime), ...event.rawAdded.map(uri => ({ uri, time }))].slice(-maxMoveTargets);
+		if (this.pendingFiles.get().length) {
+			this._movedFiles.note(event);
 		}
 		for (const uri of this._lostFiles()) {
 			if (event.contains(uri, FileChangeType.UPDATED, FileChangeType.ADDED) || event.rawAdded.some(added => isEqualOrParent(uri, added))) {
@@ -665,29 +662,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}
 	}
 
-	/** Where another program moved the file `uri` with `text`, alone or with a folder around it. */
-	private async _findMoved(uri: URI, text: string): Promise<URI | undefined> {
-		const segments = uri.path.split('/').filter(Boolean);
-		const made = this._madeByOthers.map(({ uri }) => uri).sort((a, b) => Number(basename(b) === basename(uri)) - Number(basename(a) === basename(uri)));
-		const isMoved = async (candidate: URI) => {
-			const { size } = await this._fileService.stat(candidate);
-			return size >= text.length && size <= 4 * text.length + 4 && !this.getFile(candidate)?.pending.get()
-				&& normalizeEol((await this._textFileService.read(candidate)).value) === normalizeEol(text);
-		};
-		for (const candidate of made) {
-			try {
-				const { isDirectory } = await this._fileService.stat(candidate);
-				const inside = isDirectory ? segments.map((_, index) => joinPath(candidate, ...segments.slice(index))) : [candidate];
-				for (const target of inside) {
-					if (await isMoved(target).catch(() => false)) {
-						return target;
-					}
-				}
-			} catch {
-				// It is gone again.
-			}
-		}
-		return undefined;
+	/** Where another program moved the file `uri` with `text`. */
+	private _findMoved(uri: URI, text: string): Promise<URI | undefined> {
+		return this._movedFiles.find(uri, async (candidate, size) =>
+			size >= text.length && size <= 4 * text.length + 4 && !this.getFile(candidate)?.pending.get()
+			&& normalizeEol((await this._textFileService.read(candidate)).value) === normalizeEol(text));
 	}
 
 	// --- changes that other programs take away and bring back
