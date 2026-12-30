@@ -1399,25 +1399,6 @@ The work is complete only when:
   [`copilotCLITerminalIntegration.ts`](../extensions/copilot/src/extension/chatSessions/vscode-node/copilotCLITerminalIntegration.ts)
 - Windows installer integration: [`copilot.iss`](../build/win32/copilot.iss)
 - Existing Rust CLI package: [`cli/`](../cli/)
-- Shim compilation and quality checks:
-  [`copilot-shim-compile.yml`](../build/azure-pipelines/copilot-shim/copilot-shim-compile.yml),
-  [`copilot-shim-quality.yml`](../build/azure-pipelines/copilot-shim/copilot-shim-quality.yml)
-- Shared CLI compilation:
-  [`cli-compile.yml`](../build/azure-pipelines/cli/cli-compile.yml)
-- Windows CLI build:
-  [`product-build-win32-cli.yml`](../build/azure-pipelines/win32/product-build-win32-cli.yml)
-- Windows signing and packaging:
-  [`product-build-win32-sign.yml`](../build/azure-pipelines/win32/steps/product-build-win32-sign.yml)
-- macOS CLI build and signing:
-  [`product-build-darwin-cli.yml`](../build/azure-pipelines/darwin/product-build-darwin-cli.yml)
-- Linux GNU CLI build:
-  [`product-build-linux-cli.yml`](../build/azure-pipelines/linux/product-build-linux-cli.yml)
-- Alpine CLI build:
-  [`product-build-alpine-cli.yml`](../build/azure-pipelines/alpine/product-build-alpine-cli.yml)
-- Product pipeline wiring:
-  [`product-build.yml`](../build/azure-pipelines/product-build.yml)
-- Product release artifact selection:
-  [`publish.ts`](../build/azure-pipelines/common/publish.ts)
 - GitHub Copilot CLI releases, including the MSI and `SHA256SUMS.txt`:
   <https://github.com/github/copilot-cli/releases>
 - GitHub installation guidance:

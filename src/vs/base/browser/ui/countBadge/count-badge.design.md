@@ -43,9 +43,9 @@ For runnable component examples, use the existing [Count badge fixtures](../../.
 - Make the meaning of the count understandable without color.
 - Keep the count's meaning in the owning label or control's accessible text, not only in `titleFormat` hover content.
 - The badge is not interactive; its owning control provides any navigation, keyboard behavior, and accessible name.
-- Count updates do not automatically announce themselves. Follow the [status-announcement guidance](../../../../../../.github/skills/accessibility/SKILL.md#5-aria-alerts-vs-status-messages) only when a change needs spoken feedback.
+- Count updates do not automatically announce themselves. Follow the status-announcement guidance only when a change needs spoken feedback.
 
-Use the shared badge foreground/background styles and follow the [theme validation baseline](../../../../../../.github/skills/design-system/foundations/theming.design.md#theme-comparisons).
+Use the shared badge foreground/background styles and follow the theme validation baseline.
 
 ## Preview
 

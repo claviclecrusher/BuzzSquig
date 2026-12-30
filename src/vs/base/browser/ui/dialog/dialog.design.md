@@ -21,7 +21,7 @@ A reusable modal decision surface with buttons and optional inputs.
 
 - Prefer IDialogService in product code; the base Dialog owns the shared surface.
 - Reserve modal decisions for interruptions that require a response.
-- Follow the [elevation guidance](../../../../../../.github/skills/design-system/foundations/elevation.design.md#keep-one-task-in-front) for dialog handoffs, queued requests, and avoiding nested modal workflows.
+- Follow the elevation guidance for dialog handoffs, queued requests, and avoiding nested modal workflows.
 
 ## Accessibility
 
