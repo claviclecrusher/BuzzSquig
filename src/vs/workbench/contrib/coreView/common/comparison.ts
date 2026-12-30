@@ -162,7 +162,7 @@ function toPlaces(value: unknown): IRulePlace[] {
 
 export function serializeComparison(records: readonly IRuleRecord[]): string {
 	const place = ({ path, startLine, endLine, firstLine, lastLine, code, isByUser }: IRulePlace): IRulePlace =>
-		({ path, startLine, endLine, firstLine, lastLine, ...(code !== undefined ? { code } : {}), ...(isByUser ? { isByUser } : {}) });
+	({ path, startLine, endLine, firstLine, lastLine, ...(code !== undefined ? { code } : {}), ...(isByUser ? { isByUser } : {}) });
 	return JSON.stringify({
 		version: 1,
 		rules: records.map(({ rule, isChecked, blocks, excluded }) => ({
