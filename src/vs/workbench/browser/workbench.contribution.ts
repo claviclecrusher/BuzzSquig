@@ -685,7 +685,8 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 			[NotificationsSettings.NOTIFICATIONS_POSITION]: {
 				'type': 'string',
 				'enum': [NotificationsPosition.BOTTOM_RIGHT, NotificationsPosition.BOTTOM_LEFT, NotificationsPosition.TOP_RIGHT],
-				'default': NotificationsPosition.BOTTOM_RIGHT,
+				// At the right they would cover the input box of the chat.
+				'default': NotificationsPosition.BOTTOM_LEFT,
 				'description': localize('notificationsPosition', "Controls the position of the notification toasts and notification center."),
 				'enumDescriptions': [
 					localize('workbench.notifications.position.bottom-right', "Show notifications in the bottom right corner."),

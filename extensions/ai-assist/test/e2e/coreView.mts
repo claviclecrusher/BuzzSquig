@@ -564,9 +564,9 @@ const steps: Record<string, () => Promise<void>> = {
 		await send('Find the cause');
 		const blocks = (kind: string) => ai.locator(`.ai-view-block.${kind} .ai-view-text`).allInnerTexts();
 		await editor.until('what was done for it', async () => await ai.locator('.decision .ai-view-link').allInnerTexts().then(String) === 'train.py:5', 2 * soon);
-		check([await blocks('decision'), (await blocks('reason')).length], [['Halve the warmup', 'The cause is the learning rate, not the attention'], 3], 'the newest first, each reason once');
+		check([await blocks('decision'), (await blocks('reason')).length], [['The cause is the learning rate, not the attention', 'Halve the warmup'], 3], 'in the order they were made, each reason once');
 		check(await ai.locator('.ai-view-graph g').count(), 5, 'an arrow from each reason to each of its decisions');
-		await ai.locator('.ai-view-block.decision').first().locator('.ai-view-text').click();
+		await ai.locator('.ai-view-block.decision').last().locator('.ai-view-text').click();
 		check([await ai.locator('g.is-related').count(), await ai.locator('.reason.is-related').count()], [2, 2], 'its reasons stand out');
 		await picture('10-ai-view');
 		check(git('status', '--porcelain', '-uall').includes('view/ai'), false, 'not offered to git');

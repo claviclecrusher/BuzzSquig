@@ -5,14 +5,14 @@
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { IReference } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
-import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
+import { createFileSystemProviderError, FileChangeType, FileSystemProviderErrorCode, IFileChange } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -24,10 +24,11 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
 import { CoreMarksService } from '../../browser/coreMarksService.js';
 
-/** Files behind a connection that can be down, and that tells nothing about changes. */
+/** Files behind a connection that can be down. Changes are told only by `changes`. */
 class RemoteFiles extends InMemoryFileSystemProvider {
 	isDown = false;
-	override readonly onDidChangeFile = Event.None;
+	readonly changes = new Emitter<readonly IFileChange[]>();
+	override readonly onDidChangeFile = this.changes.event;
 
 	override async readFile(resource: URI): Promise<Uint8Array> {
 		if (this.isDown) {
@@ -56,6 +57,7 @@ suite('CoreMarksService', () => {
 
 	async function setup(marks?: readonly object[], isDown = false) {
 		const files = store.add(new RemoteFiles());
+		store.add(files.changes);
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider(root.scheme, files));
 		const write = (path: string, text: string) => fileService.writeFile(at(path), VSBuffer.fromString(text));
@@ -156,6 +158,36 @@ suite('CoreMarksService', () => {
 		edit(model, new Range(1, 1, 1, 1), 'def two():\n    return 2\n\n');
 		assert.deepStrictEqual(shown(), ['a.py 1-2']);
 		await close();
+	});
+
+	test('marks follow a file that another program moves', async () => {
+		const other = 'x = 1\n';
+		const cases: Record<string, { readonly removed?: string; readonly added: Record<string, string>; readonly told?: string }> = {
+			'to another folder': { added: { 'nets/a.py': code } },
+			'to another name, next to a new file': { added: { 'new.py': other, 'b.py': code } },
+			'with its folder': { removed: 'old/a.py', added: { 'new/a.py': code }, told: 'new' },
+			'changed on the way': { added: { 'nets/a.py': `import b\n${code}` } },
+			'deleted, with new code of the same name elsewhere': { added: { 'nets/a.py': other } },
+			'written anew': { added: { 'a.py': code } },
+		};
+		const outcome = await Promise.all(Object.values(cases).map(async ({ removed = 'a.py', added, told }) => {
+			const { files, write, shown, saved } = await setup([{ ...two, path: removed }]);
+			await files.delete(at('a.py'), { recursive: false, useTrash: false, atomic: false });
+			for (const [path, text] of Object.entries(added)) {
+				await write(path, text);
+			}
+			files.changes.fire([{ type: FileChangeType.DELETED, resource: at(removed) }, ...(told ? [told] : Object.keys(added)).map(path => ({ type: FileChangeType.ADDED, resource: at(path) }))]);
+			await timeout(1100);
+			return [...shown(), ...(await saved() as { path: string }[]).map(({ path }) => path)].join(', ');
+		}));
+		assert.deepStrictEqual(Object.fromEntries(Object.keys(cases).map((name, index) => [name, outcome[index]])), {
+			'to another folder': 'nets/a.py 6-7, nets/a.py',
+			'to another name, next to a new file': 'b.py 6-7, b.py',
+			'with its folder': 'new/a.py 6-7, new/a.py',
+			'changed on the way': 'nets/a.py 6-7, nets/a.py',
+			'deleted, with new code of the same name elsewhere': 'a.py 6-7, a.py',
+			'written anew': 'a.py 6-7, a.py',
+		});
 	});
 
 	test('marks can be removed after others changed them', async () => {

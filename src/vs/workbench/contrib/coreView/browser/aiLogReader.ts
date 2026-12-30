@@ -27,6 +27,7 @@ export class AiLogReader extends Disposable {
 	isReady = false;
 
 	private _wanted = pageSize;
+	private _readsAll = false;
 	private readonly _days = new Map<string, { readonly etag: string; readonly requests: readonly ILogRequest[] }>();
 	private readonly _throttler = this._register(new Throttler());
 
@@ -48,6 +49,14 @@ export class AiLogReader extends Disposable {
 	readEarlier(): void {
 		this._wanted = this.requests.length + pageSize;
 		this.refresh();
+	}
+
+	/** Whether to read the whole log, for a search. */
+	setReadsAll(readsAll: boolean): void {
+		if (this._readsAll !== readsAll) {
+			this._readsAll = readsAll;
+			this.refresh();
+		}
 	}
 
 	refresh(): void {
@@ -80,6 +89,11 @@ export class AiLogReader extends Disposable {
 		files.sort((a, b) => a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
 		const requests: ILogRequest[] = [];
 		let read = 0;
+		if (this._readsAll) {
+			// Over SSH, one after the other would take a round trip each.
+			requests.push(...(await Promise.all(files.map(file => this._readDay(file)))).flat());
+			read = files.length;
+		}
 		for (; read < files.length && (requests.length < this._wanted || files[read].name === files[read - 1].name); read++) {
 			requests.push(...await this._readDay(files[read]));
 		}

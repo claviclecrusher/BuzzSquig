@@ -222,6 +222,52 @@ suite('AiReviewService', () => {
 		});
 	});
 
+	test('undo and redo of a rejection are saved, unless the user has unsaved changes', async () => {
+		const { write, read, inWindow, instantiationService } = setup();
+		await write(text);
+		const textFileService = instantiationService.get(ITextFileService);
+		await inWindow(async service => {
+			await edit(service, 2, 'two', 'TWO');
+			await edit(service, 4, 'four', 'FOUR');
+			const file = service.getFile(uri)!;
+			// As an editor does.
+			const reference = await instantiationService.get(ITextModelService).createModelReference(uri);
+			const states: string[] = [];
+			const note = async (what: string) => {
+				await timeout(20);
+				states.push(`${what}: ${(await read()).toString().split('\n').slice(0, 4).join(' ')}${textFileService.isDirty(uri) ? ', unsaved' : ''}`);
+			};
+			const reject = async () => {
+				await file.settled();
+				await service.rejectHunk(file, file.hunks.get()[0]);
+			};
+			await reject();
+			await reject();
+			await note('rejected');
+			await file.modified.undo();
+			await note('undone');
+			await file.modified.redo();
+			await note('redone');
+			await file.modified.undo();
+			await file.modified.undo();
+			await note('both undone at once');
+			await reject();
+			file.modified.pushEditOperations(null, [{ range: new Range(1, 1, 1, 4), text: 'mine' }], () => null);
+			await reject();
+			await file.modified.undo();
+			await note('undone with an unsaved change');
+			await textFileService.revert(uri);
+			reference.dispose();
+			assert.deepStrictEqual(states, [
+				'rejected: one two three four',
+				'undone: one two three FOUR',
+				'redone: one two three four',
+				'both undone at once: one TWO three FOUR',
+				'undone with an unsaved change: one two three FOUR, unsaved',
+			]);
+		});
+	});
+
 	test('closing the window waits for a file that is being saved', async () => {
 		const { write, files, inWindow, instantiationService } = setup();
 		await write(text);

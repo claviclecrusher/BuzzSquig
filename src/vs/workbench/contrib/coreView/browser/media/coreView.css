@@ -704,6 +704,19 @@
 	cursor: default;
 }
 
+.ai-view-search {
+	flex: 0 1 260px;
+	margin-left: auto;
+	min-width: 140px;
+}
+
+.ai-view mark {
+	background-color: var(--vscode-editor-findMatchHighlightBackground);
+	border-radius: 2px;
+	color: inherit;
+	outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, transparent);
+}
+
 .ai-view-content {
 	box-sizing: border-box;
 	margin: 0 auto;

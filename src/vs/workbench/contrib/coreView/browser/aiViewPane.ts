@@ -5,10 +5,12 @@
 import { $, addDisposableListener, append, EventType, isHTMLElement, reset } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../base/common/date.js';
-import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -18,11 +20,12 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { connected, ILogPlace, ILogRequest } from '../common/aiLog.js';
+import { actionLabel, connected, findInText, hasText, ILogPlace, ILogRequest, oneLine } from '../common/aiLog.js';
 import { aiViewEditorId, CoreViewCommandId } from '../common/coreView.js';
 import { AiLogReader } from './aiLogReader.js';
 import { addButton, isBackground } from './coreViewBlocks.js';
@@ -32,6 +35,8 @@ import { ProjectViewPane } from './projectViewPane.js';
 
 /** So many of the newest requests are unfolded until the user folds them. */
 const unfoldedRequests = 2;
+/** The same for what a search finds. */
+const unfoldedResults = 20;
 /** Between the ends of the arrows that come to the same decision. */
 const arrowGap = 10;
 const arrowLength = 9;
@@ -57,6 +62,10 @@ export class AiViewPane extends ProjectViewPane {
 	static readonly ID = aiViewEditorId;
 
 	private _content!: HTMLElement;
+	private _summary!: HTMLElement;
+	private _search!: InputBox;
+	/** What the user looks for, or empty. */
+	private _query = '';
 	private _reader: AiLogReader | undefined;
 	private readonly _contentStore = this._register(new DisposableStore());
 	private _isOutdated = true;
@@ -65,6 +74,7 @@ export class AiViewPane extends ProjectViewPane {
 	private readonly _focusable = new Map<string, HTMLElement>();
 	/** What the user folded or unfolded, by the id of the request. */
 	private readonly _folded = new Map<string, boolean>();
+	private readonly _foldedResults = new Map<string, boolean>();
 	private _selected: { readonly request: string; readonly kind: BlockKind; readonly id: string } | undefined;
 	private _scrollTop = 0;
 
@@ -86,6 +96,11 @@ export class AiViewPane extends ProjectViewPane {
 		this._createParts(parent, localize('toolbar', "AI View"));
 		this._root.classList.add('ai-view');
 		this._message.classList.add('over');
+		this._fillToolbar(store => {
+			renderViewSwitch(this._toolbar, CoreViewCommandId.ShowAi, this._commandService, store, this._hoverService);
+			this._summary = append(this._toolbar, $('span.core-view-hint', { role: 'status' }));
+			this._addSearch(store);
+		});
 		this._content = append(this._scroller, $('.ai-view-content'));
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => {
 			if (this.isVisible()) {
@@ -98,11 +113,46 @@ export class AiViewPane extends ProjectViewPane {
 			}
 		}));
 		this._register(addDisposableListener(this._root, EventType.KEY_DOWN, event => {
-			if (this._selected && new StandardKeyboardEvent(event).equals(KeyCode.Escape)) {
+			const pressed = new StandardKeyboardEvent(event);
+			if (pressed.equals(KeyMod.CtrlCmd | KeyCode.KeyF)) {
+				event.preventDefault();
+				event.stopPropagation();
+				this._search.focus();
+				this._search.select();
+			} else if (this._selected && pressed.equals(KeyCode.Escape)) {
 				event.stopPropagation();
 				this._select(undefined);
 			}
 		}));
+	}
+
+	private _addSearch(store: DisposableStore): void {
+		const node = append(this._toolbar, $('.ai-view-search'));
+		const label = localize('search', "Search decisions and reasons");
+		this._search = store.add(new InputBox(node, undefined, { placeholder: label, ariaLabel: label, inputBoxStyles: defaultInputBoxStyles }));
+		const scheduler = store.add(new RunOnceScheduler(() => this._find(this._search.value.trim()), 150));
+		store.add(this._search.onDidChange(() => scheduler.schedule()));
+		store.add(addDisposableListener(node, EventType.KEY_DOWN, event => {
+			if (new StandardKeyboardEvent(event).equals(KeyCode.Escape)) {
+				event.stopPropagation();
+				if (this._search.value) {
+					this._search.value = '';
+				} else {
+					this._root.focus();
+				}
+			}
+		}));
+	}
+
+	/** Leaves only the requests with `query`, from the whole log. */
+	private _find(query: string): void {
+		if (query !== this._query) {
+			this._query = query;
+			this._foldedResults.clear();
+			this._scroller.scrollTop = this._scrollTop = 0;
+			this._reader?.setReadsAll(!!query);
+			this._refill();
+		}
 	}
 
 	override async setInput(input: AiViewInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -138,13 +188,18 @@ export class AiViewPane extends ProjectViewPane {
 			return;
 		}
 		this._isOutdated = false;
-		const { requests, hasEarlier, isReady } = this._reader;
-		this._fillToolbar(store => {
-			renderViewSwitch(this._toolbar, CoreViewCommandId.ShowAi, this._commandService, store, this._hoverService);
+		const { hasEarlier, isReady } = this._reader;
+		const requests = this._query ? this._reader.requests.filter(request => hasText(request, this._query)) : this._reader.requests;
+		const isSearching = !!this._query && (hasEarlier || !isReady);
+		if (this._query) {
+			this._summary.textContent = isSearching ? localize('searching', "Searching…") : localize('found', "Requests found: {0}", requests.length);
+		} else {
 			const today = requests.filter(({ time }) => daysAgo(time) === 0);
-			append(this._toolbar, $('span.core-view-hint')).textContent = localize('today', "Today: decisions {0}, reasons {1}", count(today, 'decisions'), count(today, 'reasons'));
-		});
-		this._message.textContent = isReady && !requests.length ? localize('nothing', "No decisions yet. What AI Assist decides while it works, and its reasons, will be here.") : '';
+			this._summary.textContent = localize('today', "Today: decisions {0}, reasons {1}", count(today, 'decisions'), count(today, 'reasons'));
+		}
+		this._message.textContent = !isReady || isSearching || requests.length ? ''
+			: this._query ? localize('notFound', "No decision or reason has \"{0}\".", this._query)
+				: localize('nothing', "No decisions yet. What AI Assist decides while it works, and its reasons, will be here.");
 		this._message.classList.toggle('empty', !this._message.textContent);
 
 		const active = this._root.ownerDocument.activeElement;
@@ -167,9 +222,9 @@ export class AiViewPane extends ProjectViewPane {
 			if (index ? day !== daysAgo(requests[index - 1].time) : day > 0) {
 				append(this._content, $('.ai-view-day')).textContent = day === 0 ? localize('dayToday', "Today") : day === 1 ? localize('dayYesterday', "Yesterday") : dayFormat.value.format(request.time);
 			}
-			this._addRequest(request, this._folded.get(request.id) ?? index >= unfoldedRequests);
+			this._addRequest(request, this._query ? this._foldedResults.get(request.id) ?? index >= unfoldedResults : this._folded.get(request.id) ?? index >= unfoldedRequests);
 		});
-		if (hasEarlier) {
+		if (hasEarlier && !this._query) {
 			addButton(this._content, 'text.ai-view-earlier', localize('earlier', "Show Earlier"), undefined, () => this._reader?.readEarlier(), this._contentStore, this._hoverService);
 		}
 		this._showSelection();
@@ -193,7 +248,7 @@ export class AiViewPane extends ProjectViewPane {
 		section.dataset.request = request.id;
 		section.classList.toggle('folded', isFolded);
 		const head = addButton(section, 'ai-view-request-head', '', undefined, () => {
-			this._folded.set(request.id, !isFolded);
+			(this._query ? this._foldedResults : this._folded).set(request.id, !isFolded);
 			this._refill();
 		}, this._contentStore, this._hoverService);
 		head.dataset.key = request.id;
@@ -203,7 +258,7 @@ export class AiViewPane extends ProjectViewPane {
 		append(head, $('span.time')).textContent = timeFormat.value.format(request.time);
 		append(head, $('span.mode')).textContent = request.mode.charAt(0).toUpperCase() + request.mode.slice(1);
 		const text = append(head, $('span.text'));
-		text.textContent = request.text.replace(/\s+/g, ' ') || localize('picture', "Picture");
+		this._showText(text, oneLine(request.text) || localize('picture', "Picture"));
 		this._showWhenCut(text, request.text);
 		append(head, $('span.count')).textContent = localize('counts', "Decisions {0} · Reasons {1}", request.decisions.length, request.reasons.length);
 		if (isFolded) {
@@ -235,11 +290,11 @@ export class AiViewPane extends ProjectViewPane {
 			const because = decision.reasons.map(id => texts.get(id)).filter(text => text !== undefined);
 			const block = this._addBlock(decisionsNode, request, 'decision', decision.id, decision.text, localize('decisionLabel', "Decision: {0}. Reasons: {1}", decision.text, because.join('; ')));
 			const row = append(block, $('.ai-view-details'));
-			for (const { place, command } of decision.actions) {
-				if (place) {
-					this._addPlace(row, place.line ? `${place.path}:${place.line}` : place.path, place);
+			for (const action of decision.actions) {
+				if (action.place) {
+					this._addPlace(row, actionLabel(action), action.place);
 				} else {
-					this._addSource(row, `$ ${command}`);
+					this._addSource(row, actionLabel(action));
 				}
 			}
 			append(row, $('span.time')).textContent = timeFormat.value.format(decision.time);
@@ -253,7 +308,7 @@ export class AiViewPane extends ProjectViewPane {
 		const key = `${request.id} ${kind} ${id}`;
 		block.dataset.key = key;
 		this._focusable.set(key, block);
-		append(block, $('.ai-view-text')).textContent = text;
+		this._showText(append(block, $('.ai-view-text')), text);
 		const toggle = () => {
 			const isSelected = this._selected?.request === request.id && this._selected.kind === kind && this._selected.id === id;
 			this._select(isSelected ? undefined : { request: request.id, kind, id });
@@ -284,13 +339,25 @@ export class AiViewPane extends ProjectViewPane {
 	}
 
 	private _addLink(parent: HTMLElement, label: string, open: () => void): void {
-		addButton(parent, 'ai-view-link', label, localize('openPlace', "Open {0}", label), open, this._contentStore, this._hoverService);
+		const button = addButton(parent, 'ai-view-link', '', localize('openPlace', "Open {0}", label), open, this._contentStore, this._hoverService);
+		this._showText(append(button, $('span')), label);
 	}
 
 	private _addSource(parent: HTMLElement, text: string): void {
 		const node = append(parent, $('span.source'));
-		node.textContent = text;
+		this._showText(node, text);
 		this._showWhenCut(node, text);
+	}
+
+	/** Marks what the user looks for in the text. */
+	private _showText(node: HTMLElement, text: string): void {
+		let shown = 0;
+		for (const { start, end } of findInText(text, this._query)) {
+			node.append(text.slice(shown, start));
+			append(node, $('mark')).textContent = text.slice(start, end);
+			shown = end;
+		}
+		node.append(text.slice(shown));
 	}
 
 	/** Shows the whole text over a node that has no room for it. */
