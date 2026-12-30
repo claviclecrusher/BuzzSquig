@@ -11,6 +11,7 @@ import { derived, waitForState } from '../../../../../base/common/observable.js'
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -292,6 +293,28 @@ suite('AiReviewService', () => {
 			outcome.accepted = waiting(service);
 		});
 		assert.deepStrictEqual(outcome, { stashed: 0, back: 1, stillStashed: 0, backInNextSession: 1, stashedBetweenSessions: 0, backBetweenSessions: 1, accepted: 0 });
+	});
+
+	test('a change that git took away and the AI made again does not wait again after it was accepted', async () => {
+		const { write, inWindow, instantiationService } = setup();
+		await write(text);
+		await inWindow(async service => {
+			await edit(service, 2, 'two', 'two and more');
+			await write(text);
+			await whenWaiting(service, count => !count);
+			const reference = await instantiationService.get(ITextModelService).createModelReference(uri);
+			const { textEditorModel } = reference.object;
+			// With unsaved changes of the user the file is not saved after the edit.
+			textEditorModel.applyEdits([{ range: new Range(5, 1, 5, 1), text: 'my ' }]);
+			await edit(service, 2, 'two', 'two and more');
+			const waiting = [await whenWaiting(service, count => count > 0)];
+			await service.acceptFile(uri);
+			await instantiationService.get(ITextFileService).save(uri);
+			await timeout(50);
+			waiting.push(service.getFile(uri)?.hunks.get().length ?? 0);
+			reference.dispose();
+			assert.deepStrictEqual({ waiting, text: textEditorModel.getValue() }, { waiting: [1, 0], text: 'one\ntwo and more\nthree\nfour\nmy five\n' });
+		});
 	});
 
 	test('changes go with a file that another program moves, alone or with its folder', async () => {

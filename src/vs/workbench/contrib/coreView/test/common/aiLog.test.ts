@@ -40,6 +40,14 @@ suite('AI log', () => {
 		]);
 	});
 
+	test('keeps the decisions for a message that is only a picture', () => {
+		const requests = log(
+			{ kind: 'request', id: 'a', mode: 'auto', text: '' },
+			{ kind: 'decisions', request: 'a', reasons: [{ id: 'r1', text: 'A' }], decisions: [{ id: 'd1', text: 'X', reasons: ['r1'] }] },
+		);
+		assert.deepStrictEqual(requests.map(({ text, decisions }) => [text, decisions.map(({ id }) => id)]), [['', ['d1']]]);
+	});
+
 	test('leaves out what is damaged or leads out of the project', () => {
 		const [request, ...others] = [
 			...log(

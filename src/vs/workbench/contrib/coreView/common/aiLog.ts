@@ -46,6 +46,7 @@ export interface ILogRequest {
 	readonly id: string;
 	readonly time: number;
 	readonly mode: string;
+	/** Empty when the message was only a picture. */
 	readonly text: string;
 	/** The newest first. */
 	readonly decisions: readonly ILogDecision[];
@@ -64,7 +65,7 @@ export function parseAiLog(text: string): ILogRequest[] {
 		if (!entry || isNaN(time)) {
 			continue;
 		}
-		if (entry.kind === 'request' && isText(entry.id) && isText(entry.text)) {
+		if (entry.kind === 'request' && isText(entry.id) && typeof entry.text === 'string') {
 			requests.set(entry.id, { id: entry.id, time, mode: isText(entry.mode) ? entry.mode : '', text: entry.text, decisions: [], reasons: [] });
 			continue;
 		}

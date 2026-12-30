@@ -203,7 +203,7 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 		append(head, $('span.time')).textContent = timeFormat.value.format(request.time);
 		append(head, $('span.mode')).textContent = request.mode.charAt(0).toUpperCase() + request.mode.slice(1);
 		const text = append(head, $('span.text'));
-		text.textContent = request.text.replace(/\s+/g, ' ');
+		text.textContent = request.text.replace(/\s+/g, ' ') || localize('picture', "Picture");
 		this._showWhenCut(text, request.text);
 		append(head, $('span.count')).textContent = localize('counts', "Decisions {0} · Reasons {1}", request.decisions.length, request.reasons.length);
 		if (isFolded) {

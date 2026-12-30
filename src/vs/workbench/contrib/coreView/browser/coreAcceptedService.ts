@@ -15,6 +15,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { acceptedChangesPath, IAcceptedChange, viewFolder } from '../common/coreMarks.js';
 import { ICoreAcceptedService } from '../common/coreView.js';
+import { hasLink } from './agentFolder.js';
 
 /** Where the changes were kept until the end of December 2026. */
 const oldStorageKey = 'coreView.acceptedChanges';
@@ -120,7 +121,13 @@ export class CoreAcceptedService extends Disposable implements ICoreAcceptedServ
 	}
 
 	private async _write(folder: IWorkspaceFolder, changes: readonly IStoredChange[]): Promise<void> {
-		const ignore = joinPath(folder.uri, viewFolder, '.gitignore');
+		const ignorePath = `${viewFolder}/.gitignore`;
+		for (const path of [ignorePath, acceptedChangesPath]) {
+			if (await hasLink(folder.uri, path, this._fileService)) {
+				throw new Error(`${path} leads elsewhere through a symbolic link`);
+			}
+		}
+		const ignore = joinPath(folder.uri, ignorePath);
 		if (!await this._fileService.exists(ignore)) {
 			await this._fileService.writeFile(ignore, VSBuffer.fromString(ignoreText));
 		}
