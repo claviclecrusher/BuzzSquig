@@ -14,11 +14,12 @@ import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
 import { KeysPanel } from './keysPanel';
 import { Marks } from './marks';
-import { hasClaudeCredentials, listModels } from './model';
+import { friendly, hasClaudeCredentials, listModels } from './model';
 import { Mode } from './modes';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
+import { openProjectRules } from './rules';
 import { Settings } from './settings';
 import { Summarizer } from './summarizer';
 import { SymbolMap } from './symbolMap';
@@ -121,6 +122,8 @@ function start(context: vscode.ExtensionContext): void {
 				await chat.refresh();
 			}
 		}),
+		vscode.commands.registerCommand('aiAssist.openProjectRules', () => openProjectRules().catch(error => vscode.window.showErrorMessage(friendly(error)))),
+		vscode.commands.registerCommand('aiAssist.openGlobalRules', () => vscode.commands.executeCommand('workbench.action.openSettings', '@id:aiAssist.rules')),
 		vscode.commands.registerCommand('aiAssist.manageApiKeys', () => keys.show()),
 		vscode.commands.registerCommand('aiAssist.choosePlace', () => choosePlace()),
 		vscode.workspace.onDidChangeConfiguration(event => {
