@@ -36,7 +36,7 @@ component:
 
 ## Overview
 
-The content of a [management modal](../../../../../.github/skills/design-system/patterns/modal.design.md) for a table-led collection: navigation, a filter bar, a page header, a sortable table or a custom page, and details beside the table.
+The content of a management modal for a table-led collection: navigation, a filter bar, a page header, a sortable table or a custom page, and details beside the table.
 
 ## Usage
 
