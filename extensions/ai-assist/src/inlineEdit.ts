@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { complete, friendly, isCancellation } from './model';
+import { isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { editMessage, editPrompt } from './prompts';
 import { ModelChoice, ModelPick, Settings } from './settings';
@@ -76,6 +77,10 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 		return;
 	}
 	const document = editor.document;
+	if (isNotebook(document.uri)) {
+		vscode.window.showInformationMessage(vscode.l10n.t("AI Assist does not edit notebooks."));
+		return;
+	}
 	const isFollowUp = editor.selection.isEmpty && last?.document === document && last.version === document.version && last.range.contains(editor.selection.active);
 	const range = isFollowUp ? last!.range : selectedLines(editor);
 	let pick: ModelPick;

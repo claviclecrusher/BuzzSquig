@@ -76,7 +76,7 @@ export interface IAiReviewBarHost {
 	onDidChangeSize(): void;
 }
 
-/** The bar at the bottom of an editor or a notebook: goes through the changes and files, and decides about the whole file. */
+/** The bar at the bottom of an editor: goes through the changes and files, and decides about the whole file. */
 export class AiReviewBar extends Disposable {
 
 	readonly domNode = $('.ai-review-bar', { role: 'toolbar', 'aria-label': localize('bar', "AI Changes") });
@@ -91,9 +91,9 @@ export class AiReviewBar extends Disposable {
 		const buttons = instantiationService.createInstance(ReviewButtons, () => host.focus());
 		this._register(autorun(reader => {
 			this.domNode.replaceChildren();
-			const files = reviewService.pendingResources.read(reader);
+			const files = reviewService.pendingFiles.read(reader);
 			const hunks = host.hunks(reader);
-			const fileIndex = files.findIndex(uri => isEqual(uri, resource));
+			const fileIndex = files.findIndex(file => isEqual(file.uri, resource));
 
 			if (fileIndex < 0) {
 				append(this.domNode, $('span.label')).textContent = localize('fileDone', "Nothing left in this file");

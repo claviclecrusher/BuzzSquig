@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { fileOf } from './notebooks';
 
 // "Fix with AI" among the quick fixes of an error or warning.
 
@@ -14,7 +13,7 @@ export class FixWithAi implements vscode.CodeActionProvider {
 
 	provideCodeActions(document: vscode.TextDocument, _range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] {
 		const diagnostics = context.diagnostics.filter(diagnostic => diagnostic.severity <= vscode.DiagnosticSeverity.Warning);
-		if (!diagnostics.length || !vscode.workspace.getWorkspaceFolder(fileOf(document.uri))) {
+		if (!diagnostics.length || !vscode.workspace.getWorkspaceFolder(document.uri)) {
 			return [];
 		}
 		const action = new vscode.CodeAction(vscode.l10n.t("Fix with AI"), vscode.CodeActionKind.QuickFix);

@@ -33,7 +33,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'read_file',
-		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file. A notebook (.ipynb) comes as numbered cells with their lines and the text they printed, not as JSON; start_line and end_line then count cells.`,
+		description: `Read a file: its lines, each prefixed with its number and a tab. Shows the text as it is in the editor, unsaved changes and edits waiting for review included. At most ${maxReadLines} lines a call, and lines over ${maxLineLength} characters are cut; pass a line range for the rest of a longer file. A notebook (.ipynb) comes as the JSON of its file, as it was last saved.`,
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -47,7 +47,7 @@ const readTools: ToolDefinition[] = [
 	},
 	{
 		name: 'search',
-		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched. In notebooks (.ipynb) it finds lines of the JSON; use read_file to see the cells.',
+		description: 'Search the text of the workspace files. Returns matching lines as path:line: text. Case is ignored unless the query has an upper-case letter. Files the project ignores (.gitignore) are not searched.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -101,7 +101,7 @@ const decisionProperty = {
 const editTools: ToolDefinition[] = [
 	{
 		name: 'propose_edit',
-		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace. In a notebook (.ipynb) it changes text within one cell; the outputs stay until the cell is run again.',
+		description: 'Change a file: replace one passage with new text. The change is applied at once and shown to the user, who accepts or rejects it. To delete text pass an empty replace; to insert, include a neighbouring line in find and repeat it in replace. Notebooks (.ipynb) cannot be changed.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -117,7 +117,7 @@ const editTools: ToolDefinition[] = [
 	},
 	{
 		name: 'create_file',
-		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. The content of a notebook (.ipynb) is its JSON.',
+		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. Notebooks (.ipynb) cannot be created.',
 		input_schema: {
 			type: 'object',
 			properties: {
@@ -127,42 +127,6 @@ const editTools: ToolDefinition[] = [
 				decision: decisionProperty,
 			},
 			required: ['path', 'content', 'reason'],
-			additionalProperties: false,
-		},
-	},
-];
-
-const notebookTools: ToolDefinition[] = [
-	{
-		name: 'insert_cell',
-		description: 'Add a cell to a notebook (.ipynb). The user can reject it, which removes it. The cells after it get the next number.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
-				after_cell: { type: 'integer', description: 'The number of the cell it comes after, from read_file. 0 puts it at the top.' },
-				kind: { type: 'string', description: '"code" or "markdown".' },
-				content: { type: 'string', description: 'The text of the cell.' },
-				reason: reasonProperty,
-				decision: decisionProperty,
-			},
-			required: ['path', 'after_cell', 'kind', 'content', 'reason'],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: 'delete_cell',
-		description: 'Remove a cell from a notebook (.ipynb). Until the user accepts that, the cell stays in its place without text, so the numbers of the others do not change.',
-		input_schema: {
-			type: 'object',
-			properties: {
-				path: { type: 'string', description: 'Path of the notebook, relative to the workspace.' },
-				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
-				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
-				reason: reasonProperty,
-				decision: decisionProperty,
-			},
-			required: ['path', 'cell', 'first_line', 'reason'],
 			additionalProperties: false,
 		},
 	},
@@ -347,8 +311,8 @@ export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	switch (mode) {
 		case 'ask': return [...readTools, markTool, importantTool, ...look, decisionTool];
 		case 'plan': return [...readTools, askTool, savePlanTool, ...look, decisionTool];
-		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look, decisionTool];
+		case 'edit': return [...readTools, ...editTools, importantTool, ...look, decisionTool];
 		case 'run': return [...readTools, tempFileTool, ...run, decisionTool];
-		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, tempFileTool, ...run, decisionTool];
+		case 'auto': return [...readTools, ...editTools, importantTool, tempFileTool, ...run, decisionTool];
 	}
 }

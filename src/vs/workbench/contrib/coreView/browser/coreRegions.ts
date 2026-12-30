@@ -8,7 +8,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { isEqual, isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
+import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LineRange } from '../../../../editor/common/core/ranges/lineRange.js';
@@ -57,14 +57,11 @@ export interface ICoreRegion {
 	readonly isNewFile: boolean;
 }
 
-/** Something to show without its code. */
+/** A mark whose code is not there any more. */
 export interface ICoreNote {
 	readonly uri: URI;
 	readonly nodeId: string;
-	/** Changes in cells of a notebook, which are reviewed there. */
-	readonly cells?: number;
-	/** A mark whose code is not there any more. */
-	readonly lost?: IPlacedMark;
+	readonly lost: IPlacedMark;
 }
 
 interface IPart {
@@ -198,7 +195,7 @@ export class CoreRegions extends Disposable {
 		const wanted = new Map<string, URI>();
 		for (const uri of [
 			...this._marksService.marks.get().filter(mark => !mark.isLost).map(mark => mark.uri),
-			...this._reviewService.pendingFiles.get().filter(file => isEqual(file.uri, file.resource)).map(file => file.uri),
+			...this._reviewService.pendingFiles.get().map(file => file.uri),
 			...uncommitted.slice(0, maxUncommittedFiles),
 		]) {
 			wanted.set(uri.toString(), uri);
@@ -235,15 +232,6 @@ export class CoreRegions extends Disposable {
 		}
 		for (const lost of marks.filter(mark => mark.isLost)) {
 			notes.push({ uri: lost.uri, nodeId: lost.uri.toString(), lost });
-		}
-		const cells = new ResourceMap<number>();
-		for (const file of this._reviewService.pendingFiles.get()) {
-			if (!isEqual(file.uri, file.resource)) {
-				cells.set(file.resource, (cells.get(file.resource) ?? 0) + 1);
-			}
-		}
-		for (const [uri, count] of cells) {
-			notes.push({ uri, nodeId: uri.toString(), cells: count });
 		}
 		this._regions = regions;
 		this._notes = notes;

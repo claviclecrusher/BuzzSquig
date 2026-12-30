@@ -200,7 +200,7 @@ export class BlockView extends Disposable {
 			this._button(append(this._top, $('.core-block-row')), 'more', label, undefined, () => this._host.toggleMembers(node.id));
 		}
 		for (const note of block.notes) {
-			renderNote(this._top, note, '', this._host, this._marksService, this._content, this._hoverService);
+			renderNote(this._top, note, '', this._marksService, this._content, this._hoverService);
 		}
 
 		const kept = new Set(block.regions.map(region => region.id));
@@ -366,20 +366,15 @@ function summaryOf({ kind, files, classes, functions }: IContainer): string {
 	].filter(Boolean).join(' · ');
 }
 
-/** A line for something without code to show. `place` says where it is, unless that is clear. */
-export function renderNote(parent: HTMLElement, note: ICoreNote, place: string, host: IRegionHost, marksService: ICoreMarksService, store: DisposableStore, hoverService: IHoverService): void {
+/** A line for a mark without its code. `place` says where it is, unless that is clear. */
+export function renderNote(parent: HTMLElement, note: ICoreNote, place: string, marksService: ICoreMarksService, store: DisposableStore, hoverService: IHoverService): void {
 	const row = append(parent, $('.core-block-row.note'));
 	if (place) {
 		append(row, $('span.note-place')).textContent = place;
 	}
-	if (note.lost) {
-		const { lost } = note;
-		append(row, $('span')).textContent = localize('lost', "Important code not found: {0}", lost.note ?? lost.firstLine);
-		addButton(row, 'note-action', localize('forget', "Forget"), localize('forgetTip', "Remove this mark"), () => marksService.remove([lost.id]), store, hoverService);
-	} else {
-		append(row, $('span')).textContent = note.cells === 1 ? localize('oneCell', "AI changes in 1 cell") : localize('cells', "AI changes in {0} cells", note.cells ?? 0);
-		addButton(row, 'note-action', localize('reviewNotebook', "Review"), localize('reviewNotebookTip', "Review the changes in the notebook"), () => host.openCode(note.uri, 1), store, hoverService);
-	}
+	const { lost } = note;
+	append(row, $('span')).textContent = localize('lost', "Important code not found: {0}", lost.note ?? lost.firstLine);
+	addButton(row, 'note-action', localize('forget', "Forget"), localize('forgetTip', "Remove this mark"), () => marksService.remove([lost.id]), store, hoverService);
 }
 
 export function addButton(parent: HTMLElement, kind: string, label: string, tip: string | undefined, run: () => void, store: DisposableStore, hoverService: IHoverService): HTMLButtonElement {

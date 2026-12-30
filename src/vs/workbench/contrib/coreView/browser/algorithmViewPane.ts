@@ -244,7 +244,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		this._noteStore.clear();
 		reset(this._notes);
 		for (const note of notes) {
-			renderNote(this._notes, note, this._labelService.getUriLabel(note.uri, { relative: true }), this._host, this._marksService, this._noteStore, this._hoverService);
+			renderNote(this._notes, note, this._labelService.getUriLabel(note.uri, { relative: true }), this._marksService, this._noteStore, this._hoverService);
 		}
 
 		const lineHeight = codeLineHeight(this._configurationService);

@@ -279,24 +279,6 @@
 			"terminalShellEnv",
 			"terminalDataWriteEvent",
 			"taskExecutionTerminal"
-		],
-		"ms-toolsai.jupyter": [
-			"notebookDeprecated",
-			"notebookMessaging",
-			"notebookMime",
-			"contribNotebookStaticPreloads",
-			"portsAttributes",
-			"quickPickSortByLabel",
-			"notebookKernelSource",
-			"interactiveWindow",
-			"quickPickItemTooltip",
-			"notebookExecution",
-			"notebookCellExecution",
-			"notebookVariableProvider",
-			"notebookReplDocument"
-		],
-		"ms-toolsai.jupyter-renderers": [
-			"contribNotebookStaticPreloads"
 		]
 	}
 }
