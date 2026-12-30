@@ -960,6 +960,10 @@ summary {
 	text-overflow: ellipsis;
 }
 
+.suggestion[aria-selected="true"] .folder {
+	color: inherit;
+}
+
 .active-file {
 	background: none;
 	border: 1px solid var(--vscode-panel-border, transparent);
