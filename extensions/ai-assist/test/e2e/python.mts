@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-// End-to-end test of Python and Jupyter work on a folder of an SSH server: installs the extensions from Open VSX
-// in the Extensions view, then uses them, and AI Assist next to a running kernel. Needs access to open-vsx.org.
+// End-to-end test of Python work on a folder of an SSH server: installs the extensions from Open VSX
+// in the Extensions view, then uses them. Needs access to open-vsx.org.
 //
 //   node extensions/ai-assist/test/e2e/python.mts --app <editor executable> --out <folder for pictures>
 //       --server <server .tar.gz> --port <SSH port on 127.0.0.1> --user <user> --key <private key>
@@ -17,8 +17,7 @@ import * as path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Page } from 'playwright-core';
 import { Editor, sleep } from '../../../open-remote-ssh/test/e2e/editor.mts';
-import { startMockServer } from './mock.mjs';
-import { chatOf, sshSettings, sshTo } from './shared.mts';
+import { sshSettings, sshTo } from './shared.mts';
 
 const { values } = parseArgs({
 	options: {
@@ -39,43 +38,21 @@ const ssh = sshTo(options, out);
 // --- the folder
 
 const root = `/home/${options.user}/python-e2e`;
-const cell = (source: string) => ({ cell_type: 'code', metadata: {}, source: source.split(/(?<=\n)/), execution_count: null, outputs: [] });
-const notebook = 'analysis.ipynb';
 const files: Record<string, string> = {
 	'geometry.py': 'import math\n\n\ndef circle_area(radius: float) -> float:\n    """Area of a circle."""\n    return math.pi * radius ** 2\n',
 	'main.py': 'import geometry\n\ntotal = 0.0\nfor radius in range(3):\n    area = geometry.circle_area(radius)\n    total += area\nprint(f"total {total:.2f}")\n',
 	'wrong.py': 'import os\nimport geometry\n\ngeometry.circle_area("three")\n',
-	[notebook]: JSON.stringify({
-		cells: [cell('import sys\nimport time\nstate = [time.time()]\nprint("prefix", sys.prefix)'), cell('lr = 0.1\nprint("lr is", lr, len(state))')],
-		metadata: { language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 5,
-	}, undefined, 1),
 };
 ssh(`pkill -u "$(id -u)" -f '[.]ssh-e2e/python/'; rm -rf ~/.ssh-e2e/python; find ${root} -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +`);
 for (const [name, text] of Object.entries(files)) {
 	ssh(`cat > '${root}/${name}'`, text);
 }
 const hasConda = ssh('test -e ~/miniforge3/envs/ml && echo yes || true').trim() === 'yes';
-const cells = () => (JSON.parse(ssh(`cat ${root}/${notebook}`)) as { cells: { source: string | string[] }[] }).cells.map(({ source }) => [source].flat().join(''));
-
-// --- the model
-
-const mock = await startMockServer({
-	claude: {
-		'Lower the rate': [
-			[
-				{ tool: 'propose_edit', input: { path: notebook, find: 'lr = 0.1', replace: 'lr = 0.01' } },
-				{ tool: 'insert_cell', input: { path: notebook, after_cell: 2, kind: 'code', content: 'print("twice", lr * 2)' } },
-			],
-			[{ text: 'Lowered.' }],
-		],
-	}
-});
-ssh(`sed -i /ANTHROPIC_BASE_URL/d ~/.profile; echo 'export ANTHROPIC_BASE_URL=${mock.url}' >> ~/.profile`);
 
 // --- the editor
 
 const editor = await Editor.open('python', {
-	app: options.app, out, folder: `vscode-remote://ssh-remote+python-host${root}`, env: { ANTHROPIC_BASE_URL: mock.url },
+	app: options.app, out, folder: `vscode-remote://ssh-remote+python-host${root}`,
 	settings: await sshSettings('python-host', 'python', options, options.server, out),
 });
 const page: Page = editor.page;
@@ -87,7 +64,6 @@ async function picture(name: string): Promise<void> {
 
 const row = (text: string | RegExp) => page.locator('.quick-input-list .monaco-list-row', { hasText: text }).first();
 const activeTab = () => page.locator('.editor-group-container.active .tab.active').innerText();
-const plain = (text: string) => text.replace(/\u00a0/g, ' ');
 
 async function command(name: string): Promise<void> {
 	await page.keyboard.press('Escape');
@@ -144,42 +120,6 @@ async function install(id: string): Promise<void> {
 		}
 		return ssh(`grep -c '"${id}"' ~/.ssh-e2e/python/extensions/extensions.json ~/.ssh-e2e/python/*/extensions/extensions.json 2>/dev/null || true`).split('\n').some(line => /:[1-9]/.test(line));
 	}, 180_000);
-}
-
-const chat = () => chatOf(page);
-
-/** The text of the outputs of the notebook, which are in web views. */
-async function outputs(): Promise<string> {
-	const texts: string[] = [];
-	for (const frame of page.frames()) {
-		if (await frame.locator('.output_container, .output').count().catch(() => 0)) {
-			texts.push(await frame.locator('body').innerText().catch(() => ''));
-		}
-	}
-	return plain(texts.join('\n'));
-}
-
-async function runCell(index: number): Promise<void> {
-	await page.locator('.notebookOverlay .monaco-list-row.code-cell-row .cell-editor-container').nth(index).click();
-	await page.keyboard.press('Control+Enter');
-}
-
-/** Goes through the kernel choice up to the environment that `environment` matches. */
-async function selectKernel(environment: RegExp): Promise<void> {
-	if (!await page.locator('.quick-input-widget').isVisible()) {
-		await page.locator('.notebookOverlay .kernel-label, .notebook-toolbar-container .kernel-label').first().click();
-	}
-	for (let i = 0; i < 5; i++) {
-		await sleep(2500);
-		await picture('kernel-choice');
-		console.log(`  choices: ${(await page.locator('.quick-input-list .monaco-list-row').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')).join(' | ')}`);
-		if (await row(environment).isVisible()) {
-			await row(environment).click();
-			return;
-		}
-		await row(/Python Environments|Select Another Kernel/).click({ timeout: 20_000 });
-	}
-	throw new Error(`No kernel ${environment}`);
 }
 
 let failed = false;
@@ -296,80 +236,6 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.typeInTerminal('python -c "import sys; print(sys.prefix)"');
 		await editor.until('the terminal uses the environment', async () => new RegExp(`^${root}/\\.venv`, 'm').test(await editor.terminalText()), 20_000).finally(() => picture('terminal-environment'));
 	},
-	async 'install Jupyter'() {
-		await install('ms-toolsai.jupyter');
-		await picture('installed-jupyter');
-	},
-	async 'run a notebook in the venv'() {
-		await command('View: Close All Editors');
-		await open(notebook);
-		await page.locator('.notebookOverlay .monaco-list-row').first().waitFor();
-		await sleep(5000);
-		await selectKernel(/\.venv/);
-		await sleep(2000);
-		await runCell(0);
-		await editor.until('output of the first cell', async () => (await outputs()).includes(`prefix ${root}/.venv`), 120_000).finally(() => picture('notebook'));
-		await runCell(1);
-		await editor.until('output of the second cell', async () => /lr is 0\.1 1/.test(await outputs()), 30_000);
-	},
-	async 'AI Assist changes the notebook next to the kernel'() {
-		await command('AI Assist: Set API Key');
-		await row('Claude').click();
-		const input = page.locator('.quick-input-widget input[type=password]');
-		await input.fill('mock-key');
-		await input.press('Enter');
-		await page.keyboard.press('Control+Alt+KeyI');
-		await editor.until('chat panel', async () => !!await chat());
-		const box = (await chat()).locator('.composer textarea');
-		await box.fill('Lower the rate');
-		await box.press('Enter');
-		await editor.until('answer', async () => /Lowered\./.test(await (await chat()).locator('.messages').innerText()));
-		await page.locator('.notebookOverlay .ai-review-hunk-buttons').first().waitFor({ timeout: 20_000 });
-		await picture('ai-notebook');
-		await page.locator('.ai-review-hunk-buttons button', { hasText: 'Accept' }).first().click();
-		await editor.until('one change is left', async () => await page.locator('.notebookOverlay .ai-review-hunk-buttons').count() === 1, 10_000);
-		await runCell(1);
-		await editor.until('the kernel runs the new cell and still knows the state', async () => /lr is 0\.01 1/.test(await outputs()), 30_000).finally(() => picture('ai-accepted'));
-		await page.locator('.ai-review-hunk-buttons button', { hasText: 'Reject' }).first().click();
-		await editor.until('the added cell is gone', async () => await page.locator('.notebookOverlay .monaco-list-row.code-cell-row').count() === 2, 15_000).finally(() => picture('ai-rejected'));
-		// The outputs of the kernel are unsaved changes of the user, which a decision does not save.
-		await page.keyboard.press('Control+KeyS');
-		await editor.until('saved with the outputs', async () => cells().length === 2 && cells()[1].startsWith('lr = 0.01') && /lr is 0\.01 1/.test(ssh(`cat ${root}/${notebook}`)), 15_000);
-	},
-	async 'variables of the kernel'() {
-		await command('Jupyter: Focus on Jupyter Variables View');
-		await editor.until('lr is listed', async () => (await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).some(text => /\blr\s+float\b/.test(text)), 30_000).finally(() => picture('variables'));
-	},
-	async 'debug a cell'() {
-		await page.locator('.notebookOverlay .monaco-list-row.code-cell-row .cell-editor-container').nth(1).click();
-		// Without a breakpoint the session soon ends by itself: watch from before it starts, so as not to miss it.
-		const toolbar = page.locator('.debug-toolbar').waitFor({ timeout: 60_000 }).then(() => true, () => false);
-		await command('Jupyter: Debug Cell');
-		const shown = await toolbar;
-		await picture('debug-cell');
-		if (!shown) {
-			throw new Error('No debug toolbar');
-		}
-		console.log('  debug toolbar');
-		await page.keyboard.press('Shift+F5');
-	},
-	...(hasConda ? {
-		async 'conda environment without ipykernel'() {
-			await selectKernel(/\bml\b/);
-			await sleep(2000);
-			await runCell(0);
-			await editor.until('output from the conda environment', async () => {
-				const dialog = page.locator('.monaco-dialog-box');
-				if (await dialog.isVisible()) {
-					console.log(`  dialog "${(await dialog.innerText()).replace(/\s+/g, ' ')}"`);
-					await picture('ipykernel');
-					await dialog.locator('.monaco-button', { hasText: /Install/ }).first().click();
-					await sleep(2000);
-				}
-				return /prefix \/home\/\w+\/miniforge3\/envs\/ml/.test(await outputs());
-			}, 300_000).finally(() => picture('conda'));
-		},
-	} : {}),
 };
 
 for (const [name, step] of Object.entries(steps)) {
@@ -380,9 +246,6 @@ for (const [name, step] of Object.entries(steps)) {
 		failed = true;
 		console.log(`  FAILED: ${error instanceof Error ? error.message.slice(0, 500) : error}`);
 		await picture(`failed-${name.replace(/\W+/g, '-')}`);
-		if (/kernel|cell|notebook/.test(name)) {
-			console.log(`  end of the Jupyter log:\n${ssh('find ~/.ssh-e2e/python -name "*Jupyter*.log" -exec tail -n 40 {} + 2>/dev/null || true')}`);
-		}
 		await page.keyboard.press('Escape');
 	}
 	const seen = await notifications();

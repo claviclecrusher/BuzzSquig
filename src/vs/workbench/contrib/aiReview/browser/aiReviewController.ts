@@ -9,7 +9,6 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
-import { isEqual } from '../../../../base/common/resources.js';
 import { themeColorFromId } from '../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
 import { ObservableCodeEditor, observableCodeEditor } from '../../../../editor/browser/observableCodeEditor.js';
@@ -135,8 +134,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		if (!isInMultiDiffEditor && !this._isInCoreView) {
 			this._register(autorun(reader => {
 				const file = this.file.read(reader);
-				// A notebook has one bar for all of its cells.
-				if (file && isEqual(file.uri, file.resource) && this._reviewService.pendingFiles.read(reader).length) {
+				if (file && this._reviewService.pendingFiles.read(reader).length) {
 					this._renderBar(file, reader.store);
 				}
 			}));
@@ -358,12 +356,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	private _renderHunkButtons(hunk: DetailedLineRangeMapping, removedLines: number, store: DisposableStore): void {
 		const domNode = $('.ai-review-hunk-buttons');
 		const buttons = this._instantiationService.createInstance(ReviewButtons, () => this._editor.focus());
-		const file = this.file.get();
-		const isCell = !!file && !isEqual(file.uri, file.resource);
-		const accept = file?.isRemoved.get() ? localize('acceptRemoval', "Remove Cell") : isCell && file.isNew.get() ? localize('acceptCell', "Accept Cell") : localize('accept', "Accept");
-		const reject = file?.isRemoved.get() ? localize('rejectRemoval', "Keep Cell") : isCell && file.isNew.get() ? localize('rejectCell', "Reject Cell") : localize('reject', "Reject");
-		buttons.text(domNode, store, AiReviewCommandId.AcceptHunk, accept, () => this.decide('accept', hunk), true);
-		buttons.text(domNode, store, AiReviewCommandId.RejectHunk, reject, () => this.decide('reject', hunk));
+		buttons.text(domNode, store, AiReviewCommandId.AcceptHunk, localize('accept', "Accept"), () => this.decide('accept', hunk), true);
+		buttons.text(domNode, store, AiReviewCommandId.RejectHunk, localize('reject', "Reject"), () => this.decide('reject', hunk));
 		const widget = new HunkButtons(this._editor, hunk, removedLines, () => this.file.get()?.reasonOf(hunk) ? reasonHeight : 0, domNode);
 		this._editor.addOverlayWidget(widget);
 		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
@@ -491,7 +485,7 @@ class HunkButtons implements IOverlayWidget {
 		return {
 			stackOrdinal: 1,
 			preference: {
-				// Nor is it cut off at the bottom, as in a notebook cell with a single line.
+				// Nor is it cut off at the bottom, as in an editor of a few lines.
 				top: Math.min(Math.max(top, Math.min(0, bottom - buttonsHeight)), Math.max(0, height - buttonsHeight)),
 				left: contentLeft + contentWidth - 2 * verticalScrollbarWidth - this._domNode.offsetWidth,
 			},

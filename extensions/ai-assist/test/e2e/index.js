@@ -112,7 +112,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'check_command:true', 'record_decisions:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'mark_important:true', 'check_command:true', 'record_decisions:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -472,128 +472,36 @@ async function goBack() {
 	assert.strictEqual(after, '# Mine\n');
 }
 
-/** The cells of a notebook in its file. @param {string} relative */
-async function cellsOnDisk(relative) {
-	// The metadata of a new cell is filled in and saved a moment after the cell.
-	await until(async () => vscode.workspace.notebookDocuments.every(notebook => !notebook.isDirty));
-	return JSON.parse(await onDisk(relative)).cells.map((/** @type {any} */ cell) => `${cell.cell_type}: ${[cell.source].flat().join('')}${cell.outputs?.length ? ` > ${cell.outputs[0].text.join('')}` : ''}`);
-}
-
+/** Notebooks are read as the text of their file, and neither changed nor created. */
 async function notebook() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
-	const before = await cellsOnDisk('analysis.ipynb');
+	const before = await onDisk('analysis.ipynb');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
 	const requests = await log('/log/claude');
-	const read = lastResults(requests.slice(0, -1));
-	const results = lastResults(requests).map((/** @type {string} */ text) => text.split('\n')[0]);
-	const changed = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
-
-	// One change after the other: accept the text, reject the number, accept the new cell, keep the removed one.
-	const steps = [];
-	await vscode.commands.executeCommand('_aiReview.reveal', file('analysis.ipynb'), false);
-	for (const decision of ['acceptChange', 'rejectChange', 'acceptChange', 'rejectChange']) {
-		if (steps.length) {
-			await vscode.commands.executeCommand('aiReview.nextChange');
-		}
-		await until(async () => vscode.window.activeTextEditor?.document.uri.scheme === 'vscode-notebook-cell');
-		const count = JSON.stringify(await pending());
-		await vscode.commands.executeCommand(`aiReview.${decision}`);
-		await until(async () => JSON.stringify(await pending()) !== count);
-		steps.push((await pending()).join());
-	}
-	const decided = await cellsOnDisk('analysis.ipynb');
-
-	// Back to before the message, then the same again and all of it at once.
-	await vscode.commands.executeCommand('_aiAssist.restore', 0);
-	const restored = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
-	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
-	await vscode.commands.executeCommand('aiReview.rejectAll');
-	const rejected = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
-	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
-	await vscode.commands.executeCommand('aiReview.acceptAll');
-	const accepted = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
-	assert.deepStrictEqual({ read, results, changed, steps, decided, restored, rejected, accepted }, {
-		read: [[
-			'analysis.ipynb — cells 1-4 of 4',
-			'<cell number="1" markdown>', '1\t# Title', '2\tSome text.', '</cell>',
-			'<cell number="2" language="python" run="1">', '1\tx = 1', '2\tprint(x)', '<output>', '1', '</output>', '</cell>',
-			'<cell number="3" language="python">', '1\ty = 2', '</cell>',
-			'<cell number="4" language="python">', '1\tunused = 3', '</cell>',
-		].join('\n')],
-		results: [
-			'Applied to analysis.ipynb cell 2 (now lines 1-2). It waits for the user to accept or reject it.',
-			'find occurs 3 times in the file. Include more surrounding lines so that it occurs once.',
-			'Applied to analysis.ipynb cell 1 (now lines 2-2). It waits for the user to accept or reject it.',
-			'Added as cell 4 of analysis.ipynb; the cells after it moved by one. It waits for the user to accept or reject it.',
-			'The first line of cell 4 is another one: z = x + y',
-			'Cell 5 of analysis.ipynb is empty now and goes away when the user accepts that. The numbers of the other cells stay.',
-		],
-		changed: {
-			pending: ['analysis.ipynb: 4 changes +4 -3'],
-			disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)', 'code: '],
-		},
-		steps: ['analysis.ipynb: 3 changes +3 -2', 'analysis.ipynb: 2 changes +2 -1', 'analysis.ipynb: 1 changes +0 -1', ''],
-		decided: ['markdown: # Title\nBetter text.', 'code: x = 1\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)', 'code: unused = 3'],
-		restored: { pending: [], disk: before },
-		rejected: { pending: [], disk: before },
-		accepted: { pending: [], disk: ['markdown: # Title\nBetter text.', 'code: x = 10\nprint(x) > 1\n', 'code: y = 2', 'code: z = x + y\nprint(z)'] },
-	});
-	// The next step makes the same changes.
-	await vscode.commands.executeCommand('_aiAssist.restore', 0);
-	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-}
-
-async function splitCell() {
-	await vscode.commands.executeCommand('aiAssist.newChat');
-	const before = await cellsOnDisk('analysis.ipynb');
-	await vscode.commands.executeCommand('aiAssist.ask', 'Change the notebook', 'edit');
-	await vscode.commands.executeCommand('_aiReview.reveal', file('analysis.ipynb'), false);
-	const inCell = (/** @type {string} */ start) => until(async () => vscode.window.activeTextEditor?.document.getText().startsWith(start));
-	await inCell('# Title');
-	await vscode.commands.executeCommand('aiReview.nextChange');
-	await inCell('x = 10');
-	// The change goes to the new cell.
-	const position = new vscode.Position(0, 4);
-	/** @type {vscode.TextEditor} */ (vscode.window.activeTextEditor).selection = new vscode.Selection(position, position);
-	await vscode.commands.executeCommand('notebook.cell.split');
-	await vscode.workspace.saveAll();
-	const split = await cellsOnDisk('analysis.ipynb');
-	await vscode.commands.executeCommand('aiReview.rejectAll');
-	const rejected = { pending: await pending(), disk: await cellsOnDisk('analysis.ipynb') };
-	await vscode.commands.executeCommand('_aiAssist.restore', 0);
-	assert.deepStrictEqual({ split: split.slice(1, 3), rejected, restored: await cellsOnDisk('analysis.ipynb') }, {
-		split: ['code: x =  > 1\n', 'code: 10\nprint(x)'],
-		rejected: { pending: [], disk: [before[0], 'code: x =  > 1\n', 'code: 1\nprint(x)', ...before.slice(2)] },
-		restored: before,
-	});
-	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-}
-
-async function newNotebook() {
-	await vscode.commands.executeCommand('aiAssist.newChat');
-	await vscode.commands.executeCommand('aiAssist.ask', 'Create a notebook', 'edit');
-	const results = lastResults(await log('/log/claude'));
-	const created = { pending: await pending(), disk: await cellsOnDisk('new.ipynb') };
-	await vscode.commands.executeCommand('aiReview.rejectAll');
-	assert.deepStrictEqual({ results, created, pending: await pending(), exists: await exists(file('new.ipynb')) }, {
-		results: ['The content of a notebook has to be its JSON (nbformat 4).', 'Created new.ipynb. It waits for the user to accept or reject it.'],
-		created: { pending: ['new.ipynb: new'], disk: ['markdown: # New', 'code: a = 1\na'] },
+	const [read] = lastResults(requests.slice(0, -1));
+	const refusal = 'Notebooks (.ipynb) can be read here, but not changed or created. Tell the user what to change in the notebook.';
+	assert.deepStrictEqual({
+		read: read.split('\n').slice(0, 5),
+		results: lastResults(requests),
+		pending: await pending(),
+		isUnchanged: await onDisk('analysis.ipynb') === before,
+		isCreated: await exists(file('new.ipynb')),
+	}, {
+		read: [`analysis.ipynb — lines 1-${before.split('\n').length} of ${before.split('\n').length}`, '1\t{', '2\t "cells": [', '3\t  {', '4\t   "cell_type": "markdown",'],
+		results: [refusal, refusal],
 		pending: [],
-		exists: false,
+		isUnchanged: true,
+		isCreated: false,
 	});
 
-	// Accepted cells stay when the rest of the notebook is rejected.
-	await vscode.commands.executeCommand('aiAssist.newChat');
-	await vscode.commands.executeCommand('aiAssist.ask', 'Create a notebook', 'edit');
-	await vscode.commands.executeCommand('_aiReview.reveal', file('new.ipynb'), false);
+	// The box of the inline edit does not open in a cell, and nothing is sent.
+	await vscode.window.showNotebookDocument(await vscode.workspace.openNotebookDocument(file('analysis.ipynb')));
+	await vscode.commands.executeCommand('notebook.cell.edit');
 	await until(async () => vscode.window.activeTextEditor?.document.uri.scheme === 'vscode-notebook-cell');
-	await vscode.commands.executeCommand('aiReview.acceptChange');
-	await vscode.commands.executeCommand('aiReview.rejectAll');
-	// It can be saved a moment later, together with the metadata of the cells.
-	await until(async () => !await exists(file('new.ipynb')) || (await cellsOnDisk('new.ipynb')).length === 1);
-	const kept = { pending: await pending(), exists: await exists(file('new.ipynb')), disk: await cellsOnDisk('new.ipynb').catch(() => undefined) };
+	const sent = (await log('/log/claude')).length;
+	await vscode.commands.executeCommand('aiAssist.inlineEdit', 'Change it');
+	assert.deepStrictEqual({ sent: (await log('/log/claude')).length - sent, pending: await pending() }, { sent: 0, pending: [] });
 	await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-	assert.deepStrictEqual(kept, { pending: [], exists: true, disk: ['markdown: # New'] });
 }
 
 async function completion() {
@@ -951,7 +859,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

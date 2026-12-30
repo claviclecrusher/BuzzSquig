@@ -6,16 +6,11 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { derived, waitForState } from '../../../../../base/common/observable.js';
-import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IRange } from '../../../../../editor/common/core/range.js';
-import { ITextBuffer } from '../../../../../editor/common/model.js';
-import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -23,19 +18,12 @@ import { FileSystemProviderErrorCode, createFileSystemProviderError, IFileServic
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
-import { IUndoRedoService } from '../../../../../platform/undoRedo/common/undoRedo.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { TextModelResolverService } from '../../../../services/textmodelResolver/common/textModelResolverService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
-import { NotebookTextModel } from '../../../notebook/common/model/notebookTextModel.js';
-import { CellEditType, CellKind, CellUri, ICellDto2, IResolvedNotebookEditorModel } from '../../../notebook/common/notebookCommon.js';
-import { INotebookExecutionStateService } from '../../../notebook/common/notebookExecutionStateService.js';
-import { INotebookLoggingService } from '../../../notebook/common/notebookLoggingService.js';
-import { INotebookEditorModelResolverService } from '../../../notebook/common/notebookEditorModelResolverService.js';
-import { INotebookService } from '../../../notebook/common/notebookService.js';
 import { AiReviewService } from '../../browser/aiReviewService.js';
 
 /** Files behind a connection that can be down. */
@@ -78,8 +66,6 @@ suite('AiReviewService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const uri = URI.from({ scheme: 'test-remote', path: '/file.txt' });
-	const notebookUri = URI.from({ scheme: 'test-remote', path: '/file.ipynb' });
-	const toCell = (source: string): ICellDto2 => ({ source, cellKind: CellKind.Code, language: 'python', mime: undefined, outputs: [] });
 	const text = ['one', 'two', 'three', 'four', 'five', ''].join('\n');
 
 	function setup(settings: object = {}) {
@@ -91,25 +77,6 @@ suite('AiReviewService', () => {
 			configurationService: () => new TestConfigurationService({ files: { participants: { timeout: 60000 }, ...settings } }),
 		}, store);
 		instantiationService.stub(ITextModelService, store.add(instantiationService.createInstance(TextModelResolverService)));
-		let notebook: NotebookTextModel | undefined;
-		instantiationService.stub(INotebookLoggingService, new class extends mock<INotebookLoggingService>() {
-			override trace() { }
-		});
-		instantiationService.stub(INotebookExecutionStateService, new class extends mock<INotebookExecutionStateService>() { });
-		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
-			override getNotebookTextModel() { return notebook; }
-		});
-		instantiationService.stub(INotebookEditorModelResolverService, new class extends mock<INotebookEditorModelResolverService>() {
-			override readonly onDidSaveNotebook = Event.None;
-			override isDirty() { return false; }
-			override async resolve() {
-				const model = new class extends mock<IResolvedNotebookEditorModel>() {
-					override readonly notebook = notebook!;
-					override async load() { return this; }
-				};
-				return { object: model, dispose() { } };
-			}
-		});
 		const storage = instantiationService.get(IStorageService);
 
 		/** Runs `task` in a window of its own. */
@@ -127,24 +94,9 @@ suite('AiReviewService', () => {
 				await timeout(1);
 			}
 		}
-		/** Opens a notebook with these cells. */
-		function openNotebook(cells: readonly string[]): NotebookTextModel {
-			const modelService = instantiationService.get(IModelService);
-			notebook = store.add(instantiationService.createInstance(NotebookTextModel, 'jupyter-notebook', notebookUri, cells.map(toCell), {}, { transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false }));
-			store.add(instantiationService.get(ITextModelService).registerTextModelContentProvider(CellUri.scheme, {
-				async provideTextContent(resource) {
-					const cell = notebook!.cells.find(cell => isEqual(cell.uri, resource));
-					return modelService.getModel(resource) ?? (cell ? modelService.createModel({
-						create: () => ({ textBuffer: cell.textBuffer as ITextBuffer, disposable: Disposable.None }),
-						getFirstLineText: () => '',
-					}, null, resource) : null);
-				}
-			}));
-			return notebook;
-		}
 
 		return {
-			files, storage, inWindow, openNotebook, instantiationService,
+			files, storage, inWindow, instantiationService,
 			write: (content: string | Uint8Array) => fileService.writeFile(uri, typeof content === 'string' ? VSBuffer.fromString(content) : VSBuffer.wrap(content)),
 			read: async () => (await fileService.readFile(uri)).value,
 		};
@@ -422,128 +374,15 @@ suite('AiReviewService', () => {
 		]);
 	});
 
-	suite('cells', () => {
-
-		/** Runs `task` with a notebook in which the AI changed `b1` and `b3` of the second cell. */
-		async function withChangedCell(task: (context: {
-			service: AiReviewService;
-			/** Puts other cells in the place of some, as the editor or another program does. */
-			replace(index: number, count: number, cells: readonly string[]): Promise<void>;
-			/** Changes the text of a cell as the user does. */
-			type(index: number, range: IRange, text: string): Promise<void>;
-			/** Undoes the last change of a cell, or that of the notebook as a whole. */
-			undoIn(index?: number): Promise<void>;
-			/** The cells, those with waiting changes as `original -> text`. */
-			state(): string[];
-		}) => Promise<void>, eol = '\n'): Promise<void> {
-			const { inWindow, openNotebook, instantiationService } = setup();
-			const notebook = openNotebook(['a', ['b1', 'b2', 'b3', 'b4'].join(eol), 'c']);
-			const references = store.add(new DisposableStore());
-			await inWindow(async service => {
-				const settled = async () => {
-					// What moves to another cell does so after the event.
-					for (let i = 0; i < 5; i++) {
-						await timeout(0);
-						await service.snapshot(uri).catch(() => undefined);
-					}
-				};
-				const change = (line: number, oldText: string, newText: string) =>
-					service.applyEdit(notebook.cells[1].uri, { range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 3 }, oldText, newText, by: 'AI' });
-				await change(1, 'b1', 'B1');
-				await change(3, 'b3', 'B3');
-				await task({
-					service,
-					async replace(index, count, cells) {
-						notebook.applyEdits([{ editType: CellEditType.Replace, index, count, cells: cells.map(toCell) }], true, undefined, () => undefined, undefined, true);
-						await settled();
-					},
-					async type(index, range, text) {
-						const reference = await instantiationService.get(ITextModelService).createModelReference(notebook.cells[index].uri);
-						const model = reference.object.textEditorModel;
-						model.pushStackElement();
-						model.pushEditOperations(null, [{ range, text }], () => null);
-						model.pushStackElement();
-						references.add(reference);
-					},
-					async undoIn(index) {
-						await instantiationService.get(IUndoRedoService).undo(index === undefined ? notebookUri : notebook.cells[index].uri);
-						await settled();
-					},
-					state: () => notebook.cells.map(cell => {
-						const file = service.getFile(cell.uri);
-						const text = cell.getValue();
-						return (file?.pending.get() ? `${file.isNew.get() ? 'new' : file.original.getValue()} -> ${text}` : text).replace(/\r\n|\n/g, '|');
-					}),
-				});
-				references.dispose();
-			});
-		}
-
-		const whole = { startLineNumber: 1, startColumn: 1, endLineNumber: 4, endColumn: 3 };
-
-		for (const eol of ['\n', '\r\n']) {
-			test(`splitting a cell divides its changes, and undo joins them again (${JSON.stringify(eol)})`, () => withChangedCell(async ({ service, replace, type, undoIn, state }) => {
-				await type(1, whole, `B1${eol}b2${eol}`);
-				await replace(2, 0, [`B3${eol}b4`]);
-				const split = state();
-				await undoIn();
-				await undoIn(1);
-				const undone = state();
-				await service.rejectFile(notebookUri);
-				assert.deepStrictEqual({ split, undone, rejected: state() }, {
-					split: ['a', 'b1|b2| -> B1|b2|', 'b3|b4 -> B3|b4', 'c'],
-					undone: ['a', 'b1|b2|b3|b4 -> B1|b2|B3|b4', 'c'],
-					rejected: ['a', 'b1|b2|b3|b4', 'c'],
-				});
-			}, eol));
-		}
-
-		test('splitting inside a change splits the original at the same place', () => withChangedCell(async ({ service, replace, type, state }) => {
-			await type(1, whole, 'B');
-			await replace(2, 0, ['1\nb2\nB3\nb4']);
-			const split = state();
-			await service.rejectFile(notebookUri);
-			assert.deepStrictEqual({ split, rejected: state().join('') }, { split: ['a', 'b -> B', '1|b2|b3|b4 -> 1|b2|B3|b4', 'c'], rejected: 'ab1|b2|b3|b4c' });
-		}));
-
-		test('joining a cell with the one before it keeps its changes', () => withChangedCell(async ({ replace, type, undoIn, state }) => {
-			await type(0, { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 2 }, '\nB1\nb2\nB3\nb4');
-			await replace(1, 1, []);
-			const joined = state();
-			await undoIn();
-			await undoIn(0);
-			assert.deepStrictEqual({ joined, undone: state() }, {
-				joined: ['a|b1|b2|b3|b4 -> a|B1|b2|B3|b4', 'c'],
-				undone: ['a', 'b1|b2|b3|b4 -> B1|b2|B3|b4', 'c'],
-			});
-		}));
-
-		test('joining selected cells keeps their changes', () => withChangedCell(async ({ replace, state }) => {
-			await replace(0, 3, ['a\nB1\nb2\nB3\nb4\nc']);
-			assert.deepStrictEqual(state(), ['a|b1|b2|b3|b4|c -> a|B1|b2|B3|b4|c']);
-		}));
-
-		test('changes stay in cells that another program changed, moved or took apart', () => withChangedCell(async ({ service, replace, state }) => {
-			await replace(0, 3, ['a', 'B1\nb2, edited\nB3\nb4\nb5', 'c']);
-			const changed = state();
-			await replace(0, 3, ['B1\nb2, edited\nB3\nb4\nb5', 'c', 'a']);
-			const moved = state();
-			await replace(0, 1, ['B1\nb2, edited', 'B3\nb4\nb5']);
-			const apart = state();
-			await service.rejectFile(notebookUri);
-			assert.deepStrictEqual({ changed, moved, apart, rejected: state() }, {
-				changed: ['a', 'b1|b2, edited|b3|b4|b5 -> B1|b2, edited|B3|b4|b5', 'c'],
-				moved: ['b1|b2, edited|b3|b4|b5 -> B1|b2, edited|B3|b4|b5', 'c', 'a'],
-				apart: ['b1|b2, edited -> B1|b2, edited', 'b3|b4|b5 -> B3|b4|b5', 'c', 'a'],
-				rejected: ['b1|b2, edited', 'b3|b4|b5', 'c', 'a'],
-			});
-		}));
-
-		test('changes come back with a deleted cell', () => withChangedCell(async ({ replace, state, undoIn }) => {
-			await replace(1, 1, []);
-			const deleted = state();
-			await undoIn();
-			assert.deepStrictEqual({ deleted, undone: state() }, { deleted: ['a', 'c'], undone: ['a', 'b1|b2|b3|b4 -> B1|b2|B3|b4', 'c'] });
-		}));
+	test('changes in a notebook from before the AI only read those are left in it', async () => {
+		const { storage, inWindow } = setup();
+		const notebook = URI.from({ scheme: uri.scheme, path: '/file.ipynb' });
+		const cell = { index: 0, text: 'new', original: 'old', isNew: false, isRemoved: false, by: 'AI' };
+		storage.store('aiReview.pending', JSON.stringify([{ uri: notebook.toJSON(), original: '', isNew: false, by: 'AI', cell }]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const summary = await inWindow(async service => {
+			await timeout(400);
+			return service.summary();
+		});
+		assert.deepStrictEqual({ summary, stored: storage.get('aiReview.pending', StorageScope.WORKSPACE) }, { summary: [], stored: undefined });
 	});
 });

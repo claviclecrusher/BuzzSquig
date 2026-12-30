@@ -215,67 +215,6 @@ export function withEol(reviewed: IReviewedText, eol: string): IReviewedText {
 	return { text: edit.apply(original), original, edit, isNew: reviewed.isNew };
 }
 
-/** One text out of several, with `separator` between them. */
-export function join(parts: readonly IReviewedText[], separator: string): IReviewedText {
-	const isNew = parts.every(part => part.isNew);
-	let original = '';
-	const replacements: StringReplacement[] = [];
-	parts.forEach((part, index) => {
-		const isLast = index === parts.length - 1;
-		if (part.isNew) {
-			// The separator is as new as the text.
-			const text = index && !parts.slice(0, index).every(part => part.isNew) ? separator + part.text : isLast ? part.text : part.text + separator;
-			replacements.push(StringReplacement.insert(original.length, text));
-			return;
-		}
-		if (original.length || parts.slice(0, index).some(part => !part.isNew)) {
-			original += separator;
-		}
-		const start = original.length;
-		replacements.push(...part.edit.replacements.map(({ replaceRange, newText }) => new StringReplacement(replaceRange.delta(start), newText)));
-		original += part.original;
-	});
-	const edit = new StringEdit(replacements).normalize();
-	return { text: edit.apply(original), original, edit, isNew };
-}
-
-/** What waits in each of `ranges`, which do not overlap. A change across several of them keeps the text it replaced in the first one. */
-export function pieces({ text, original, edit, isNew }: IReviewedText, ranges: readonly OffsetRange[]): IReviewedText[] {
-	// A cut inside a change stays at its place in the original as well where the text around it is the same.
-	const toOriginal = edit.inverse(original).replacements.map(replacement => ranges.some(range => range.containsRange(replacement.replaceRange)) ? replacement : replacement.removeCommonSuffixPrefix(text));
-	const replacements = ranges.map((): StringReplacement[] => []);
-	for (const { replaceRange, newText } of toOriginal) {
-		if (replaceRange.isEmpty) {
-			const index = ranges.findLastIndex(range => range.start <= replaceRange.start && replaceRange.start <= range.endExclusive);
-			replacements[index]?.push(new StringReplacement(replaceRange.delta(-ranges[index].start), newText));
-			continue;
-		}
-		let isFirst = true;
-		ranges.forEach((range, index) => {
-			const common = range.intersect(replaceRange);
-			if (common && !common.isEmpty) {
-				replacements[index].push(new StringReplacement(common.delta(-range.start), isFirst ? newText : ''));
-				isFirst = false;
-			}
-		});
-	}
-	return ranges.map((range, index) => {
-		const piece = range.substring(text);
-		const back = new StringEdit(replacements[index]);
-		return { text: piece, original: back.apply(piece), edit: back.inverse(piece), isNew };
-	});
-}
-
-/** The ranges of texts that follow each other with `separator` between them. */
-export function rangesOf(texts: readonly string[], separator: string): OffsetRange[] {
-	let start = 0;
-	return texts.map(text => {
-		const range = OffsetRange.ofStartAndLength(start, text.length);
-		start = range.endExclusive + separator.length;
-		return range;
-	});
-}
-
 export function normalizeEol(text: string): string {
 	return text.replace(/\r\n/g, '\n');
 }

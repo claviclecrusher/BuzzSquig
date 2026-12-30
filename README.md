@@ -33,7 +33,6 @@ The assistant writes its changes into your files at once, so you can build and r
 - Accept or reject a single change, a file, or everything.
 - Rejecting keeps what you wrote elsewhere in the file. `Ctrl+Z` brings a rejected change back.
 - Changes wait for you after a restart, and also after `git stash` or a switch of branches.
-- Jupyter notebooks are reviewed cell by cell.
 
 | Key | Action |
 |---|---|

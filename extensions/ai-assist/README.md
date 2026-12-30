@@ -45,9 +45,9 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - **Why** the assistant made a change is in a bubble above it, in one line. The bubble goes away when you accept or reject the change, or with its **×**, which leaves the change waiting. It is not part of the file. A later edit of the same change brings its own reason. Edits you ask for with inline edit have none.
   - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
   - Changes wait until you decide, also after closing the tab or restarting the editor.
-  - When git takes changes away (`git stash`, another branch) and brings them back later, they wait again. The same is true when another program moves the file or its folder. Notebooks are the exception.
+  - When git takes changes away (`git stash`, another branch) and brings them back later, they wait again. The same is true when another program moves the file or its folder.
   - While changes wait, the AI can revise them.
-  - **Notebooks** (`.ipynb`) are reviewed in the notebook itself, cell by cell. The assistant changes, adds and removes cells and creates notebooks. A cell to be removed is shown in red and stays, empty, until you accept that. Outputs of a changed cell stay as they are until you run it. The assistant does not run cells, move them or change their type.
+  - **Notebooks** (`.ipynb`) are only read, as the JSON of their file. The assistant does not change or create them.
 
   | Key (macOS: add `Ctrl`) | Action |
   |---|---|
@@ -177,7 +177,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
 - `src/background.ts` keeps the background commands. Each is a process of its own with a folder in the storage of the extension for its output and exit code, so another window can take it over.
-- `src/notebooks.ts` shows notebooks to the model as numbered cells and finds the cell an edit is about.
+- `src/notebooks.ts` tells what a notebook is; those are read and not changed.
 - `src/commitMessage.ts` writes the commit message, with the API of the git extension.
 - `src/chatView.ts` and `media/` are the chat panel. `math/` draws its formulas with KaTeX; `esbuild.webview.mts` bundles it into `math-out/`. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
 - `src/attachments.ts` and `src/rules.ts` collect what goes along with a message.
@@ -195,7 +195,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the structure view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python and Jupyter extensions from Open VSX on an SSH server prepared with `pythonServer.sh`, uses them, and reviews a change in a notebook with a running kernel.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the structure view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python extensions from Open VSX on an SSH server prepared with `pythonServer.sh` and uses them.
 
 The end-to-end test needs no key and calls no real model.
 

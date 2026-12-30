@@ -376,7 +376,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 					added: changesOf.get(id)?.added ?? 0,
 					removed: changesOf.get(id)?.removed ?? 0,
 					important: inside.filter(region => region.marks.length).length,
-					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0) + (notesOf.get(id) ?? []).filter(note => note.cells).length,
+					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0),
 					uncommitted: inside.filter(region => region.own.length).length,
 				});
 			} else {

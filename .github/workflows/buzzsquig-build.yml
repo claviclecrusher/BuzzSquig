@@ -405,7 +405,7 @@ jobs:
             C:\update-test\out\rename\*.png
             C:\update-test\out\install.log
 
-  # Python and Jupyter from Open VSX on a Linux server, used from the Windows build. The newest extensions are installed,
+  # Python from Open VSX on a Linux server, used from the Windows build. The newest extensions are installed,
   # so this can fail without a change here: nothing waits for it.
   python-test:
     name: Test Python on Windows
@@ -448,7 +448,7 @@ jobs:
       - name: Install the editor
         uses: ./.github/actions/nazar-install-editor
 
-      - name: Test Python and Jupyter
+      - name: Test Python
         shell: pwsh
         run: |
           ./start-ssh-host.ps1

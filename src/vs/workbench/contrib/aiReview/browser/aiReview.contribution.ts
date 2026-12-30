@@ -13,7 +13,6 @@ import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
-import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { ICommandActionTitle } from '../../../../platform/action/common/action.js';
@@ -28,13 +27,10 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/
 import { EditorsOrder, isDiffEditorInput } from '../../../common/editor.js';
 import { IDecorationData, IDecorationsProvider, IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../notebook/browser/notebookBrowser.js';
-import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
-import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, ctxInAiChat, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
+import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, ctxInAiChat, IAiReviewEdit, IAiReviewFile, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
 import { ProjectViewPane } from '../../coreView/browser/projectViewPane.js';
 import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
-import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
 
@@ -45,8 +41,6 @@ registerEditorContribution(AiReviewController.ID, AiReviewController, EditorCont
 
 CommandsRegistry.registerCommand('_aiReview.applyEdit', (accessor, uri: UriComponents, edit: IAiReviewEdit) => accessor.get(IAiReviewService).applyEdit(URI.revive(uri), edit));
 CommandsRegistry.registerCommand('_aiReview.createFile', (accessor, uri: UriComponents, content: string, by: string, reason?: string) => accessor.get(IAiReviewService).createFile(URI.revive(uri), content, by, reason));
-CommandsRegistry.registerCommand('_aiReview.insertCell', (accessor, notebook: UriComponents, cell: IAiReviewNewCell) => accessor.get(IAiReviewService).insertCell(URI.revive(notebook), cell));
-CommandsRegistry.registerCommand('_aiReview.removeCell', (accessor, cell: UriComponents, by: string, reason?: string) => accessor.get(IAiReviewService).removeCell(URI.revive(cell), by, reason));
 CommandsRegistry.registerCommand('_aiReview.summary', async accessor => {
 	const service = accessor.get(IAiReviewService);
 	await service.whenReady();
@@ -56,7 +50,7 @@ CommandsRegistry.registerCommand('_aiReview.snapshot', (accessor, uri: UriCompon
 CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriComponents, snapshot: IAiReviewSnapshot) => accessor.get(IAiReviewService).restore(URI.revive(uri), snapshot));
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const service = accessor.get(IAiReviewService);
-	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
+	const file = service.getFile(URI.revive(uri));
 	// Nobody asked to leave the structure view, which shows the change as well, or the place where the user types: the next keys would be lost.
 	const stays = preserveFocus && (accessor.get(IEditorService).activeEditorPane instanceof ProjectViewPane || isUserTyping(accessor));
 	return file && !stays ? openFile(accessor, file, preserveFocus) : undefined;
@@ -89,10 +83,9 @@ function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {
 		: getCodeEditor(accessor.get(IEditorService).activeTextEditorControl) ?? undefined;
 }
 
-/** The file on the disk in the active editor. */
+/** The file in the active editor. */
 function activeResource(accessor: ServicesAccessor): URI | undefined {
-	const uri = activeCodeEditor(accessor)?.getModel()?.uri;
-	return uri ? resourceOf(uri) : getNotebookEditorFromEditorPane(accessor.get(IEditorService).activeEditorPane)?.textModel?.uri;
+	return activeCodeEditor(accessor)?.getModel()?.uri;
 }
 
 /** Opens `file` at its first or last change. */
@@ -101,11 +94,6 @@ async function openFile(accessor: ServicesAccessor, file: IAiReviewFile, preserv
 	const pane = await accessor.get(IEditorService).openEditor({ resource: file.uri, options: { pinned: true, preserveFocus: preserveFocus || keepsFocus } });
 	const hunks = file.hunks.get();
 	const hunk = at === 'first' ? hunks[0] : hunks[hunks.length - 1];
-	const notebook = getNotebookEditorFromEditorPane(pane);
-	if (notebook) {
-		await openCell(notebook, file, hunk, preserveFocus);
-		return;
-	}
 	const editor = getCodeEditor(pane?.getControl());
 	if (!editor || !hunk) {
 		return;
@@ -117,60 +105,16 @@ async function openFile(accessor: ServicesAccessor, file: IAiReviewFile, preserv
 	}
 }
 
-async function openCell(notebook: INotebookEditor, file: IAiReviewFile, hunk: DetailedLineRangeMapping | undefined, preserveFocus: boolean): Promise<void> {
-	const cell = notebook.hasModel() ? notebook.getCellByHandle(CellUri.parse(file.uri)?.handle ?? -1) : undefined;
-	if (!cell) {
-		return;
-	}
-	const line = hunk?.modified.startLineNumber ?? 1;
-	if (preserveFocus) {
-		await notebook.revealInCenterIfOutsideViewport(cell);
-		return;
-	}
-	await notebook.focusNotebookCell(cell, 'editor', { focusEditorLine: Math.min(line, cell.textBuffer.getLineCount()) });
-	const editor = notebook.codeEditors.find(([other]) => other === cell)?.[1];
-	if (editor && hunk) {
-		AiReviewController.get(editor)?.reveal(hunk);
-	}
-}
-
 /** The file with waiting changes after or before the one in the active editor, going around at the end. */
 function neighbour(accessor: ServicesAccessor, direction: 'next' | 'previous'): IAiReviewFile | undefined {
 	const files = accessor.get(IAiReviewService).pendingFiles.get();
-	const uri = activeCodeEditor(accessor)?.getModel()?.uri;
+	const uri = activeResource(accessor);
 	const index = files.findIndex(file => isEqual(file.uri, uri));
 	if (index < 0) {
-		return nextInNotebook(accessor, files, direction) ?? (direction === 'next' ? files[0] : files[files.length - 1]);
+		return direction === 'next' ? files[0] : files[files.length - 1];
 	}
 	const target = files[(index + (direction === 'next' ? 1 : files.length - 1)) % files.length];
 	return target === files[index] ? undefined : target;
-}
-
-/** With the focus on a cell without changes: the nearest one with changes in the same notebook, else the file next to it. */
-function nextInNotebook(accessor: ServicesAccessor, files: readonly IAiReviewFile[], direction: 'next' | 'previous'): IAiReviewFile | undefined {
-	const notebook = getNotebookEditorFromEditorPane(accessor.get(IEditorService).activeEditorPane);
-	if (!notebook?.hasModel()) {
-		return undefined;
-	}
-	const own = files.filter(file => isEqual(file.resource, notebook.textModel.uri));
-	const indexOf = (file: IAiReviewFile) => notebook.textModel.cells.findIndex(cell => isEqual(cell.uri, file.uri));
-	const active = notebook.getFocus().start;
-	const found = direction === 'next' ? own.find(file => indexOf(file) >= active) : own.findLast(file => indexOf(file) <= active);
-	if (found || !own.length) {
-		return found;
-	}
-	const edge = files.indexOf(direction === 'next' ? own[own.length - 1] : own[0]);
-	return files[(edge + (direction === 'next' ? 1 : files.length - 1)) % files.length];
-}
-
-/** The first pending part of the file on the disk after or before the active one. */
-function neighbourFile(accessor: ServicesAccessor, direction: 'next' | 'previous'): IAiReviewFile | undefined {
-	const service = accessor.get(IAiReviewService);
-	const resources = service.pendingResources.get();
-	const active = activeResource(accessor);
-	const index = resources.findIndex(uri => isEqual(uri, active));
-	const target = index < 0 ? resources[direction === 'next' ? 0 : resources.length - 1] : resources[(index + (direction === 'next' ? 1 : resources.length - 1)) % resources.length];
-	return target && !isEqual(target, active) ? service.pendingFiles.get().find(file => isEqual(file.resource, target)) : undefined;
 }
 
 const allChangesUri = URI.from({ scheme: 'ai-review-all', path: '/changes' });
@@ -216,7 +160,7 @@ function decideCurrent(accessor: ServicesAccessor, decision: 'accept' | 'reject'
 function decideFile(accessor: ServicesAccessor, given: UriComponents | undefined, decision: 'accept' | 'reject'): Promise<void> | void {
 	const service = accessor.get(IAiReviewService);
 	const uri = given ? URI.revive(given) : activeResource(accessor);
-	if (!given && isInChat(accessor) && !service.pendingResources.get().some(pending => isEqual(pending, uri))) {
+	if (!given && isInChat(accessor) && !service.pendingFiles.get().some(file => isEqual(file.uri, uri))) {
 		return goToChange(accessor, 'next');
 	}
 	return uri && (decision === 'accept' ? service.acceptFile(uri) : service.rejectFile(uri));
@@ -285,7 +229,7 @@ register({
 	precondition: ctxAiReviewPending,
 	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyJ, true) },
 }, accessor => {
-	const file = neighbourFile(accessor, 'next');
+	const file = neighbour(accessor, 'next');
 	return file && openFile(accessor, file);
 });
 
@@ -295,7 +239,7 @@ register({
 	precondition: ctxAiReviewPending,
 	keybinding: { weight: KeybindingWeight.WorkbenchContrib, when: whenChangeKey, primary: altKey(KeyCode.KeyK, true) },
 }, accessor => {
-	const file = neighbourFile(accessor, 'previous');
+	const file = neighbour(accessor, 'previous');
 	return file && openFile(accessor, file);
 });
 
@@ -376,7 +320,7 @@ class AiReviewStatus extends Disposable implements IDecorationsProvider {
 			pending.set(files.length > 0);
 
 			const before = this._decorated;
-			this._decorated = this._reviewService.pendingResources.read(reader);
+			this._decorated = files.map(file => file.uri);
 			this._onDidChange.fire([...before, ...this._decorated]);
 
 			if (!files.length) {

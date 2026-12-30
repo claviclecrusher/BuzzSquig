@@ -8,12 +8,11 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, observableValue } from '../../../../base/common/observable.js';
 import { LineRange } from '../../../../editor/common/core/ranges/lineRange.js';
 import { ITextModel } from '../../../../editor/common/model.js';
-import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { IAiReviewFile, IAiReviewService } from '../../aiReview/common/aiReview.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { editedSymbols, IFileBefore, withChanges } from '../common/structureChanges.js';
 import { ISymbolFile } from '../common/symbolMap.js';
@@ -78,20 +77,15 @@ export class CoreChanges extends Disposable {
 		}));
 	}
 
-	/** Without the cells of notebooks, which are not in the map. */
-	private _pendingFiles(): IAiReviewFile[] {
-		return this._reviewService.pendingFiles.get().filter(file => isEqual(file.uri, file.resource));
-	}
-
 	private async _update(): Promise<void> {
 		// The map knows what is saved. Without what a rejection brings back, a class would be gone for a moment.
-		for (let step = 0; step < maxSaveSteps && [...this._files, ...this._pendingFiles().map(file => file.uri)].some(uri => this._textFileService.isDirty(uri)); step++) {
+		for (let step = 0; step < maxSaveSteps && [...this._files, ...this._reviewService.pendingFiles.get().map(file => file.uri)].some(uri => this._textFileService.isDirty(uri)); step++) {
 			await timeout(100);
 			if (this._store.isDisposed) {
 				return;
 			}
 		}
-		const pending = this._pendingFiles();
+		const pending = this._reviewService.pendingFiles.get();
 		this._files = pending.map(file => file.uri);
 		const originals = pending.map(file => ({ uri: file.uri.toJSON(), text: file.isNew.get() ? undefined : file.original.getValue() }));
 		if (!originals.length && !this._before.get().size || !CommandsRegistry.getCommand(symbolMapWithoutCommand)) {

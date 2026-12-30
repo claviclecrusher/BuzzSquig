@@ -75,21 +75,10 @@ const claudeScripts = {
 	'Change the notebook': [
 		[{ tool: 'read_file', input: { path: 'analysis.ipynb' } }],
 		[
-			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: 'x = 1\n', replace: 'x = 10\n' } },
-			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: '= ', replace: '' } },
 			{ tool: 'propose_edit', input: { path: 'analysis.ipynb', find: 'Some text.', replace: 'Better text.' } },
-			{ tool: 'insert_cell', input: { path: 'analysis.ipynb', after_cell: 3, kind: 'code', content: 'z = x + y\nprint(z)' } },
-			{ tool: 'delete_cell', input: { path: 'analysis.ipynb', cell: 4, first_line: 'unused = 3' } },
-			{ tool: 'delete_cell', input: { path: 'analysis.ipynb', cell: 5, first_line: 'unused = 3' } },
+			{ tool: 'create_file', input: { path: 'new.ipynb', content: '{}' } },
 		],
-		[{ text: 'Changed.' }],
-	],
-	'Create a notebook': [
-		[
-			{ tool: 'create_file', input: { path: 'new.ipynb', content: '# %%\nx = 1' } },
-			{ tool: 'create_file', input: { path: 'new.ipynb', content: JSON.stringify({ cells: [{ cell_type: 'markdown', source: '# New' }, { cell_type: 'code', source: ['a = 1\n', 'a'] }] }) } },
-		],
-		[{ text: 'Created.' }],
+		[{ text: 'Not changed.' }],
 	],
 	'Never ends': [[{ text: 'Working' }, { wait: 60_000 }]],
 	'First change': [

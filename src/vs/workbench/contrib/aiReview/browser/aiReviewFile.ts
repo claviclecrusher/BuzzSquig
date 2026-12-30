@@ -20,8 +20,8 @@ import { offsetEditFromContentChanges, offsetEditToEditOperations } from '../../
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
-import { IAiReviewFile, IAiReviewReason, resourceOf } from '../common/aiReview.js';
-import { applyUserEdit, divide, IReviewedText, overlaps, pieces, withEol, withText } from './aiReviewText.js';
+import { IAiReviewFile, IAiReviewReason } from '../common/aiReview.js';
+import { applyUserEdit, divide, IReviewedText, overlaps, withEol, withText } from './aiReviewText.js';
 
 /** One difference between the original and the file, by its place in both. */
 interface IStoredDifference {
@@ -79,10 +79,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private _isEdited = false;
 
-	private readonly _removal = observableValue<boolean>(this, false);
-	/** With text in it, from the user or by undo, the cell is one with changes like any other. */
-	readonly isRemoved: IObservable<boolean> = derived(this, reader => this._removal.read(reader) && this._hunks.read(reader).length > 0 && !this.modified.getValueLength());
-
 	readonly pending = derived(this, reader => this._isNew.read(reader) || this._hunks.read(reader).length > 0);
 
 	/** Turns the original into the modified text. Until the next diff is known it can be coarser than the diff. */
@@ -98,8 +94,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	/** The version of the modified text that `_edit` belongs to. */
 	private _version: number;
-	/** What waited in a cell before the user took its end away: a cell that is split loses that to a new cell. */
-	private _beforeCut: IReviewedText | undefined;
 
 	/** At most one for each hunk. Those of decided changes stay, for when undo brings the change back. */
 	private readonly _reasons = observableValue<readonly IReason[]>(this, []);
@@ -139,10 +133,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		return this.modified.uri;
 	}
 
-	get resource(): URI {
-		return resourceOf(this.uri);
-	}
-
 	/** Resolves when `hunks` describes the current text. */
 	async settled(): Promise<void> {
 		let diff: Promise<void> | undefined;
@@ -160,7 +150,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._setOriginal(this.modified.getValue());
 		}
 		this.by = by;
-		this._removal.set(false, undefined);
 		const oldText = this.modified.getValueInRange(range);
 		const start = this.modified.getOffsetAt(Range.getStartPosition(range));
 		const text = newText.replace(/\r\n|\r|\n/g, this.modified.getEOL());
@@ -265,17 +254,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		super.dispose();
 	}
 
-	/** Takes the text away until the removal of the cell is accepted. */
-	removeAll(by: string, reason?: string): void {
-		this.applyAiEdit(this.modified.getFullModelRange(), '', by, reason);
-		this.markRemoved();
-	}
-
-	/** The text is gone because the cell is to be removed. */
-	markRemoved(): void {
-		this._removal.set(true, undefined);
-	}
-
 	/** Somebody other than the AI changed the new file as well, so that its rejection takes more away than what the AI made. */
 	get isEdited(): boolean {
 		return this._isEdited && this._isNew.get();
@@ -350,24 +328,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._edit = edit;
 		this._storeState();
 		this._updateDiff();
-	}
-
-	/** For when undo returns to a version from before the file was followed. */
-	setNothingWaitedIn(version: number): void {
-		this._storedStates.set(version, { differences: [], originalVersion: this.original.getVersionId(), isNew: false, isEdited: false });
-	}
-
-	/** Gives away what waited in `rest`, when that was the end of the text and the user just took it away. */
-	takeCut(rest: string): IReviewedText | undefined {
-		const before = this._beforeCut;
-		this._beforeCut = undefined;
-		const { length } = this.modified.getValue();
-		if (!before || before.text.substring(length) !== rest) {
-			return undefined;
-		}
-		const [kept, taken] = pieces(before, [new OffsetRange(0, length), new OffsetRange(length, before.text.length)]);
-		this.adopt(kept);
-		return taken;
 	}
 
 	/** Goes back to an earlier state. Undo takes that back. */
@@ -509,7 +469,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _onDidChangeModified(event: IModelContentChangedEvent): void {
 		const previousVersion = this._version;
 		this._version = this.modified.getAlternativeVersionId();
-		this._beforeCut = undefined;
 		if (this._isOwnChange) {
 			// Without what a rejection put back: that is no change any more, and the user can type in it.
 			this._edit = this._edit.compose(offsetEditFromContentChanges(event.changes)).removeCommonSuffixPrefix(this.original.getValue());
@@ -557,16 +516,6 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return;
 		}
 
-		if (this.pending.get() && this.uri !== this.resource) {
-			// The cells next to this one can change together with it, so what waits can become more than the diff tells.
-			const original = this.original.getValue();
-			const text = this._edit.apply(original);
-			this._storeState(previousVersion);
-			if (text.startsWith(this.modified.getValue())) {
-				this._beforeCut = { text, original, edit: this._edit, isNew: this._isNew.get() };
-			}
-		}
-
 		// The changes of one event come from the last to the first and do not overlap, so each can be
 		// taken on its own.
 		for (const change of event.changes) {
@@ -605,8 +554,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		}));
 	}
 
-	private _storeState(version = this.modified.getAlternativeVersionId()): void {
-		this._storeIn(this._storedStates, version);
+	private _storeState(): void {
+		this._storeIn(this._storedStates, this.modified.getAlternativeVersionId());
 	}
 
 	private _storeUserState(version: number): void {

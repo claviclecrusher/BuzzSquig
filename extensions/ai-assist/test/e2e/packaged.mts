@@ -42,15 +42,9 @@ const isPowerShell = !isRemote && process.platform === 'win32';
 const project = 'my project';
 const before = 'function greet(name) {\n\treturn \'Hello \' + name;\n}\n\n// one\n// two\n// three\n// four\n\nmodule.exports = { greet };\n';
 const crlf = (text: string) => text.replace(/\n/g, '\r\n');
-const cell = (type: 'code' | 'markdown', source: string) => ({ cell_type: type, metadata: {}, source: source.split(/(?<=\n)/), ...(type === 'code' ? { execution_count: null, outputs: [] } : {}) });
-const notebook = 'analysis.ipynb';
 const files: Record<string, string> = {
 	'src/app.js': before,
 	'src/dos.js': crlf(before),
-	[notebook]: JSON.stringify({
-		cells: [cell('markdown', '# Notes\nSome text.'), cell('code', 'lr = 0.1\nprint(lr)'), cell('code', 'unused = 3')],
-		metadata: { language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 2,
-	}, undefined, 1),
 };
 const renamed = (text: string) => text.replace('greet(name)', 'hello(name)').replace('{ greet }', '{ hello }');
 
@@ -58,11 +52,6 @@ const ssh = sshTo(options, out);
 const root = isRemote ? `/home/${options.user}/ai-assist-e2e/${project}` : path.join(out, project);
 
 const { read, write, git } = projectFolder(root, isRemote ? ssh : undefined);
-
-/** The source of the cells on the disk. */
-function cells(): string[] {
-	return (JSON.parse(read(notebook)!) as { cells: { source: string | string[] }[] }).cells.map(({ source }) => [source].flat().join(''));
-}
 
 // --- the model
 
@@ -85,15 +74,6 @@ const lossAnswer = 'The loss is $L = -\\sum_i y_i \\log p_i$ and costs $5 or $6:
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
-	'Improve the notebook': [
-		[
-			{ tool: 'propose_edit', input: { path: notebook, find: 'lr = 0.1', replace: 'lr = 0.01', reason: 'The loss jumps at the higher rate' } },
-			{ tool: 'propose_edit', input: { path: notebook, find: 'Some text.', replace: 'Better text.' } },
-			{ tool: 'insert_cell', input: { path: notebook, after_cell: 2, kind: 'code', content: 'print(lr * 2)', reason: 'Shows the rate after the warmup' } },
-			{ tool: 'delete_cell', input: { path: notebook, cell: 4, first_line: 'unused = 3', reason: 'Nothing reads this variable' } },
-		],
-		[{ text: 'Improved.' }],
-	],
 	'Show the file': [[{ tool: 'run_command', input: { command: show } }], [{ text: 'Shown.' }]],
 	'Greet with Hi everywhere': [
 		[{ tool: 'read_file', input: { path: 'src/app.js' } }],
@@ -518,20 +498,6 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.waitsFor([]);
 		await editor.until('rejected changes are undone on the disk', async () => read('src/dos.js') === crlf(before.replace('greet(name)', 'hello(name)')) && read('docs/NOTES.md') === undefined, 10_000);
 	},
-	async 'review a notebook cell by cell'() {
-		await assistant.send('Improve the notebook');
-		await assistant.answered('Improved.');
-		await assistant.waitsFor(['analysis.ipynb +3 −3']);
-		check(cells(), ['# Notes\nBetter text.', 'lr = 0.01\nprint(lr)', 'print(lr * 2)', ''], 'the cells are on the disk');
-		await (await assistant.chat()).locator('.pending-file', { hasText: notebook }).click();
-		await editor.page.locator('.notebookOverlay .ai-review-hunk-buttons').first().waitFor();
-		await assistant.picture('notebook');
-		await assistant.decide('Accept');
-		await assistant.waitsFor(['analysis.ipynb +2 −2']);
-		await assistant.decide('Remove Cell');
-		await assistant.waitsFor(['analysis.ipynb +2 −1']);
-		await editor.until('the removed cell is gone on the disk', async () => cells().length === 3, 10_000);
-	},
 	async 'a background command goes on over a restart'() {
 		await editor.close(false);
 		await sleep(3000);
@@ -543,16 +509,6 @@ const steps: Record<string, () => Promise<void>> = {
 		await sleep(3000);
 		check([first > 10, await epoch() > first], [true, true], 'it went on');
 	},
-	async 'cells wait over a restart'() {
-		await assistant.waitsFor(['analysis.ipynb +2 −1']);
-		await (await assistant.chat()).locator('.pending-file', { hasText: notebook }).click();
-		await editor.page.locator('.notebookOverlay .ai-review-hunk-buttons').first().waitFor();
-		await assistant.decide('Reject');
-		await assistant.waitsFor(['analysis.ipynb +1']);
-		await assistant.bar('Reject File');
-		await assistant.waitsFor([]);
-		await editor.until('rejected changes are undone on the disk', async () => JSON.stringify(cells()) === JSON.stringify(['# Notes\nBetter text.', 'lr = 0.1\nprint(lr)']), 10_000);
-	},
 	async 'commit message'() {
 		await editor.page.keyboard.press('Control+Shift+KeyG');
 		const box = editor.page.locator('.scm-view .scm-input');
@@ -560,7 +516,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await box.getByRole('button', { name: /Generate Commit Message/ }).click({ timeout: 20_000 });
 		await editor.until('the message is in the box', async () => /Add a readme[^]*It has a title\./.test((await box.locator('.view-lines').innerText()).replace(/\u00a0/g, ' ')), 20_000);
 		const sent = String((await requests()).at(-1)!.messages[0].content);
-		check([/\+# Project/.test(sent), /<message>\nStart\n<\/message>/.test(sent), /analysis\.ipynb/.test(sent)], [true, true, false], 'it is about what is staged');
+		check([/\+# Project/.test(sent), /<message>\nStart\n<\/message>/.test(sent), /dos\.js/.test(sent)], [true, true, false], 'it is about what is staged');
 		await assistant.picture('commit-message');
 		await editor.page.keyboard.press('Control+Shift+KeyE');
 	},
