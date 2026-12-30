@@ -893,3 +893,227 @@
 .core-view .core-button.ai-view-earlier {
 	margin-top: 12px;
 }
+
+/* --- comparison view */
+
+.comparison-view {
+	--comparison-kept: var(--vscode-testing-iconPassed);
+	--comparison-broken: var(--vscode-editorError-foreground);
+	--comparison-check: var(--vscode-editorWarning-foreground);
+}
+
+.comparison-view .is-kept {
+	--comparison-state: var(--comparison-kept);
+}
+
+.comparison-view .is-broken {
+	--comparison-state: var(--comparison-broken);
+}
+
+.comparison-view .is-check {
+	--comparison-state: var(--comparison-check);
+}
+
+.comparison-view .core-view-scroller {
+	container-type: inline-size;
+	cursor: default;
+}
+
+.comparison-view-content {
+	box-sizing: border-box;
+	margin: 0 auto;
+	max-width: 1400px;
+	padding: 4px 16px 24px;
+	position: relative;
+}
+
+.comparison-heads,
+.comparison-rule {
+	display: grid;
+	gap: 0 20px;
+	grid-template-columns: clamp(220px, 28%, 340px) minmax(0, 1fr);
+}
+
+.comparison-heads,
+.comparison-section {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+	padding: 8px 0 4px;
+}
+
+.comparison-section {
+	border-top: 1px solid var(--vscode-editorGroup-border, var(--vscode-widget-border, transparent));
+	padding-top: 12px;
+}
+
+.comparison-rule {
+	padding: 10px 0 14px;
+}
+
+.comparison-rule + .comparison-rule,
+.comparison-rule + .comparison-unlinked {
+	border-top: 1px solid var(--vscode-editorGroup-border, var(--vscode-widget-border, transparent));
+}
+
+/* The rule stays next to its code while that is scrolled. */
+.comparison-card {
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+	border-left: 4px solid var(--comparison-state);
+	border-radius: var(--vscode-cornerRadius-medium, 6px);
+	padding: 8px 6px 6px 12px;
+	position: sticky;
+	top: 10px;
+}
+
+.comparison-text {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	font-weight: 600;
+	line-height: 1.4;
+	max-height: 40vh;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	user-select: text;
+	white-space: pre-wrap;
+}
+
+.comparison-details {
+	align-items: center;
+	display: flex;
+	gap: 2px;
+	margin-top: 4px;
+}
+
+.comparison-details .count {
+	color: var(--vscode-descriptionForeground);
+	flex: 1;
+	padding: 0 8px;
+	white-space: nowrap;
+}
+
+.comparison-blocks {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+
+.comparison-empty {
+	color: var(--vscode-descriptionForeground);
+	padding: 9px 0;
+}
+
+.comparison-block {
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium, 6px);
+	padding: 6px 8px 8px 12px;
+}
+
+.comparison-block:is(.is-broken, .is-check) {
+	border-color: color-mix(in srgb, var(--comparison-state) 60%, transparent);
+}
+
+.monaco-workbench .comparison-block:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 0;
+}
+
+.comparison-block-head {
+	align-items: flex-start;
+	display: flex;
+	gap: 6px;
+	line-height: 22px;
+}
+
+.comparison-block-head .title {
+	flex: 1;
+	font-size: var(--vscode-bodyFontSize, 13px);
+	font-weight: 600;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.comparison-block-head .state {
+	align-items: center;
+	color: var(--comparison-state);
+	display: flex;
+	flex: none;
+	gap: 4px;
+}
+
+.comparison-block-head .state .codicon,
+.comparison-count .codicon {
+	color: var(--comparison-state);
+	font-size: 14px;
+}
+
+.comparison-block > .note {
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.comparison-lost {
+	color: var(--vscode-descriptionForeground);
+	font-family: var(--monaco-monospace-font);
+	margin-top: 6px;
+	text-decoration: line-through;
+}
+
+.comparison-slot {
+	margin-top: 6px;
+}
+
+.comparison-slot .core-region {
+	margin-top: 0;
+}
+
+/* What the block says about the code is what counts here. */
+.comparison-slot .star {
+	display: none;
+}
+
+.comparison-slot .core-region-header {
+	padding-left: 6px;
+}
+
+.comparison-unlinked {
+	padding-top: 10px;
+}
+
+.core-view .core-button.comparison-unlinked-head {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+	margin-left: -6px;
+}
+
+.comparison-row {
+	align-items: center;
+	display: flex;
+	gap: 8px;
+	min-height: 26px;
+	padding-left: 14px;
+}
+
+.comparison-row .text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+@container (max-width: 640px) {
+	.comparison-heads {
+		display: none;
+	}
+
+	.comparison-rule {
+		gap: 10px;
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.comparison-card {
+		position: static;
+	}
+}

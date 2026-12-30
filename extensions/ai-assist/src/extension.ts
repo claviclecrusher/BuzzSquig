@@ -19,6 +19,7 @@ import { Mode } from './modes';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
+import { RuleChecker, RuleRequest } from './ruleCheck';
 import { openProjectRules } from './rules';
 import { Settings } from './settings';
 import { Summarizer } from './summarizer';
@@ -58,10 +59,11 @@ function start(context: vscode.ExtensionContext): void {
 
 	const summarizer = new Summarizer(settings, symbols);
 	const completion = new Completion(settings);
+	const ruleChecker = new RuleChecker(settings, tools, symbols, () => chat.isBusy);
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, symbols, summarizer, chat, completion, keys,
+		pending, marks, background, symbols, summarizer, chat, completion, ruleChecker, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
@@ -78,6 +80,8 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
 		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
 		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
+		vscode.commands.registerCommand('_aiAssist.checkRules', (rules: readonly RuleRequest[], isAutomatic: boolean) => ruleChecker.run(rules, isAutomatic)),
+		vscode.commands.registerCommand('_aiAssist.stopRuleCheck', () => ruleChecker.stop()),
 		vscode.commands.registerCommand('_aiAssist.answerQuestion', (answer: string) => chat.answerQuestion(answer)),
 		vscode.commands.registerCommand('_aiAssist.isAsking', () => chat.isAsking),
 		vscode.commands.registerCommand('_aiAssist.continue', () => chat.continue()),
