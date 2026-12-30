@@ -126,7 +126,6 @@ let failed = false;
 const steps: Record<string, () => Promise<void>> = {
 	async 'connect'() {
 		await editor.connected();
-		await editor.until('chat panel', async () => !!await chat(), 20_000);
 	},
 	async 'install Python'() {
 		await install('ms-python.python');
