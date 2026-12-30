@@ -8,7 +8,7 @@ import { loadConfig } from '@anthropic-ai/sdk/lib/credentials';
 import OpenAI from 'openai';
 import * as vscode from 'vscode';
 import { runsOnServer } from './place';
-import { ModelPick, Provider, providerNames } from './settings';
+import { ModelPick, Provider, providerNames, ServerModel } from './settings';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI, the local server and the Connector through the OpenAI SDK.
@@ -64,12 +64,15 @@ export interface LoopRequest {
 	/** Description of the workspace: changes rarely, cached after the instructions. */
 	readonly workspace: string;
 	readonly turns: readonly ChatTurn[];
-	readonly tools: readonly ToolDefinition[];
+	/** The tools for the next round. They change with the mode. */
+	tools(): readonly ToolDefinition[];
 	readonly maxRounds: number;
 	/** Runs a tool call whose input passed `checkInput`. */
 	runTool(name: string, input: ToolInput): Promise<ToolOutcome>;
 	/** What the user wrote while the model was working, if anything. Asked for between two rounds. */
 	takeMessage(): ChatTurn | undefined;
+	/** What else the model has to know before it goes on. Asked for after `takeMessage`. */
+	takeNote(): string | undefined;
 	onText(delta: string): void;
 	/** A remark of the model between tool calls about what it is doing, piece by piece. */
 	onProgress(delta: string): void;
@@ -199,13 +202,14 @@ export function isCancellation(err: unknown): boolean {
 }
 
 /** The models an OpenAI-compatible server reports. */
-export async function listModels(baseUrl: string, key: string | undefined): Promise<string[]> {
+export async function listModels(baseUrl: string, key: string | undefined): Promise<ServerModel[]> {
 	const client = new OpenAI({ apiKey: key || 'local', baseURL: baseUrl, timeout: 3000, maxRetries: 0 });
-	const out: string[] = [];
+	const out: ServerModel[] = [];
 	for await (const model of client.models.list()) {
-		out.push(model.id);
+		const { id, resolved_model: resolved }: OpenAI.Model & { readonly resolved_model?: string } = model;
+		out.push({ id, resolved });
 	}
-	return out.sort();
+	return out.sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
 /** The models `provider` offers with `key`, for Claude without one with the credentials the SDK finds. Costs nothing and fails when the key is not accepted. */
@@ -215,10 +219,26 @@ export async function listProviderModels(provider: Provider, key: string | undef
 		return (await new Anthropic(options).models.list()).data.map(model => model.id);
 	}
 	if (baseUrl !== undefined) {
-		return listModels(baseUrl, key);
+		return (await listModels(baseUrl, key)).map(model => model.id);
 	}
 	const models = (await new OpenAI(options).models.list()).data;
 	return models.sort((a, b) => b.created - a.created).map(model => model.id);
+}
+
+const standardAddresses = { claude: 'https://api.anthropic.com', openai: 'https://api.openai.com/v1' };
+
+/** Where the keys of `provider` go when the environment sends them elsewhere than to the provider itself. */
+export function addressFromEnvironment(provider: Provider): { readonly address: string; readonly variable: string } | undefined {
+	if (provider !== 'claude' && provider !== 'openai') {
+		return undefined;
+	}
+	// The client knows best which address it uses.
+	const { baseURL } = provider === 'claude' ? new Anthropic({ apiKey: 'none' }) : new OpenAI({ apiKey: 'none' });
+	return baseURL.replace(/\/+$/, '') === standardAddresses[provider] ? undefined : {
+		// Without a password that is part of it.
+		address: baseURL.replace(/\/\/[^/]*@/, '//'),
+		variable: provider === 'claude' ? 'ANTHROPIC_BASE_URL' : 'OPENAI_BASE_URL',
+	};
 }
 
 /** Whether the Anthropic SDK finds credentials of its own where the extension runs. */
@@ -353,7 +373,7 @@ function openaiUserContent(turn: ChatTurn): string | OpenAI.Chat.Completions.Cha
 }
 
 async function callTool(request: LoopRequest, name: string, input: unknown): Promise<ToolOutcome> {
-	const definition = request.tools.find(tool => tool.name === name);
+	const definition = request.tools().find(tool => tool.name === name);
 	if (!definition) {
 		return { ok: false, text: `Unknown tool: ${name}` };
 	}
@@ -375,7 +395,7 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 	const options = claudeOptions(request.pick);
 	const progress = progressModels.test(request.pick.model);
 	// Tool inputs stream as they are written; each is validated before it runs.
-	const tools = request.tools.map(tool => ({ ...tool, input_schema: { ...tool.input_schema, required: [...tool.input_schema.required] }, eager_input_streaming: true }));
+	const tools = () => request.tools().map(tool => ({ ...tool, input_schema: { ...tool.input_schema, required: [...tool.input_schema.required] }, eager_input_streaming: true }));
 	let text = '';
 	let rounds = 0;
 	for (; ;) {
@@ -387,7 +407,7 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 				{ type: 'text', text: request.system },
 				{ type: 'text', text: request.workspace, cache_control: { type: 'ephemeral' } },
 			],
-			tools,
+			tools: tools(),
 			messages,
 			...options,
 			// Without this the remarks between tool calls come back empty and long work looks stuck.
@@ -444,6 +464,10 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			results.push(...(typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content));
 			text = '';
 		}
+		const note = request.takeNote();
+		if (note) {
+			results.push({ type: 'text', text: note });
+		}
 		messages.push({ role: 'user', content: results });
 		if (text && !text.endsWith('\n')) {
 			text += '\n\n';
@@ -455,7 +479,7 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 
 async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<void> {
 	const client = openaiClient(request.pick);
-	const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = request.tools.map(tool => ({
+	const tools = (): OpenAI.Chat.Completions.ChatCompletionTool[] => request.tools().map(tool => ({
 		type: 'function',
 		function: { name: tool.name, description: tool.description, parameters: { ...tool.input_schema } },
 	}));
@@ -476,7 +500,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 		const stream = await client.chat.completions.create({
 			model: request.pick.model,
 			messages,
-			tools,
+			tools: tools(),
 			stream: true,
 			stream_options: { include_usage: true },
 			...connectorEffort(request.pick),
@@ -543,6 +567,10 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			notePictures(message);
 			messages.push({ role: 'user', content: openaiUserContent(message) });
 			text = '';
+		}
+		const note = request.takeNote();
+		if (note) {
+			messages.push({ role: 'user', content: note });
 		}
 		request.onStatus(vscode.l10n.t("Thinking…"));
 	}

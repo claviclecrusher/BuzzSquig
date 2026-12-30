@@ -28,6 +28,8 @@ function lines({ startLine, endLine }: MapSymbol): string {
 	return startLine === endLine ? `:${startLine}` : `:${startLine}-${endLine}`;
 }
 
+const summaryText = ({ summary }: MapSymbol) => summary ? ` — ${summary}` : '';
+
 function symbolLine(symbol: MapSymbol, path: string): string {
 	const { kind, name, signature = '', bases, has } = symbol;
 	const held = [...new Map((has ?? []).filter(entry => entry.target).map(entry => [`${entry.attribute} ${entry.target}`, `${entry.attribute}: ${relationText(entry, path)}`])).values()];
@@ -37,6 +39,7 @@ function symbolLine(symbol: MapSymbol, path: string): string {
 		bases?.length ? ` extends ${bases.map(base => relationText(base, path)).join(', ')}` : '',
 		held.length ? `, has ${held.join(', ')}` : '',
 		` ${lines(symbol)}`,
+		summaryText(symbol),
 	].join('');
 }
 
@@ -197,16 +200,20 @@ function overviewText(files: Files, maxLength: number): string {
 
 /** What goes along with a message: the whole map when it is short, else an overview. */
 export function promptText(files: Files, maxLength: number): string | undefined {
-	const whole = listText(files);
+	let whole = listText(files);
 	if (!whole) {
 		return undefined;
+	}
+	if (whole.length > maxLength) {
+		// Rather all names without the summaries than only the folders.
+		whole = listText(new Map([...files].map(([path, symbols]) => [path, symbols.map(symbol => ({ ...symbol, summary: undefined }))])));
 	}
 	return whole.length <= maxLength
 		? `<symbol_map>\nThe classes and functions of the workspace as of this message, with their lines.\n\n${whole}\n</symbol_map>`
 		: `<symbol_map>\nThe folders of the workspace with source code as of this message. The whole map is too long for this place: find_symbols looks things up in it.\n\n${overviewText(files, maxLength)}\n</symbol_map>`;
 }
 
-/** The symbols whose name contains `query`, those of `path` (a file or folder) only when it is given, with the classes that relate to a class found by its full name. */
+/** The symbols whose name, or else whose summary, contains `query`, those of `path` (a file or folder) only when it is given, with the classes that relate to a class found by its full name. */
 export function findText(files: Files, query: string, path: string | undefined, maxLength: number): string {
 	const wanted = query.toLowerCase();
 	const within = path?.replace(/^\.?\/+|\/+$/g, '');
@@ -221,8 +228,9 @@ export function findText(files: Files, query: string, path: string | undefined, 
 			continue;
 		}
 		for (const symbol of symbols) {
-			const own = wanted ? rank(symbol.name) : 0;
-			if (own < 3) {
+			const inName = wanted ? rank(symbol.name) : 0;
+			const own = inName === 3 && !symbol.summary?.toLowerCase().includes(wanted) ? 4 : inName;
+			if (own < 4) {
 				found.push({ rank: own, path: file, symbol });
 			}
 		}
@@ -236,7 +244,7 @@ export function findText(files: Files, query: string, path: string | undefined, 
 	let length = 0;
 	let shown = 0;
 	for (const { rank, path, symbol } of found) {
-		const text = [`${path}${lines(symbol)} ${symbolLine({ ...symbol, parent: undefined }, path).replace(/^- /, '').replace(/ :[\d-]+$/, '')}`,
+		const text = [`${path}${lines(symbol)} ${symbolLine({ ...symbol, parent: undefined, summary: undefined }, path).replace(/^- /, '').replace(/ :[\d-]+$/, '')}${summaryText(symbol)}`,
 			...(wanted && rank === 0 && symbol.kind === 'class' ? relatedTo(files, symbol.id) : [])].join('\n');
 		length += text.length + 1;
 		if (parts.length && length > maxLength) {

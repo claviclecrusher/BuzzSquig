@@ -249,6 +249,48 @@ async function symbolMap() {
 	}
 }
 
+/** Summaries in the map: written with the button, and by themselves for what changed much. */
+async function codeSummaries() {
+	const write = (/** @type {string} */ content) => vscode.workspace.fs.writeFile(file('summed/a.py'), new TextEncoder().encode(content));
+	const body = (/** @type {string[]} */ ...first) => `def long(x):\n${[...first, ...Array.from({ length: 12 - first.length }, (_, index) => `x += ${index + first.length}`)].map(line => `    ${line}\n`).join('')}`;
+	const other = 'class Other:\n    def f(self): pass\n';
+	const map = async () => (await onDisk('.nazar/symbols/summed.md')).split('\n').filter(line => /^\s*- /.test(line));
+	const asked = async (/** @type {number} */ from) => (await log('/log/openai')).slice(from).map((/** @type {any} */ { messages }) => messages.at(-1).content.match(/#\S+(?=\)$)/gm).join(' '));
+	const config = vscode.workspace.getConfiguration('aiAssist');
+	await write(body() + other);
+	await new Promise(resolve => setTimeout(resolve, 2000));
+	const before = (await log('/log/openai')).length;
+	try {
+		await config.update('summary.model', 'local:mock-local', vscode.ConfigurationTarget.Global);
+		await vscode.commands.executeCommand('aiAssist.summarizeCode');
+		await until(async () => await exists(file('.nazar/symbols/summed.md')) && (await map()).length === 3 && (await map())[0].includes('Summary'));
+		const requests = (await log('/log/openai')).length;
+		const first = (await map()).map(line => line.replace(/Summary \d+/, 'Summary'));
+
+		// Off: what changed has no summary until the button is pressed again.
+		await write(body('x -= 1') + other);
+		await until(async () => !(await map())[0].includes('Summary'));
+		assert.deepStrictEqual({ first, other: (await map())[1].includes('Summary'), requests: (await log('/log/openai')).length - requests }, {
+			first: ['- `long(x)` :1-13 — Summary of long.', '- class **Other** :14-15 — Summary of Other.', '  - `f(self)` :15 — Summary of Other.f.'],
+			other: true, requests: 0,
+		});
+
+		// On: a small change keeps the summary, a large one brings a new one of that function only.
+		await vscode.commands.executeCommand('aiAssist.turnOnSummaryUpdates');
+		await until(async () => (await map())[0].includes('Summary'));
+		assert.deepStrictEqual(await asked(requests), []);
+		await write(body('x -= 1', 'x -= 2', 'x -= 3', 'x -= 4') + other);
+		await until(async () => (await asked(requests)).length > 0);
+		await until(async () => (await map())[0].includes(`Summary ${requests + 1} of long.`));
+		assert.deepStrictEqual({ asked: await asked(requests), isFirst: before === requests }, { asked: ['#long'], isFirst: false });
+	} finally {
+		await config.update('summary.autoUpdate', undefined, vscode.ConfigurationTarget.Global);
+		await config.update('summary.model', undefined, vscode.ConfigurationTarget.Global);
+		await vscode.workspace.fs.delete(file('summed'), { recursive: true });
+		await vscode.workspace.fs.delete(file('.nazar'), { recursive: true });
+	}
+}
+
 /** Answers the next command that asks for approval. @param {'run' | 'skip'} answer */
 async function answerCommand(answer) {
 	await until(() => vscode.commands.executeCommand(`aiAssist.${answer}WaitingCommand`));
@@ -615,7 +657,7 @@ async function localSearch() {
 
 const unknown = (/** @type {string} */ name) => `Unknown tool: ${name}`;
 
-/** Nothing runs in a mode with more freedom than the one it was sent in, or than the one the user went back to. */
+/** The mode the user picked last holds for the answer that is being written, for what waits, and for going on. */
 async function modeOfEachMessage() {
 	const modes = async () => (await log('/log/claude')).at(-1).messages.filter((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user')
 		.map((/** @type {any} */ { content }) => `${/^\[Mode: (\w+)\]/.exec(content)?.[1]}: ${content.split('\n').at(-1)}`);
@@ -625,7 +667,7 @@ async function modeOfEachMessage() {
 	await vscode.commands.executeCommand('aiAssist.ask', 'Then do it', 'auto');
 	await answerCommand('run');
 	await done;
-	const lined = await modes();
+	const joined = { results: lastResults(await log('/log/claude')), tools: (await log('/log/claude')).at(-1).tools.some((/** @type {any} */ tool) => tool.name === 'propose_edit') };
 
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const continued = [];
@@ -638,7 +680,7 @@ async function modeOfEachMessage() {
 		await vscode.commands.executeCommand('_aiAssist.continue');
 		continued.push((await modes()).at(-1));
 	}
-	assert.deepStrictEqual({ lined, continued }, { lined: ['run: Take your time', 'ask: Tell me why', 'auto: Then do it'], continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
+	assert.deepStrictEqual({ joined, continued }, { joined: { results: ['Exit code 0.\n(no output)', 'USER [Mode: auto]\n\nTell me why\n\nThen do it'], tools: true }, continued: ['auto: Continue from where you stopped.', 'edit: Continue from where you stopped.'] });
 }
 
 /** The user is typing in the file that the AI changes: when to save is up to them, and the model learns that commands do not see its change yet. */
@@ -725,7 +767,7 @@ async function planMode() {
 	await vscode.commands.executeCommand('_aiAssist.restore', 0);
 	assert.deepStrictEqual({ files: await files(), app: await onDisk('src/app.js') }, { files: ['.gitignore'], app: original });
 
-	// A message in place of an answer goes along when the mode is the same, and otherwise gets an answer of its own.
+	// A message in place of an answer goes along, in the mode it was sent in.
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const seen = [];
 	for (const mode of ['plan', 'ask']) {
@@ -733,10 +775,9 @@ async function planMode() {
 		await until(() => vscode.commands.executeCommand('_aiAssist.isAsking'));
 		await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', mode);
 		await done;
-		const requests = await log('/log/claude');
-		seen.push(mode === 'plan' ? lastResults(requests).at(-1) : requests.at(-1).messages.findLast((/** @type {any} */ message) => typeof message.content === 'string' && message.role === 'user').content.split('\n')[0]);
+		seen.push(lastResults(await log('/log/claude')).at(-1));
 	}
-	assert.deepStrictEqual(seen, ['USER [Mode: plan]\n\nWhere is it', '[Mode: ask]']);
+	assert.deepStrictEqual(seen, ['USER [Mode: plan]\n\nWhere is it', 'USER [Mode: ask]\n\nWhere is it']);
 }
 
 async function runMode() {
@@ -864,7 +905,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, splitCell, newNotebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

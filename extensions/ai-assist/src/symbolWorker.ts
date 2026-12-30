@@ -22,6 +22,8 @@ export interface ParseRequest {
 	readonly text?: string;
 	/** The state that is known already: `version` of an earlier answer. */
 	readonly known?: string;
+	/** Whether the answer has the code of the symbols. */
+	readonly withCodes?: boolean;
 }
 
 export interface ParseAnswer {
@@ -30,6 +32,8 @@ export interface ParseAnswer {
 	readonly unchanged?: true;
 	readonly version?: string;
 	readonly file?: RawFile;
+	/** The code of each symbol of `file`. */
+	readonly codes?: readonly string[];
 	readonly error?: string;
 }
 
@@ -45,7 +49,7 @@ async function createParser(language: Language): Promise<Parser> {
 	return parser;
 }
 
-async function parse({ id, language, path: file, text, known }: ParseRequest): Promise<ParseAnswer> {
+async function parse({ id, language, path: file, text, known, withCodes }: ParseRequest): Promise<ParseAnswer> {
 	let version: string | undefined;
 	if (file !== undefined) {
 		const { mtimeMs, size } = await fs.promises.stat(file);
@@ -65,7 +69,8 @@ async function parse({ id, language, path: file, text, known }: ParseRequest): P
 	}
 	const tree = (await parser).parse(text);
 	try {
-		return { id, version, file: tree ? extract(tree.rootNode, language) : { symbols: [] } };
+		const codes: string[] = [];
+		return { id, version, file: tree ? extract(tree.rootNode, language, codes) : { symbols: [] }, ...(withCodes ? { codes } : {}) };
 	} finally {
 		tree?.delete();
 	}
