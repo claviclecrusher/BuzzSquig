@@ -102,8 +102,9 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 			response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
 		} else if (request.method === 'GET' && url.pathname === '/v1/models') {
 			response.writeHead(200, { 'content-type': 'application/json' });
-			const models = apiKey === 'connector-key' ? ['connector-opus', 'connector-sonnet', 'connector-haiku'] : ['mock-local'];
-			response.end(JSON.stringify({ object: 'list', data: models.map(id => ({ id, object: 'model', created: 0, owned_by: 'mock' })) }));
+			// The Connector did not find out what its Haiku model stands for.
+			const models = apiKey === 'connector-key' ? { 'connector-fable': 'claude-fable-5-2', 'connector-opus': 'claude-opus-5-6', 'connector-haiku': undefined } : { 'mock-local': undefined };
+			response.end(JSON.stringify({ object: 'list', data: Object.entries(models).map(([id, resolved_model]) => ({ id, object: 'model', created: 0, owned_by: 'mock', resolved_model })) }));
 		} else if (request.method === 'POST' && url.pathname === '/v1/messages') {
 			const body = JSON.parse(await readBody(request));
 			logs.claude.push({ ...body, beta: request.headers['anthropic-beta'], apiKey });
@@ -121,6 +122,13 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 		} else if (request.method === 'POST' && url.pathname === '/v1/chat/completions') {
 			const body = JSON.parse(await readBody(request));
 			logs.openai.push({ ...body, apiKey, allowTabs: request.headers['x-connector-allow-tabs'] });
+			if (!body.stream) {
+				// Summaries of code: a line for each part, which says what it was asked about.
+				const parts = [...body.messages.at(-1).content.matchAll(/^(\d+)\. \(\w+ \S*#(\S+)\)$/gm)];
+				response.writeHead(200, { 'content-type': 'application/json' });
+				response.end(JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion', created: 0, model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: parts.map(([, number, name]) => `${number}: Summary ${logs.openai.length} of ${name}.`).join('\n') } }] }));
+				return;
+			}
 			openaiStream(response, body);
 		} else {
 			response.writeHead(404);

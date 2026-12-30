@@ -28,13 +28,15 @@ export interface MapSymbol {
 	readonly parent?: string;
 	readonly bases?: readonly Relation[];
 	readonly has?: readonly (Relation & { readonly attribute: string })[];
+	/** What it does, in a sentence. Only in the map as text, not in what the structure view gets. */
+	readonly summary?: string;
 }
 
 export const lastPart = (name: string) => name.slice(name.lastIndexOf('.') + 1);
 export const outerPart = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf('.')));
 
 /** The ids of the symbols of a file, in their order. */
-function idsOf(path: string, file: RawFile): string[] {
+export function idsOf(path: string, file: RawFile): string[] {
 	const seen = new Map<string, number>();
 	return file.symbols.map(({ name }) => {
 		const count = (seen.get(name) ?? 0) + 1;

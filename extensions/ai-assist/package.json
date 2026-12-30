@@ -155,6 +155,26 @@
         "category": "AI Assist"
       },
       {
+        "command": "aiAssist.summarizeCode",
+        "title": "Summarize Code for the Symbol Map",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.turnOnSummaryUpdates",
+        "title": "Turn On Automatic Summary Updates",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.turnOffSummaryUpdates",
+        "title": "Turn Off Automatic Summary Updates",
+        "category": "AI Assist"
+      },
+      {
+        "command": "aiAssist.selectSummaryModel",
+        "title": "Choose Model for Code Summaries…",
+        "category": "AI Assist"
+      },
+      {
         "command": "aiAssist.setApiKey",
         "title": "Set API Key…",
         "category": "AI Assist"
@@ -277,6 +297,14 @@
         {
           "command": "aiAssist.skipWaitingCommand",
           "when": "aiAssist.commandWaiting"
+        },
+        {
+          "command": "aiAssist.turnOnSummaryUpdates",
+          "when": "!config.aiAssist.summary.autoUpdate"
+        },
+        {
+          "command": "aiAssist.turnOffSummaryUpdates",
+          "when": "config.aiAssist.summary.autoUpdate"
         }
       ]
     },
@@ -378,6 +406,26 @@
           "type": "boolean",
           "default": false,
           "description": "Suggest code while you type; Tab takes it over. Every pause in typing sends the text around the cursor to the model, which costs money unless the model is a local one. Pick the model with \"AI Assist: Choose Model for Completion While Typing…\"; without a pick it is the first Haiku model."
+        },
+        "aiAssist.summary.model": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "The model that writes one sentence about each function and class for the symbol map, as `connection:model`, such as `connector:connector-haiku`. Empty: none are written. [Choose a model…](command:aiAssist.selectSummaryModel) The summaries are written when you press **Update** below the chat's input box."
+        },
+        "aiAssist.summary.autoUpdate": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Write the summary of a function again by itself when much of it changed, and of new functions. Off: only when you press **Update** below the chat's input box. The first summaries of a project always wait for the button."
+        },
+        "aiAssist.summary.changedPercent": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 100,
+          "scope": "application",
+          "description": "How much of the lines of a function has to be different, in percent, before its summary is updated by itself. After a smaller change it keeps the summary it had."
         }
       }
     }

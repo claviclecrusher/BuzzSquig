@@ -8,7 +8,7 @@ import { loadConfig } from '@anthropic-ai/sdk/lib/credentials';
 import OpenAI from 'openai';
 import * as vscode from 'vscode';
 import { runsOnServer } from './place';
-import { ModelPick, Provider, providerNames } from './settings';
+import { ModelPick, Provider, providerNames, ServerModel } from './settings';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI, the local server and the Connector through the OpenAI SDK.
@@ -202,13 +202,14 @@ export function isCancellation(err: unknown): boolean {
 }
 
 /** The models an OpenAI-compatible server reports. */
-export async function listModels(baseUrl: string, key: string | undefined): Promise<string[]> {
+export async function listModels(baseUrl: string, key: string | undefined): Promise<ServerModel[]> {
 	const client = new OpenAI({ apiKey: key || 'local', baseURL: baseUrl, timeout: 3000, maxRetries: 0 });
-	const out: string[] = [];
+	const out: ServerModel[] = [];
 	for await (const model of client.models.list()) {
-		out.push(model.id);
+		const { id, resolved_model: resolved }: OpenAI.Model & { readonly resolved_model?: string } = model;
+		out.push({ id, resolved });
 	}
-	return out.sort();
+	return out.sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
 /** The models `provider` offers with `key`, for Claude without one with the credentials the SDK finds. Costs nothing and fails when the key is not accepted. */
@@ -218,7 +219,7 @@ export async function listProviderModels(provider: Provider, key: string | undef
 		return (await new Anthropic(options).models.list()).data.map(model => model.id);
 	}
 	if (baseUrl !== undefined) {
-		return listModels(baseUrl, key);
+		return (await listModels(baseUrl, key)).map(model => model.id);
 	}
 	const models = (await new OpenAI(options).models.list()).data;
 	return models.sort((a, b) => b.created - a.created).map(model => model.id);
