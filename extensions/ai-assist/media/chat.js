@@ -346,7 +346,8 @@
 	/** @param {string} path @param {number} [line] @param {number} [endLine] @param {string} [label] instead of the path and the lines */
 	function fileLink(path, line, endLine, label) {
 		const place = line ? `${path}:${line}${endLine && endLine !== line ? `-${endLine}` : ''}` : path;
-		return messageButton({ type: 'open', path, line, endLine }, { class: 'file', title: label ? `Open ${place}` : 'Open' }, [label ?? place]);
+		// A long path breaks after a folder.
+		return messageButton({ type: 'open', path, line, endLine }, { class: 'file', title: label ? `Open ${place}` : 'Open' }, (label ?? place).split(/(?<=\/)/).flatMap((part, index) => index ? [el('wbr', {}, []), part] : [part]));
 	}
 
 	/** What is attached, as a link where there is a file to open. @param {any} reference */

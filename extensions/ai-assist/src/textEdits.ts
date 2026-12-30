@@ -38,6 +38,13 @@ export function findUnique(text: string, needle: string): FindResult {
 	return { kind: 'missing' };
 }
 
+/** How many lines `before` and `after` have in common at their start. */
+export function sameLinesAtStart(before: string, after: string): number {
+	const lines = before.split('\n');
+	const different = after.split('\n').findIndex((line, index) => line !== lines[index]);
+	return different < 0 ? 0 : different;
+}
+
 /** Removes one enclosing code fence and leading or trailing blank lines from a model answer. */
 export function cleanOutput(value: string): string {
 	let text = value;

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion, shortenDiff } = require('../out/textEdits.js');
+const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion, shortenDiff, sameLinesAtStart } = require('../out/textEdits.js');
 const { bestMatches } = require('../out/fuzzy.js');
 
 test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
@@ -25,6 +25,15 @@ test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
 		ambiguous: { kind: 'ambiguous', count: 3 },
 		crlf: { kind: 'found', offset: 3 },
 	});
+});
+
+test('sameLinesAtStart finds the first changed line of an edit', () => {
+	assert.deepStrictEqual([
+		sameLinesAtStart('a\n', 'a\nb\n'),
+		sameLinesAtStart('a', 'a\nb'),
+		sameLinesAtStart('a\nb', 'x\nb'),
+		sameLinesAtStart('a\nb\nc', 'a\nc'),
+	], [1, 1, 0, 1]);
 });
 
 test('text helpers', () => {

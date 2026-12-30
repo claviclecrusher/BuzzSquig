@@ -389,13 +389,16 @@ export class SymbolMap implements vscode.Disposable {
 	}
 
 	/** The symbols without a summary in the files `names`, or in all. The code is read again: the map only keeps its hash. */
-	async unsummarized(names?: Iterable<string>): Promise<Unsummarized[]> {
+	async unsummarized(names?: Iterable<string>, token?: vscode.CancellationToken): Promise<Unsummarized[]> {
 		await this.ready();
 		const found = new Map<string, Unsummarized[]>();
 		const wanted = [...names ?? this.model.rawFiles.keys()].sort();
 		const queue = wanted[Symbol.iterator]();
 		await Promise.all(Array.from({ length: parallel }, async () => {
 			for (const name of queue) {
+				if (token?.isCancellationRequested) {
+					return;
+				}
 				const store = this.storeOf(name);
 				const uri = this.uris.get(name);
 				if (!store || !uri || (this.model.rawFiles.get(name)?.symbols ?? []).every(({ hash }) => store.has(hash))) {

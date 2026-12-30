@@ -15,7 +15,7 @@ import { isNotebook, notebookRefusal } from './notebooks';
 import { EditResult, PendingEdits } from './pendingEdits';
 import { protectedReason } from './protectedFiles';
 import { exists, tempFolder, writeTempFile } from './tempFiles';
-import { findUnique, keepEnds, numberedLines } from './textEdits';
+import { findUnique, keepEnds, numberedLines, sameLinesAtStart } from './textEdits';
 import { defaultOutputLines, maxLineLength, maxOutputLines, maxReadLines, maxWaitSeconds } from './toolDefinitions';
 
 // The tools the chat model works with: reading and searching the workspace, the problems the
@@ -408,7 +408,7 @@ export class WorkspaceTools {
 		}
 		this.lastChange = Date.now();
 		if (typeof input.decision === 'string') {
-			await call.act(input.decision, { path: this.display(uri), line: result.startLine });
+			await call.act(input.decision, { path: this.display(uri), line: result.startLine + (typeof input.find === 'string' ? sameLinesAtStart(input.find, text) : 0) });
 		}
 		const isFirst = !call.log.edited.size;
 		call.log.edited.set(uri.toString(), uri);

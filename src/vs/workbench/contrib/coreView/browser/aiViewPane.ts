@@ -15,6 +15,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -76,6 +77,7 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
+		@IOpenerService private readonly _openerService: IOpenerService,
 	) {
 		super(AiViewPane.ID, group, telemetryService, themeService, storageService, editorService);
 	}
@@ -200,7 +202,9 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 		head.append(renderIcon(isFolded ? Codicon.chevronRight : Codicon.chevronDown));
 		append(head, $('span.time')).textContent = timeFormat.value.format(request.time);
 		append(head, $('span.mode')).textContent = request.mode.charAt(0).toUpperCase() + request.mode.slice(1);
-		append(head, $('span.text')).textContent = request.text.replace(/\s+/g, ' ');
+		const text = append(head, $('span.text'));
+		text.textContent = request.text.replace(/\s+/g, ' ');
+		this._showWhenCut(text, request.text);
 		append(head, $('span.count')).textContent = localize('counts', "Decisions {0} · Reasons {1}", request.decisions.length, request.reasons.length);
 		if (isFolded) {
 			return;
@@ -217,9 +221,12 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 			if (reason.source) {
 				const row = append(block, $('.ai-view-details'));
 				if (reason.place) {
-					this._addLink(row, reason.source, reason.place);
+					this._addPlace(row, reason.source, reason.place);
+				} else if (/^https?:\/\/\S+$/i.test(reason.source)) {
+					const address = reason.source;
+					this._addLink(row, address, () => this._openerService.open(address, { openExternal: true }));
 				} else {
-					append(row, $('span.source')).textContent = reason.source;
+					this._addSource(row, reason.source);
 				}
 			}
 			return [reason.id, block];
@@ -230,9 +237,9 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 			const row = append(block, $('.ai-view-details'));
 			for (const { place, command } of decision.actions) {
 				if (place) {
-					this._addLink(row, place.line ? `${place.path}:${place.line}` : place.path, place);
+					this._addPlace(row, place.line ? `${place.path}:${place.line}` : place.path, place);
 				} else {
-					append(row, $('span.source')).textContent = `$ ${command}`;
+					this._addSource(row, `$ ${command}`);
 				}
 			}
 			append(row, $('span.time')).textContent = timeFormat.value.format(decision.time);
@@ -267,13 +274,28 @@ export class AiViewPane extends ProjectViewPane<IDisposable> {
 		return block;
 	}
 
-	private _addLink(parent: HTMLElement, label: string, place: ILogPlace): void {
-		addButton(parent, 'ai-view-link', label, localize('openPlace', "Open {0}", label), () => {
+	private _addPlace(parent: HTMLElement, label: string, place: ILogPlace): void {
+		this._addLink(parent, label, () => {
 			const uri = this._reader?.resolve(place);
 			if (uri) {
 				this._openCode(uri, place.line ?? 1);
 			}
-		}, this._contentStore, this._hoverService);
+		});
+	}
+
+	private _addLink(parent: HTMLElement, label: string, open: () => void): void {
+		addButton(parent, 'ai-view-link', label, localize('openPlace', "Open {0}", label), open, this._contentStore, this._hoverService);
+	}
+
+	private _addSource(parent: HTMLElement, text: string): void {
+		const node = append(parent, $('span.source'));
+		node.textContent = text;
+		this._showWhenCut(node, text);
+	}
+
+	/** Shows the whole text over a node that has no room for it. */
+	private _showWhenCut(node: HTMLElement, text: string): void {
+		this._contentStore.add(this._hoverService.setupDelayedHover(node, () => ({ content: node.scrollWidth > node.clientWidth ? text : '' })));
 	}
 
 	// --- the arrows
