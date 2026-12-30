@@ -10,13 +10,15 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { aiViewEditorId, algorithmViewEditorId, coreViewEditorId } from '../common/coreView.js';
+import { aiViewEditorId, algorithmViewEditorId, comparisonViewEditorId, coreViewEditorId } from '../common/coreView.js';
 
 export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the structure view."));
 
 export const algorithmViewIcon = registerIcon('algorithm-view-icon', Codicon.code, localize('algorithmViewIcon', "Icon of the algorithm view."));
 
 export const aiViewIcon = registerIcon('ai-view-icon', Codicon.thinking, localize('aiViewIcon', "Icon of the AI view."));
+
+export const comparisonViewIcon = registerIcon('comparison-view-icon', Codicon.checklist, localize('comparisonViewIcon', "Icon of the comparison view."));
 
 export interface ICoreViewOptions extends IEditorOptions {
 	/** The code the user comes from: the view starts there. */
@@ -131,5 +133,38 @@ export class AiViewInput extends ProjectViewInput {
 
 	override getIcon(): ThemeIcon {
 		return aiViewIcon;
+	}
+}
+
+/** The view with the rules of the project and their code. */
+export class ComparisonViewInput extends ProjectViewInput {
+
+	static readonly ID = 'workbench.input.comparisonView';
+	static readonly resource = URI.from({ scheme: 'core-view', path: '/comparison' });
+
+	private static _instance: ComparisonViewInput | undefined;
+	static get instance(): ComparisonViewInput {
+		if (!ComparisonViewInput._instance || ComparisonViewInput._instance.isDisposed()) {
+			ComparisonViewInput._instance = new ComparisonViewInput();
+		}
+		return ComparisonViewInput._instance;
+	}
+
+	readonly resource = ComparisonViewInput.resource;
+
+	override get typeId(): string {
+		return ComparisonViewInput.ID;
+	}
+
+	override get editorId(): string {
+		return comparisonViewEditorId;
+	}
+
+	override getName(): string {
+		return localize('comparisonView', "Comparison View");
+	}
+
+	override getIcon(): ThemeIcon {
+		return comparisonViewIcon;
 	}
 }

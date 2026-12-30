@@ -12,16 +12,22 @@ export const coreMarksPath = `${viewFolder}/algorithm.json`;
 /** The AI changes that were accepted, which the structure view does not show as changes of the user. Not for git. */
 export const acceptedChangesPath = `${viewFolder}/structure.json`;
 
-export interface ICoreMark {
-	readonly id: string;
-	/** Relative to the folder, with '/'. */
-	readonly path: string;
-	/** From 1, inclusive. */
+/** Lines from 1, inclusive. */
+export interface ILines {
 	readonly startLine: number;
 	readonly endLine: number;
+}
+
+export interface ILineAnchors extends ILines {
 	/** The first and the last line, to find the code again when the file was changed elsewhere. */
 	readonly firstLine: string;
 	readonly lastLine: string;
+}
+
+export interface ICoreMark extends ILineAnchors {
+	readonly id: string;
+	/** Relative to the folder, with '/'. */
+	readonly path: string;
 	readonly note?: string;
 	/** Its place in the algorithm view, once the user moved something there. */
 	readonly order?: number;
@@ -83,7 +89,7 @@ export function serializeMarks(marks: readonly ICoreMark[]): string {
  * Where the code of `mark` is in `lines` now. The first and the last line are looked for near the old place;
  * undefined when they are not there any more.
  */
-export function findMark(mark: ICoreMark, lines: readonly string[]): { startLine: number; endLine: number } | undefined {
+export function findMark(mark: ILineAnchors, lines: readonly string[]): { startLine: number; endLine: number } | undefined {
 	const is = (line: number, anchor: string) => line >= 1 && line <= lines.length && anchorOf(lines[line - 1]) === anchor;
 	if (is(mark.startLine, mark.firstLine) && is(mark.endLine, mark.lastLine)) {
 		return { startLine: mark.startLine, endLine: mark.endLine };
@@ -108,12 +114,6 @@ export function findMark(mark: ICoreMark, lines: readonly string[]): { startLine
 		}
 	}
 	return best && { startLine: best.startLine, endLine: best.endLine };
-}
-
-/** Lines from 1, inclusive. */
-export interface ILines {
-	readonly startLine: number;
-	readonly endLine: number;
 }
 
 /** What is left of `lines` without `excluded`: none, one or two pieces. */

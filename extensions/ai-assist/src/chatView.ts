@@ -988,6 +988,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return answer;
 	}
 
+	/** Whether the assistant is working on an answer. */
+	get isBusy(): boolean {
+		return !!this.running;
+	}
+
 	/** Whether a question of a plan waits for the user. */
 	get isAsking(): boolean {
 		return !!this.running?.choices.size;
