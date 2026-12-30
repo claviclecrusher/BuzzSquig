@@ -20,6 +20,7 @@ import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
 import { whenTrusted } from './restricted';
 import { Settings } from './settings';
+import { Summarizer } from './summarizer';
 import { SymbolMap } from './symbolMap';
 import { WorkspaceTools } from './tools';
 
@@ -54,11 +55,12 @@ function start(context: vscode.ExtensionContext): void {
 	const tools = new WorkspaceTools(pending, marks, background, (query, within) => symbols.find(query, within));
 	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols);
 
+	const summarizer = new Summarizer(settings, symbols);
 	const completion = new Completion(settings);
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, symbols, chat, completion, keys,
+		pending, marks, background, symbols, summarizer, chat, completion, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
@@ -94,6 +96,10 @@ function start(context: vscode.ExtensionContext): void {
 			}
 		}),
 		vscode.commands.registerCommand('aiAssist.selectCompletionModel', () => selectModel(settings, 'completion')),
+		vscode.commands.registerCommand('aiAssist.summarizeCode', () => summarizer.run()),
+		vscode.commands.registerCommand('aiAssist.selectSummaryModel', () => selectModel(settings, 'summary')),
+		vscode.commands.registerCommand('aiAssist.turnOnSummaryUpdates', () => summarizer.setAutoUpdate(true)),
+		vscode.commands.registerCommand('aiAssist.turnOffSummaryUpdates', () => summarizer.setAutoUpdate(false)),
 		vscode.commands.registerCommand('aiAssist.ask', async (text?: string, mode?: Mode, model?: string) => {
 			if (model) {
 				await settings.remember('chat', model);
@@ -121,6 +127,7 @@ function start(context: vscode.ExtensionContext): void {
 			if (event.affectsConfiguration('aiAssist')) {
 				chat.refresh();
 				completion.update();
+				summarizer.update();
 			}
 		}),
 	);

@@ -49,7 +49,7 @@ interface Run {
 	end?: Promise<void>;
 }
 
-const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'workbench.action.files.openFolder'] as const;
+const viewCommands = ['aiReview.acceptAll', 'aiReview.rejectAll', 'aiReview.reviewAll', 'aiAssist.setApiKey', 'aiAssist.openSettings', 'aiAssist.summarizeCode', 'aiAssist.turnOnSummaryUpdates', 'aiAssist.turnOffSummaryUpdates', 'workbench.action.files.openFolder'] as const;
 type ViewCommand = typeof viewCommands[number];
 
 export type CommandAnswer = 'run' | 'always' | 'skip';
@@ -215,6 +215,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			pending: this.pendingFiles(),
 			background: this.backgroundCommands(),
 			hasFolder: !!vscode.workspace.workspaceFolders?.length,
+			autoSummaries: this.settings.summaryAutoUpdate,
 		});
 	}
 

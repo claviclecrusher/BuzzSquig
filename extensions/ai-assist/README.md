@@ -21,7 +21,8 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - `.nazar/tmp` is ignored by git. Nothing in it is deleted by itself.
   - **Context.** The active file goes along unless you switch it off above the input box. `@` adds a file, a folder, `@problems` or `@changes` (the git diff). Pictures can be pasted. `Ctrl+L` adds the selected lines, or the selected text of the terminal.
   - **Rules.** `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read from the workspace folders and sent with every message. The conversation shows which ones under the first message, and again when that changes.
-  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-agent-folder).
+  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-nazar-folder).
+  - **Code summaries** add one sentence to each class and function of the map, written by a model. They are off until you choose that model. The assistant sees them in the map, and finds code by the words in them. See [Code summaries](#code-summaries).
   - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
@@ -62,7 +63,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
 
 1. Press **Add Claude API Key…** in the chat panel, or run **AI Assist: Set API Key…** and pick the connection (Claude, OpenAI, Local, Connector). The key is tried out by asking the provider for its list of models, and a wrong one is refused at once. Keys are kept in the secret storage of this computer. A question that was sent before there was a key goes on by itself. Without a stored Claude key, the Anthropic SDK looks for its own credentials (`ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`).
 2. **AI Assist: Manage API Keys**, the key button above the chat, opens a tab with the key of each connection. It shows the last four characters of a stored key, and the address it goes to when `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` leads elsewhere than to the provider, and adds, changes, checks and removes keys. **Check** asks the provider for its list of models, which costs nothing.
-3. The **Connector** offers Claude Code on your own server as a model. It asks for its address and key and reports its models by itself. The first time, the chat changes to its Opus model; inline edits and commit messages keep theirs until you choose another. It does not take pictures. With a remote folder the SSH server has to reach the address.
+3. The **Connector** offers Claude Code on your own server as a model. It asks for its address and key and reports its models by itself. They are shown as `cn-opus-5.6`, with the version the Connector reports, or as `cn-opus` when it does not report one. The first time, the chat changes to its Opus model; inline edits and commit messages keep theirs until you choose another. It does not take pictures. With a remote folder the SSH server has to reach the address.
 4. Adjust the model lists in Settings under **AI Assist**:
 
 | Setting | Meaning |
@@ -75,6 +76,9 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
 | `aiAssist.connector.baseUrl` | Address of the Connector (default `http://localhost:8787/v1`), set with its key. Only in the user settings, for all servers |
 | `aiAssist.chat.maxToolRounds` | Rounds of lookups and edits per message (default 30) |
 | `aiAssist.completion.enabled` | Completion while typing (default off) |
+| `aiAssist.summary.model` | The model that writes the code summaries, such as `connector:connector-haiku`. Empty: none are written |
+| `aiAssist.summary.autoUpdate` | Whether summaries follow the code by themselves (default off) |
+| `aiAssist.summary.changedPercent` | How much of a function has to be different for that (default 20) |
 
 The extension turns off the built-in Copilot features by default (`chat.disableAIFeatures`). Set that to `false` to have both.
 
@@ -86,6 +90,7 @@ The first message in a project creates `.nazar` in it, for what the assistant ca
 |---|---|---|
 | `symbols/_overview.md` | The folders with their classes, linked to the files below | no |
 | `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
+| `symbols/summaries.json` | The code summaries, by the hash of the code | no |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
 
 Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay.
@@ -93,6 +98,17 @@ Until December 2026 the folder was called `.agent`. What the editor wrote there 
 The symbol files are left out of git because they change with nearly every edit and can be made again at any time. Whatever else is put into `.nazar` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
 
 It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, except what the project ignores, files over 1 MB and notebooks. Classes are matched by name, in Python with the help of the imports. When several classes fit, or a class is made while the program runs, the relation shows the name without a target.
+
+### Code summaries
+
+**Update**, below the input box of the chat, has a model write one sentence about each class, method and top-level function that the symbol map has. The first time it asks for the model; **AI Assist: Choose Model for Code Summaries…** changes it. A local model or the Connector costs nothing extra; with Claude or OpenAI the button first tells how many tokens it is about to send.
+
+- Pressing it again only sends what is new or changed. Canceling keeps what was written until then.
+- **Auto**, next to it, turns the automatic update on and off, for all projects:
+  - **Off.** A function that changed has no summary until you press **Update** again.
+  - **On.** When at least 20% of the lines of a function are different, or it is new, its summary is written again after the code has rested for 10 seconds. After a smaller change it keeps the one it had. The first summaries of a project still wait for **Update**, and so do changes of more than 200 functions at once, such as another branch.
+- Of a class the model sees the code without its methods, and of code over 8,000 characters the start.
+- When the map with its summaries is too long to go along with a message, it goes without them, and `find_symbols` still shows them.
 
 ### The structure view
 
@@ -138,7 +154,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI, local servers and the Connector through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
-- `src/symbolMap.ts` keeps the symbol map and writes `.nazar`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
+- `src/symbolMap.ts` keeps the symbol map and writes `.nazar`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. `src/summarizer.ts` has the summaries written, and `src/summaryStore.ts` keeps them. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
@@ -167,4 +183,4 @@ The end-to-end test needs no key and calls no real model.
 
 ## Not there yet
 
-Compared with Cursor: no embeddings (the symbol map finds names, not meanings) and no web search.
+Compared with Cursor: no embeddings (the symbol map finds names and words of the summaries, not meanings) and no web search.

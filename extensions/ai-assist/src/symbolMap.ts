@@ -9,10 +9,11 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
 import { protectedReason } from './protectedFiles';
-import { languageOf, RawFile, sourceExtensions } from './symbolExtract';
+import { Language, languageOf, RawFile, sourceExtensions } from './symbolExtract';
 import { Call, SymbolCalls } from './symbolCalls';
-import { MapSymbol, SymbolModel } from './symbolModel';
+import { idsOf, MapSymbol, SymbolModel } from './symbolModel';
 import { findText, generatedMark, Made, mapFiles, promptText } from './symbolText';
+import { Part, SummaryStore } from './summaryStore';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
@@ -35,15 +36,33 @@ const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 2;
+const cacheVersion = 3;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
 const agentFolder = '.nazar';
+/** Next to the map. Holds what a model wrote, unlike the map itself. */
+const summaryFile = 'summaries.json';
+/** Longest code of one symbol that goes to the model for a summary. */
+const maxPartLength = 8_000;
 const ignoreText = `# Written by AI Assist. What it can make again at any time is not committed.
 # Other files in this folder, such as what you marked as important, are.
 /symbols/
 /.gitignore
 `;
+
+/** A symbol without a summary, and where that belongs. */
+export interface Unsummarized {
+	readonly part: Part;
+	readonly store: SummaryStore;
+}
+
+/** The symbols of a file with their summaries, and what they were made from. */
+interface Described {
+	readonly from: readonly MapSymbol[];
+	readonly raw: RawFile | undefined;
+	readonly revision: number;
+	readonly symbols: readonly MapSymbol[];
+}
 
 interface CachedFile {
 	readonly version: string;
@@ -157,6 +176,15 @@ export class SymbolMap implements vscode.Disposable {
 	private writing: Promise<void> = Promise.resolve();
 	private readonly written = new Map<string /* uri */, string>();
 	private readonly made = new Map<string /* uri of the workspace folder */, Made>();
+	private readonly stores = new Map<string /* uri of the workspace folder */, SummaryStore>();
+	private readonly described = new Map<string /* path */, Described>();
+	/** Changes with the summaries. */
+	private revision = 0;
+	private withSimilar = false;
+	private readonly changedFiles = new vscode.EventEmitter<readonly string[]>();
+	/** Tells the paths of files that were read anew. */
+	readonly onDidChange = this.changedFiles.event;
+
 	/** Whether the structure view follows the map. */
 	private isFollowed = false;
 
@@ -175,13 +203,13 @@ export class SymbolMap implements vscode.Disposable {
 		let timer: NodeJS.Timeout | undefined;
 		const isReady = await Promise.race([ready, new Promise<false>(resolve => timer = setTimeout(() => resolve(false), maxWait))]);
 		clearTimeout(timer);
-		return isReady ? promptText(this.model.files, maxPromptLength)
+		return isReady ? promptText(this.describedFiles(), maxPromptLength)
 			: isReady === false ? '<symbol_map>\nThe map of the classes and functions is still being made. find_symbols waits for it.\n</symbol_map>' : undefined;
 	}
 
 	async find(query: string, within: string | undefined): Promise<string> {
 		await this.ready();
-		return findText(this.model.files, query, within, maxAnswerLength);
+		return findText(this.describedFiles(), query, within, maxAnswerLength);
 	}
 
 	/** Everything, for the structure view, which hears of changes from then on. */
@@ -238,6 +266,7 @@ export class SymbolMap implements vscode.Disposable {
 		if (!this.disposables.some(disposable => disposable !== this.parser)) {
 			this.watch();
 		}
+		await this.readSummaries();
 		const cache = await this.readCache();
 		await this.take(await this.list(), cache);
 		await this.writeCache();
@@ -273,15 +302,20 @@ export class SymbolMap implements vscode.Disposable {
 		this.apply(changes);
 	}
 
+	private async parse(uri: vscode.Uri, language: Language, options: Pick<ParseRequest, 'known' | 'withCodes'>): Promise<ParseAnswer> {
+		const answer = await this.parser.parse(uri.scheme === 'file'
+			? { ...options, language, path: uri.fsPath }
+			: { ...options, language, text: new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)) });
+		if (answer.error) {
+			throw new Error(answer.error);
+		}
+		return answer;
+	}
+
 	private async read(uri: vscode.Uri, name: string, known: CachedFile | undefined): Promise<RawFile | undefined> {
 		const language = languageOf(uri.path)!;
 		try {
-			const answer = await this.parser.parse(uri.scheme === 'file'
-				? { language, path: uri.fsPath, known: known?.version }
-				: { language, text: new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)) });
-			if (answer.error) {
-				throw new Error(answer.error);
-			}
+			const answer = await this.parse(uri, language, { known: known?.version });
 			const file = answer.unchanged ? known!.file : answer.file!;
 			if (uri.scheme === 'file') {
 				this.versions.set(name, { version: answer.unchanged ? known!.version : answer.version!, file });
@@ -309,9 +343,119 @@ export class SymbolMap implements vscode.Disposable {
 				this.versions.delete(name);
 			}
 		}
-		if (changed.length && this.isWritten) {
+		if ((changed.length || (changes.size && this.hasSummaries)) && this.isWritten) {
 			this.write();
 		}
+		if (changes.size) {
+			this.changedFiles.fire([...changes.keys()]);
+		}
+	}
+
+	// --- summaries
+
+	get hasSummaries(): boolean {
+		return [...this.stores.values()].some(store => store.size);
+	}
+
+	/** Whether code that changed a little keeps the summary it had. */
+	keepSimilar(keep: boolean): void {
+		if (this.withSimilar !== keep) {
+			this.withSimilar = keep;
+			this.summariesChanged();
+		}
+	}
+
+	private storeOf(name: string): SummaryStore | undefined {
+		const folders = vscode.workspace.workspaceFolders ?? [];
+		const folder = folders.length < 2 ? folders[0] : folders.find(folder => name.startsWith(`${folder.name}/`));
+		return folder && this.stores.get(folder.uri.toString());
+	}
+
+	/** The map with the summaries. A file that did not change is the same object as before. */
+	private describedFiles(): ReadonlyMap<string, readonly MapSymbol[]> {
+		if (!this.hasSummaries) {
+			return this.model.files;
+		}
+		return new Map([...this.model.files].map(([name, from]) => {
+			const raw = this.model.rawFiles.get(name);
+			let entry = this.described.get(name);
+			if (entry?.from !== from || entry.raw !== raw || entry.revision !== this.revision) {
+				const store = this.storeOf(name);
+				entry = { from, raw, revision: this.revision, symbols: from.map((symbol, index) => ({ ...symbol, summary: raw && store?.get(raw.symbols[index].hash, this.withSimilar) })) };
+				this.described.set(name, entry);
+			}
+			return [name, entry.symbols];
+		}));
+	}
+
+	/** The symbols without a summary in the files `names`, or in all. The code is read again: the map only keeps its hash. */
+	async unsummarized(names?: Iterable<string>): Promise<Unsummarized[]> {
+		await this.ready();
+		const found = new Map<string, Unsummarized[]>();
+		const wanted = [...names ?? this.model.rawFiles.keys()].sort();
+		const queue = wanted[Symbol.iterator]();
+		await Promise.all(Array.from({ length: parallel }, async () => {
+			for (const name of queue) {
+				const store = this.storeOf(name);
+				const uri = this.uris.get(name);
+				if (!store || !uri || (this.model.rawFiles.get(name)?.symbols ?? []).every(({ hash }) => store.has(hash))) {
+					continue;
+				}
+				try {
+					const { file, codes } = await this.parse(uri, languageOf(uri.path)!, { withCodes: true });
+					const ids = idsOf(name, file!);
+					found.set(name, file!.symbols.map(({ kind, hash }, index) => ({ store, part: { id: ids[index], kind, hash, code: codes![index].slice(0, maxPartLength) } })).filter(({ part }) => !store.has(part.hash)));
+				} catch (error) {
+					// Deleted meanwhile, or not readable.
+					console.warn(`[ai-assist] no code of ${name}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+		}));
+		return wanted.flatMap(name => found.get(name) ?? []);
+	}
+
+	/** Shows the summaries as they are now in the map. */
+	summariesChanged(): void {
+		this.revision++;
+		if (this.isWritten) {
+			this.write();
+		}
+	}
+
+	private async readSummaries(): Promise<void> {
+		for (const folder of vscode.workspace.workspaceFolders ?? []) {
+			const key = folder.uri.toString();
+			if (!this.stores.has(key)) {
+				const store = new SummaryStore();
+				store.read(await readText(vscode.Uri.joinPath(folder.uri, agentFolder, 'symbols', summaryFile)) ?? '');
+				this.stores.set(key, store);
+			}
+		}
+	}
+
+	/** Writes the summaries to the project, with the map. */
+	async saveSummaries(): Promise<void> {
+		const current = new Map<SummaryStore, Map<string, string>>();
+		for (const [name, file] of this.model.rawFiles) {
+			const store = this.storeOf(name);
+			if (store) {
+				const hashes = current.get(store) ?? new Map<string, string>();
+				current.set(store, hashes);
+				idsOf(name, file).forEach((id, index) => hashes.set(id, file.symbols[index].hash));
+			}
+		}
+		for (const folder of vscode.workspace.workspaceFolders ?? []) {
+			const store = this.stores.get(folder.uri.toString());
+			if (store?.size) {
+				store.keep(current.get(store) ?? new Map());
+				const symbols = await this.symbolFolder(folder);
+				if (symbols) {
+					await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(symbols, summaryFile), new TextEncoder().encode(store.toText()));
+				}
+			}
+		}
+		this.isWritten = true;
+		this.summariesChanged();
 	}
 
 	// --- following the files
@@ -343,7 +487,10 @@ export class SymbolMap implements vscode.Disposable {
 					}
 				}
 			}),
-			vscode.workspace.onDidChangeWorkspaceFolders(() => this.listAgain()),
+			vscode.workspace.onDidChangeWorkspaceFolders(async () => {
+				await this.readSummaries();
+				this.listAgain();
+			}),
 		);
 	}
 
@@ -434,22 +581,31 @@ export class SymbolMap implements vscode.Disposable {
 		}).catch(error => console.error('[ai-assist] could not write the symbol map', error));
 	}
 
-	private async writeFolder(folder: vscode.WorkspaceFolder): Promise<void> {
+	/** The folder for the map, ready to be written to, or undefined when a link leads it elsewhere. */
+	private async symbolFolder(folder: vscode.WorkspaceFolder): Promise<vscode.Uri | undefined> {
 		const agent = vscode.Uri.joinPath(folder.uri, agentFolder);
 		const symbols = vscode.Uri.joinPath(agent, 'symbols');
+		// A link in the project could lead the files elsewhere.
+		if (await protectedReason(vscode.Uri.joinPath(symbols, '_overview.md')) || await protectedReason(vscode.Uri.joinPath(symbols, summaryFile))) {
+			return undefined;
+		}
+		const ignore = vscode.Uri.joinPath(agent, '.gitignore');
+		if (!await exists(ignore)) {
+			await vscode.workspace.fs.writeFile(ignore, new TextEncoder().encode(ignoreText));
+		}
+		return symbols;
+	}
+
+	private async writeFolder(folder: vscode.WorkspaceFolder): Promise<void> {
+		const symbols = vscode.Uri.joinPath(folder.uri, agentFolder, 'symbols');
 		const made = this.made.get(folder.uri.toString()) ?? new Map();
 		this.made.set(folder.uri.toString(), made);
 		const texts = mapFiles(this.filesOf(folder), made);
 		if (!texts.size && ![...this.written.keys()].some(uri => uri.startsWith(`${symbols}/`))) {
 			return;
 		}
-		// A link in the project could lead the files elsewhere.
-		if (await protectedReason(vscode.Uri.joinPath(symbols, '_overview.md'))) {
+		if (!await this.symbolFolder(folder)) {
 			return;
-		}
-		const ignore = vscode.Uri.joinPath(agent, '.gitignore');
-		if (!await exists(ignore)) {
-			await vscode.workspace.fs.writeFile(ignore, new TextEncoder().encode(ignoreText));
 		}
 		for (const [name, text] of texts) {
 			const uri = vscode.Uri.joinPath(symbols, name);
@@ -482,18 +638,19 @@ export class SymbolMap implements vscode.Disposable {
 	/** The files in `folder` with paths from there. */
 	private filesOf(folder: vscode.WorkspaceFolder): ReadonlyMap<string, readonly MapSymbol[]> {
 		if ((vscode.workspace.workspaceFolders?.length ?? 0) < 2) {
-			return this.model.files;
+			return this.describedFiles();
 		}
 		const prefix = `${folder.name}/`;
 		const short = <T extends string | undefined>(id: T) => (id?.startsWith(prefix) ? id.slice(prefix.length) : id) as T;
 		const shorten = <T extends { readonly target?: string }>(relations: readonly T[] | undefined) => relations?.map(relation => ({ ...relation, target: short(relation.target) }));
-		return new Map([...this.model.files].filter(([name]) => name.startsWith(prefix)).map(([name, symbols]) => [short(name), symbols.map(symbol => ({
+		return new Map([...this.describedFiles()].filter(([name]) => name.startsWith(prefix)).map(([name, symbols]) => [short(name), symbols.map(symbol => ({
 			...symbol, id: short(symbol.id), parent: short(symbol.parent), bases: shorten(symbol.bases), has: shorten(symbol.has),
 		}))]));
 	}
 
 	dispose(): void {
 		clearTimeout(this.timer);
+		this.changedFiles.dispose();
 		this.disposables.forEach(disposable => disposable.dispose());
 	}
 }

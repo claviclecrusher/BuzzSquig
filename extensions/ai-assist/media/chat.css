@@ -499,6 +499,31 @@ button.primary:hover {
 	padding: 0 4px;
 }
 
+.summaries {
+	align-items: center;
+	color: var(--vscode-descriptionForeground);
+	display: flex;
+	font-size: 0.9em;
+	margin: 4px 0 -6px 4px;
+}
+
+.summaries[hidden] {
+	display: none;
+}
+
+.summaries span {
+	margin-right: auto;
+}
+
+.summaries button {
+	color: inherit;
+	padding: 0 6px;
+}
+
+.summaries button[aria-pressed="true"] {
+	color: var(--vscode-textLink-foreground);
+}
+
 textarea {
 	background: none;
 	border: none;

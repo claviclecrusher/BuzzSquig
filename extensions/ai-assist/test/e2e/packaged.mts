@@ -375,7 +375,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.waitsFor([]);
 		await editor.page.keyboard.type(' one');
 		check(await input.inputValue(), 'Next one', 'what the user types stays in the chat');
-		await editor.until('as decided on the disk', async () => read('src/app.js') === start.replace('// four', '// 4') && read('src/dos.js') === crlf(before), 10_000);
+		// Git on Windows writes CRLF.
+		await editor.until('as decided on the disk', async () => read('src/app.js')!.replace(/\r/g, '') === start.replace('// four', '// 4') && read('src/dos.js') === crlf(before), 10_000);
 		await input.fill('');
 		write('src/app.js', start);
 	},
@@ -713,6 +714,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the new chat', async () => (await assistant.chat()).locator('.messages .empty').isVisible());
 		const model = (await assistant.chat()).locator('.select.model select');
 		await editor.until('the chat uses its Opus model', async () => await model.inputValue() === 'connector:connector-opus', 20_000);
+		check((await model.locator('option').allInnerTexts()).filter(label => label.startsWith('cn-')).join(), 'cn-fable-5.2,cn-haiku,cn-opus-5.6', 'names of the models of the Connector');
 		await assistant.send('Write with tabs');
 		await assistant.answered('Written by the Connector.');
 		check(read('src/tabs.js'), tabbed, 'the tab is on the disk');

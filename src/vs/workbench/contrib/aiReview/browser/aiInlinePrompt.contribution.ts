@@ -64,6 +64,7 @@ class AiInlinePrompt extends Disposable {
 	private readonly _submit: HTMLButtonElement;
 	private readonly _modelButton: HTMLButtonElement;
 	private _model: IModelChoice;
+	private _selection: Promise<void> | undefined;
 	private readonly _answer = new DeferredPromise<IAiInlinePromptAnswer | undefined>();
 	/** Resolves with what the user asks for, or undefined when the box was closed. */
 	readonly answer = this._answer.p;
@@ -93,7 +94,7 @@ class AiInlinePrompt extends Disposable {
 
 		const footer = append(this._domNode, $('.footer'));
 		this._model = _options.model;
-		this._modelButton = this._button(append(footer, $('.model')), '', () => this._selectModel());
+		this._modelButton = this._button(append(footer, $('.model')), '', () => this._selection = this._selectModel());
 		this._register(hoverService.setupDelayedHover(this._modelButton, { content: localize('selectModel', "Choose the model for inline edits and commit messages") }));
 		this._showModel();
 		this._button(footer, localize('cancel', "Cancel"), () => this.cancel());
@@ -140,7 +141,7 @@ class AiInlinePrompt extends Disposable {
 		this._close();
 	}
 
-	private _accept(): void {
+	private async _accept(): Promise<void> {
 		const value = this._input.value.trim();
 		if (!value || this._isBusy) {
 			return;
@@ -152,7 +153,11 @@ class AiInlinePrompt extends Disposable {
 		this._domNode.classList.add('busy');
 		this._setMessage(localize('working', "Editing…"), false);
 		this._layout();
-		this._answer.complete({ value, model: this._model.id });
+		// Over a slow connection the model that was just picked may still be on its way.
+		await Promise.allSettled([this._selection]);
+		if (!this._store.isDisposed) {
+			this._answer.complete({ value, model: this._model.id });
+		}
 	}
 
 	private async _selectModel(): Promise<void> {
@@ -160,7 +165,7 @@ class AiInlinePrompt extends Disposable {
 		if (this._store.isDisposed) {
 			return;
 		}
-		if (chosen && !this._isBusy) {
+		if (chosen) {
 			this._model = chosen;
 			this._showModel();
 		}
