@@ -162,11 +162,13 @@
 				out.append(math(formulas[Number(match[5])] ?? token));
 			} else {
 				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\(([^)]+)\)$/));
-				const label = parts[1].replace(/^`(.+)`$/, '$1');
+				// A label and an address are shown as they were written.
+				const [name, target] = parts.slice(1).map(part => part.replace(/\ue000(\d+)\ue001/g, (found, index) => formulas[Number(index)] ?? found));
+				const label = name.replace(/^`(.+)`$/, '$1');
 				// A file of the project: path, path:12-14 or path#L12-L14
-				const place = parts[2].match(/^(?!#|[a-z][a-z+.-]+:(?!\d))([^#?]+?)(?:(?::|#L)(\d+)(?:-L?(\d+))?)?$/i);
-				if (/^https?:\/\//.test(parts[2])) {
-					out.append(el('a', { href: parts[2], title: parts[2] }, [label]));
+				const place = target.match(/^(?!#|[a-z][a-z+.-]+:(?!\d))([^#?]+?)(?:(?::|#L)(\d+)(?:-L?(\d+))?)?$/i);
+				if (/^https?:\/\//.test(target)) {
+					out.append(el('a', { href: target, title: target }, [label]));
 				} else if (place) {
 					out.append(fileLink(place[1].replace(/%20/g, ' '), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
 				} else {

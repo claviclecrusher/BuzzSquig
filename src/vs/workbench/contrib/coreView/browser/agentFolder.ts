@@ -43,6 +43,18 @@ export async function moveFromAgentFolder(folder: URI, fileService: IFileService
 	}
 }
 
+/** Whether a part of `path` below `folder` is a symbolic link. A project can have one that leads to any file of the user. */
+export async function hasLink(folder: URI, path: string, fileService: IFileService): Promise<boolean> {
+	const parts = path.split('/');
+	for (let length = 1; length <= parts.length; length++) {
+		const stat = await fileService.stat(joinPath(folder, ...parts.slice(0, length))).catch(() => undefined);
+		if (!stat || stat.isSymbolicLink) {
+			return !!stat;
+		}
+	}
+	return false;
+}
+
 /** Until the end of December 2026 the marks were in `.nazar/core.json`. Moves them, unless there are newer ones. */
 export async function moveMarks(folder: URI, fileService: IFileService): Promise<void> {
 	const from = joinPath(folder, '.nazar/core.json');
