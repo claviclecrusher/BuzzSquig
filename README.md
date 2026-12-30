@@ -92,7 +92,7 @@ There is more in the [AI Assist manual](extensions/ai-assist/README.md):
 - **Long commands** such as a training run go on in the background, even when the window closes or the connection drops.
 - **Commit messages** are written from your changes, in the style of your last commits.
 - **Symbol map** gives the assistant the classes and functions of the project. One-line summaries by a model can be added.
-- **Project instructions** in `AGENTS.md`, `CLAUDE.md` and Cursor rules are followed.
+- **Rules** tell the assistant how you want things done, for one project (`.nazar/rules.md`) or for all of them. `AGENTS.md`, `CLAUDE.md` and Cursor rules are read too.
 - **Completion while typing** is there too. It is off by default, because it sends code to the model at every pause.
 
 <br clear="right">
@@ -139,7 +139,7 @@ Compared with Cursor, two things are missing: search by meaning (embeddings) and
 
 ## Your project folder
 
-With your first message, Nazar creates a `.nazar` folder in the project. It holds your marks, the plans, the symbol map and the log of the AI view. The marks can be committed. The other files that Nazar writes there are ignored by Git. [The manual](extensions/ai-assist/README.md#the-nazar-folder) lists every file.
+With your first message, Nazar creates a `.nazar` folder in the project. It holds your marks, your rules, the plans, the symbol map and the log of the AI view. The marks and the rules can be committed. The other files that Nazar writes there are ignored by Git. [The manual](extensions/ai-assist/README.md#the-nazar-folder) lists every file.
 
 ## Build from source
 
