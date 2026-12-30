@@ -6,6 +6,7 @@
 // The log of what the assistant decided and why. The AI Assist extension writes it
 // (extensions/ai-assist/src/decisionLog.ts), a file for each day with an entry in each line.
 
+import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { isInside, viewFolder } from './coreMarks.js';
 
 /** Where the log of a workspace folder is, relative to it. */
@@ -52,6 +53,28 @@ export interface ILogRequest {
 	readonly decisions: readonly ILogDecision[];
 	/** Next to the decisions they belong to, so that few arrows cross. */
 	readonly reasons: readonly ILogReason[];
+}
+
+/** The places of `query` in `text`, in any case. */
+export function findInText(text: string, query: string): { readonly start: number; readonly end: number }[] {
+	return query ? [...text.matchAll(new RegExp(escapeRegExpCharacters(query), 'giu'))].map(({ index, 0: found }) => ({ start: index, end: index + found.length })) : [];
+}
+
+/** Whether a request has `query` in one of the texts that the AI view shows of it. */
+export function hasText({ text, decisions, reasons }: ILogRequest, query: string): boolean {
+	return [
+		oneLine(text),
+		...decisions.flatMap(decision => [decision.text, ...decision.actions.map(actionLabel)]),
+		...reasons.flatMap(reason => [reason.text, reason.source ?? '']),
+	].some(shown => findInText(shown, query).length);
+}
+
+export function oneLine(text: string): string {
+	return text.replace(/\s+/g, ' ');
+}
+
+export function actionLabel({ place, command }: ILogAction): string {
+	return !place ? `$ ${command}` : place.line ? `${place.path}:${place.line}` : place.path;
 }
 
 type Entry = Partial<Record<'kind' | 'id' | 'request' | 'time' | 'mode' | 'text' | 'reasons' | 'decisions' | 'decision' | 'path' | 'line' | 'command' | 'source', unknown>>;

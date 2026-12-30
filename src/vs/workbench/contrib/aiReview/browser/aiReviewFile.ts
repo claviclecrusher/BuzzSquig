@@ -66,6 +66,14 @@ export interface ILostChanges {
 	readonly reasons: readonly IAiReviewReason[];
 }
 
+/** An undo or redo between the text before and after a rejection. */
+export interface IRejectionStep {
+	/** Another one after each change, while `from` and `to` come again. */
+	readonly versionId: number;
+	readonly from: number;
+	readonly to: number;
+}
+
 const reasonDecoration = ModelDecorationOptions.register({ description: 'ai-review-reason', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 
 /** Follows the AI changes of one file: which there are, and what the file would be without them. */
@@ -91,6 +99,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private readonly _storedStates = new Map<number /* alternative version id */, IStoredState>();
 	/** The same for what the user changed. */
 	private readonly _userStates = new Map<number, IStoredState>();
+
+	/** The version of the text after each rejection, and the one before it. */
+	private readonly _rejections = new Map<number, number>();
+	private readonly _onDidStepOverRejection = this._register(new Emitter<IRejectionStep>());
+	/** The user took back a rejection with undo, or made it again with redo. */
+	readonly onDidStepOverRejection = this._onDidStepOverRejection.event;
 
 	/** The version of the modified text that `_edit` belongs to. */
 	private _version: number;
@@ -392,10 +406,12 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _reject(hunks: readonly DetailedLineRangeMapping[]): void {
 		const original = this.original.getLinesContent();
 		const modified = this.modified.getLinesContent();
+		const before = this._version;
 		this._applyToModified(hunks.map(hunk => {
 			const { originalRange, modifiedRange } = hunk.toRangeMapping2(original, modified);
 			return { range: modifiedRange, text: this.original.getValueInRange(originalRange) };
 		}));
+		this._rejections.set(this._version, before);
 	}
 
 	private _rangesOf(hunk: DetailedLineRangeMapping) {
@@ -474,6 +490,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._edit = this._edit.compose(offsetEditFromContentChanges(event.changes)).removeCommonSuffixPrefix(this.original.getValue());
 			this._updateDiff();
 			return;
+		}
+
+		if ((event.isUndoing && this._rejections.get(previousVersion) === this._version) || (event.isRedoing && this._rejections.get(this._version) === previousVersion)) {
+			this._onDidStepOverRejection.fire({ versionId: event.versionId, from: previousVersion, to: this._version });
 		}
 
 		if (!this._isNew.get() && !this._edit.isEmpty() && !this._storedStates.has(previousVersion)) {

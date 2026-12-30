@@ -31,7 +31,7 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../services/workingCopy/common/workingCopyFileService.js';
 import { AiReviewEditResult, aiReviewOriginalScheme, IAiReviewAccepted, IAiReviewEdit, IAiReviewFile, IAiReviewFileSummary, IAiReviewReason, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
-import { AiReviewFile } from './aiReviewFile.js';
+import { AiReviewFile, IRejectionStep } from './aiReviewFile.js';
 import { normalizeEol, withEol } from './aiReviewText.js';
 
 const storageKey = 'aiReview.pending';
@@ -62,6 +62,10 @@ interface IStoredFile extends IPendingState {
 class TrackedFile extends Disposable {
 
 	private _reference: IReference<IResolvedTextEditorModel> | undefined;
+	/** The change with which the file last became unsaved, by the version id after it. */
+	unsavedSince: number | undefined;
+	/** The version after the last undo or redo of a rejection, if nothing else was unsaved then. */
+	steppedTo: number | undefined;
 
 	constructor(
 		readonly file: AiReviewFile,
@@ -481,6 +485,20 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}
 	}
 
+	/** A rejection is saved, so taking it back is saved as well, again only if nothing else was unsaved. */
+	private async _saveStep(tracked: TrackedFile, { versionId, from, to }: IRejectionStep): Promise<void> {
+		const { file } = tracked;
+		// With several of them in a row, the file can still be unsaved from the one before.
+		if (this._find(file.uri) !== tracked || tracked.unsavedSince !== versionId && tracked.steppedTo !== from) {
+			return;
+		}
+		tracked.steppedTo = to;
+		await this._saveNow([file]);
+		if (this._find(file.uri) === tracked && file.modified.getAlternativeVersionId() === to) {
+			await this._saveUnless(false, file.uri);
+		}
+	}
+
 	// --- which files are followed
 
 	private _work<T>(uri: URI, task: () => Promise<T>): Promise<T> {
@@ -540,6 +558,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}
 		const tracked = new TrackedFile(file, reference);
 		tracked.keep(listener);
+		tracked.keep(this._textFileService.files.onDidChangeDirty(model => {
+			if (isEqual(model.resource, uri) && model.isDirty()) {
+				tracked.unsavedSince = modified.getVersionId();
+			}
+		}));
+		tracked.keep(file.onDidStepOverRejection(step => this._work(uri, () => this._saveStep(tracked, step))));
 		tracked.keep(modified.onDidChangeLanguage(() => original.setLanguage(modified.getLanguageId())));
 		// Editors ask for the original by its address; without a reference of ours the first of them to close takes it away.
 		this._textModelService.createModelReference(originalUri).then(reference => tracked.keep(reference), () => { /* The file is not followed any more. */ });

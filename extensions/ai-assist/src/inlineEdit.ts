@@ -172,6 +172,11 @@ async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.
 	}
 }
 
+/** By the names that the makers give their small models. */
+function isSmallModel(model: string): boolean {
+	return /(^|[^a-z])(haiku|mini|nano|flash|lite|small)([^a-z]|$)/i.test(model);
+}
+
 /** Lets the user pick the model for `purpose`. Returns undefined when they do not. */
 export async function selectModel(settings: Settings, purpose: 'edit' | 'completion' | 'summary'): Promise<ModelChoice | undefined> {
 	settings.refresh();
@@ -180,6 +185,9 @@ export async function selectModel(settings: Settings, purpose: 'edit' | 'complet
 		vscode.window.showWarningMessage(vscode.l10n.t("No AI model is configured. Add one in the AI Assist settings."));
 		return undefined;
 	}
+	// The first one is selected when the list opens.
+	const isRecommended = (choice: ModelChoice) => purpose === 'summary' && isSmallModel(choice.model);
+	choices.sort((a, b) => Number(isRecommended(b)) - Number(isRecommended(a)));
 	const current = purpose === 'summary' ? settings.summaryModel : await settings.current(purpose);
 	const placeHolders = {
 		edit: vscode.l10n.t("Model for inline edits and commit messages"),
@@ -187,7 +195,7 @@ export async function selectModel(settings: Settings, purpose: 'edit' | 'complet
 		summary: vscode.l10n.t("Model that writes a summary of each function. A small one is enough."),
 	};
 	const picked = await vscode.window.showQuickPick(
-		choices.map(choice => ({ label: choice.label, description: choice.id === current ? vscode.l10n.t("current") : undefined, id: choice.id })),
+		choices.map(choice => ({ label: choice.label, description: choice.id === current ? vscode.l10n.t("current") : isRecommended(choice) ? vscode.l10n.t("recommended") : undefined, id: choice.id })),
 		{ placeHolder: placeHolders[purpose] },
 	);
 	if (picked) {
