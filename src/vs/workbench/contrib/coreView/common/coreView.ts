@@ -3,21 +3,24 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { Event } from '../../../../base/common/event.js';
+import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IAcceptedChange, ICoreMark } from './coreMarks.js';
+import { IRuleItem } from './comparison.js';
+import { IAcceptedChange, ICoreMark, ILines } from './coreMarks.js';
 import { ISymbolCall, ISymbolEntry } from './symbolMap.js';
 
 export const coreViewEditorId = 'workbench.editor.coreView';
 export const algorithmViewEditorId = 'workbench.editor.algorithmView';
 export const aiViewEditorId = 'workbench.editor.aiView';
+export const comparisonViewEditorId = 'workbench.editor.comparisonView';
 
 /** Whether the editor pane is one of the views that show code of the whole project in editors of their own. */
 export function isProjectView(paneId: string | undefined): boolean {
-	return paneId === coreViewEditorId || paneId === algorithmViewEditorId;
+	return paneId === coreViewEditorId || paneId === algorithmViewEditorId || paneId === comparisonViewEditorId;
 }
 
 export const enum CoreViewCommandId {
@@ -27,6 +30,8 @@ export const enum CoreViewCommandId {
 	ShowClasses = 'coreView.showClasses',
 	ShowAlgorithms = 'coreView.showAlgorithms',
 	ShowAi = 'coreView.showAi',
+	ShowComparison = 'coreView.showComparison',
+	LinkToRule = 'coreView.linkToRule',
 	Mark = 'coreView.markSelection',
 	Unmark = 'coreView.unmarkSelection',
 	NextChange = 'coreView.nextChange',
@@ -36,9 +41,9 @@ export const enum CoreViewCommandId {
 	PreviousMark = 'coreView.previousMark',
 }
 
-export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the structure view, the algorithm view or the AI view is the active editor"));
-/** Set around the code editors in the structure view and the algorithm view. */
-export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the structure view or the algorithm view"));
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the structure view, the algorithm view, the AI view or the comparison view is the active editor"));
+/** Set around the code editors in the structure view, the algorithm view and the comparison view. */
+export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the structure view, the algorithm view or the comparison view"));
 export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));
 
 export const ctxCoreMarksShown = new RawContextKey<boolean>('coreMarksShown', false, localize('coreMarksShown', "Whether important code is highlighted in the editors"));
@@ -114,4 +119,76 @@ export interface ICoreAcceptedService {
 	get(uri: URI): readonly IAcceptedChange[];
 	/** Forgets what `keep` returns false for. */
 	prune(uri: URI, keep: (change: IAcceptedChange) => boolean): void;
+}
+
+// --- the rules and their code
+
+/** `check`: the assistant could not tell, has not looked yet, or something changed since it did. */
+export type RuleState = 'kept' | 'broken' | 'check';
+
+/** A piece of code that belongs to a rule. */
+export interface IComparedPlace extends ILines {
+	readonly id: string;
+	readonly uri: URI;
+	readonly isLost: boolean;
+	/** The user linked it. */
+	readonly isByUser: boolean;
+	/** It is not what it was when it was checked. */
+	readonly isChanged: boolean;
+}
+
+export interface IComparedBlock {
+	/** What the code has to do for the rule. Empty until the assistant looked. */
+	readonly title: string;
+	readonly state: RuleState;
+	/** Why it is in that state. */
+	readonly note: string;
+	/** It was not checked as it is now. */
+	readonly isOutdated: boolean;
+	readonly places: readonly IComparedPlace[];
+}
+
+export interface IComparedRule extends IRuleItem {
+	/** Stays the same as long as the text does. */
+	readonly id: string;
+	/** The rules file. */
+	readonly uri: URI;
+	/** The assistant has looked for its code. */
+	readonly isChecked: boolean;
+	/** It was reworded since then. */
+	readonly isChanged: boolean;
+	readonly blocks: readonly IComparedBlock[];
+}
+
+export interface IComparisonProgress {
+	readonly done: number;
+	readonly total: number;
+}
+
+/** The setting to check by itself what changed. */
+export const autoCheckSetting = 'aiAssist.comparison.autoCheck';
+
+export const ICoreComparisonService = createDecorator<ICoreComparisonService>('coreComparisonService');
+
+/** The rules of the project, the code that belongs to each, and whether it keeps to them. */
+export interface ICoreComparisonService {
+	readonly _serviceBrand: undefined;
+	/** In the order of the rules file. */
+	readonly rules: IObservable<readonly IComparedRule[]>;
+	/** While the assistant looks for code and checks it. */
+	readonly progress: IObservable<IComparisonProgress | undefined>;
+	whenReady(): Promise<void>;
+	/** Reads the files again: not every change is told. */
+	refresh(): Promise<void>;
+	/** Follows the code of the rules, also while no editor has it open, until the result is disposed of. */
+	follow(): IDisposable;
+	/** Has the assistant find and check the code of these rules, or of all. */
+	check(ids?: readonly string[]): Promise<void>;
+	/** Checks by itself what changes, until the result is disposed of. */
+	checkChanges(): IDisposable;
+	stop(): void;
+	/** Links code to a rule. Returns false when that is not possible. */
+	link(id: string, uri: URI, startLine: number, endLine: number): Promise<boolean>;
+	/** Takes code away from its rule. The assistant does not link it again. */
+	unlink(placeIds: readonly string[]): Promise<void>;
 }

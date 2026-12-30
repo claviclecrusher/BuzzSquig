@@ -1,0 +1,670 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import { RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, observableValue } from '../../../../base/common/observable.js';
+import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { ITextModel, TrackedRangeStickiness } from '../../../../editor/common/model.js';
+import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
+import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
+import { localize } from '../../../../nls.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { FileOperation, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
+import { codeHash, comparisonPath, IRuleBlock, IRuleItem, IRulePlace, IRuleRecord, isSamePlace, isVerdict, matchRecords, parseComparison, parseRules, placeAt, rulesPath, serializeComparison, withResult } from '../common/comparison.js';
+import { IComparedBlock, IComparedPlace, IComparedRule, IComparisonProgress, ICoreComparisonService, RuleState } from '../common/coreView.js';
+import { ITrackedLines, TrackedLines } from './trackedLines.js';
+
+/** Registered by the AI Assist extension. */
+export const checkRulesCommand = '_aiAssist.checkRules';
+const stopCheckCommand = '_aiAssist.stopRuleCheck';
+
+/** How long code and rules have to rest before they are checked by themselves. */
+const quietTime = 10_000;
+
+/** A line that is added before or after the code does not belong to it. */
+const placeDecoration = ModelDecorationOptions.register({ description: 'core-view-rule-place', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
+
+// --- what goes to the extension and comes back
+
+interface ILinesOfFile {
+	readonly uri: UriComponents;
+	readonly startLine: number;
+	readonly endLine: number;
+}
+
+/** A rule for the assistant to check. */
+interface IRuleRequest {
+	readonly id: string;
+	readonly folder: UriComponents;
+	readonly rule: string;
+	readonly section?: string;
+	/** Only the blocks that are changed are to be checked. */
+	readonly isPartial: boolean;
+	readonly blocks: readonly { readonly title: string; readonly isChanged: boolean; readonly places: readonly (ILinesOfFile & { readonly isByUser: boolean })[] }[];
+	/** Code that the user does not want here. */
+	readonly excluded: readonly ILinesOfFile[];
+}
+
+export interface IFoundBlock {
+	readonly title: string;
+	readonly verdict: string;
+	readonly reason: string;
+	readonly places: readonly ILinesOfFile[];
+}
+
+/** How a check ended. */
+interface ICheckOutcome {
+	/** The chat is at work: nothing was checked. */
+	readonly isBusy?: boolean;
+	readonly isStopped?: boolean;
+	/** How many rules got no answer. */
+	readonly missing: number;
+}
+
+// --- what is known
+
+interface IPlace extends IRulePlace {
+	readonly id: string;
+}
+
+interface ITrackedPlace extends ITrackedLines {
+	readonly path: string;
+}
+
+interface IFolderState {
+	readonly folder: IWorkspaceFolder;
+	rules: readonly IRuleItem[];
+	records: readonly IRuleRecord<IPlace>[];
+	/** What the file says as far as it is known, to tell the changes of others from the own ones. */
+	text: string | undefined;
+	/** The file is there but cannot be understood. It is not overwritten then. */
+	isBroken: boolean;
+}
+
+/** A file with code of a rule that is loaded. */
+interface IFollowedFile extends IDisposable {
+	readonly loaded: Promise<void>;
+	/** It cannot be opened, as when it was deleted. */
+	isMissing: boolean;
+}
+
+export class CoreComparisonService extends Disposable implements ICoreComparisonService {
+
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _rules = observableValue<readonly IComparedRule[]>(this, []);
+	readonly rules = this._rules;
+	private readonly _progress = observableValue<IComparisonProgress | undefined>(this, undefined);
+	readonly progress = this._progress;
+
+	private readonly _folders = new Map<string, IFolderState>();
+	private readonly _tracked: TrackedLines<ITrackedPlace>;
+	private readonly _files = this._register(new DisposableMap<string, IFollowedFile>());
+	private _followers = 0;
+	private readonly _queue = new Sequencer();
+	private readonly _updateSoon = this._register(new RunOnceScheduler(() => this._update(), 0));
+	private readonly _checkSoon = this._register(new RunOnceScheduler(() => this._checkChanged(), quietTime));
+	private _isAutomatic = false;
+	/** What was sent by itself. Without an answer it is not sent again until something changes. */
+	private readonly _tried = new Set<string>();
+	/** The rules that are being checked, by their id. */
+	private _requests = new Map<string, IRuleRequest>();
+	private _ready: Promise<void>;
+
+	constructor(
+		@IFileService private readonly _fileService: IFileService,
+		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
+		@IModelService private readonly _modelService: IModelService,
+		@ITextModelService private readonly _textModelService: ITextModelService,
+		@ITextFileService textFileService: ITextFileService,
+		@ICommandService private readonly _commandService: ICommandService,
+		@INotificationService private readonly _notificationService: INotificationService,
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		this._tracked = this._register(new TrackedLines(placeDecoration, this._modelService));
+		this._register(autorun(reader => {
+			this._tracked.items.read(reader);
+			this._updateSoon.schedule();
+		}));
+		this._ready = this.refresh();
+		this._register(this._workspaceService.onDidChangeWorkspaceFolders(() => this._ready = this.refresh()));
+		this._register(this._fileService.onDidFilesChange(event => {
+			for (const folder of this._workspaceService.getWorkspace().folders) {
+				if (event.contains(joinPath(folder.uri, comparisonPath)) || event.contains(joinPath(folder.uri, rulesPath))) {
+					this._queue.queue(() => this._tryRead(folder));
+				}
+			}
+			for (const [key, file] of [...this._files]) {
+				if (file.isMissing && event.contains(URI.parse(key))) {
+					this._files.deleteAndDispose(key);
+					this._updateSoon.schedule();
+				}
+			}
+		}));
+		this._register(this._fileService.onDidRunOperation(event => {
+			if (event.isOperation(FileOperation.MOVE)) {
+				this._onDidMove(event.resource, event.target.resource);
+			}
+		}));
+		// The code moves; where it is is saved together with it.
+		this._register(textFileService.files.onDidSave(({ model }) => {
+			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
+			if (folder && isEqual(model.resource, joinPath(folder.uri, rulesPath))) {
+				this._queue.queue(() => this._tryRead(folder));
+			} else if (folder && this._tracked.items.get().some(({ uri }) => isEqual(uri, model.resource))) {
+				this._queue.queue(() => this._trySave(folder));
+			}
+		}));
+	}
+
+	whenReady(): Promise<void> {
+		return this._ready;
+	}
+
+	async refresh(): Promise<void> {
+		const { folders } = this._workspaceService.getWorkspace();
+		for (const key of [...this._folders.keys()]) {
+			if (!folders.some(folder => folder.uri.toString() === key)) {
+				this._folders.delete(key);
+			}
+		}
+		for (const [key, file] of [...this._files]) {
+			if (file.isMissing) {
+				this._files.deleteAndDispose(key);
+			}
+		}
+		await Promise.all(folders.map(folder => this._queue.queue(() => this._tryRead(folder))));
+		this._track();
+		if (!this._store.isDisposed) {
+			this._update();
+		}
+	}
+
+	follow(): IDisposable {
+		this._followers++;
+		this._followFiles();
+		let isDisposed = false;
+		return toDisposable(() => {
+			if (!isDisposed) {
+				isDisposed = true;
+				this._followers--;
+				this._followFiles();
+			}
+		});
+	}
+
+	// --- the files
+
+	/** Without a connection, for example, what is known stays. */
+	private async _tryRead(folder: IWorkspaceFolder): Promise<void> {
+		await this._read(folder).catch(error => this._logService.warn('[coreView] could not read the rules', error));
+	}
+
+	private async _read(folder: IWorkspaceFolder): Promise<IFolderState> {
+		const [rules, text] = await Promise.all([rulesPath, comparisonPath].map(path => this._readFile(joinPath(folder.uri, path))));
+		const key = folder.uri.toString();
+		let state = this._folders.get(key);
+		if (!state) {
+			state = { folder, rules: [], records: [], text: undefined, isBroken: false };
+			this._folders.set(key, state);
+		}
+		state.rules = parseRules(rules ?? '');
+		if (state.text !== text) {
+			state.text = text;
+			state.records = [];
+			state.isBroken = false;
+			if (text !== undefined) {
+				try {
+					const withId = (place: IRulePlace): IPlace => ({ ...place, id: generateUuid() });
+					state.records = parseComparison(text).map(record => ({
+						...record,
+						blocks: record.blocks.map(block => ({ ...block, places: block.places.map(withId) })),
+						excluded: record.excluded.map(withId),
+					}));
+				} catch (error) {
+					state.isBroken = true;
+					this._logService.warn(`[coreView] ${comparisonPath} is not understood`, error);
+				}
+			}
+			this._track();
+		}
+		this._updateSoon.schedule();
+		return state;
+	}
+
+	private async _readFile(uri: URI): Promise<string | undefined> {
+		try {
+			return (await this._fileService.readFile(uri)).value.toString();
+		} catch (error) {
+			if (toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND) {
+				return undefined;
+			}
+			throw error;
+		}
+	}
+
+	private async _write(state: IFolderState): Promise<void> {
+		if (state.isBroken) {
+			throw new Error(localize('broken', "{0} is damaged. Repair or delete it first.", comparisonPath));
+		}
+		this._takeOverPlaces(state);
+		const text = serializeComparison(state.records);
+		if (text !== state.text && (state.records.length || state.text !== undefined)) {
+			await this._fileService.writeFile(joinPath(state.folder.uri, comparisonPath), VSBuffer.fromString(text));
+			state.text = text;
+		}
+	}
+
+	/** Saves what moved. When that fails it is saved with the next change. */
+	private async _trySave(folder: IWorkspaceFolder): Promise<void> {
+		try {
+			const state = await this._read(folder);
+			if (!state.isBroken) {
+				await this._write(state);
+			}
+		} catch (error) {
+			this._logService.warn('[coreView] could not save the code of the rules', error);
+		}
+	}
+
+	/** Changes the records and saves them. When that fails they are as before. */
+	private _change(folder: IWorkspaceFolder, change: (state: IFolderState) => readonly IRuleRecord<IPlace>[]): Promise<boolean> {
+		return this._queue.queue(async () => {
+			let state: IFolderState | undefined;
+			let before: readonly IRuleRecord<IPlace>[] = [];
+			try {
+				state = await this._read(folder);
+				this._takeOverPlaces(state);
+				before = state.records;
+				state.records = change(state);
+				this._track();
+				await this._write(state);
+				this._update();
+				return true;
+			} catch (error) {
+				if (state) {
+					state.records = before;
+					this._track();
+				}
+				this._notificationService.error(localize('notSaved', "The code of the rule could not be saved: {0}", error instanceof Error ? error.message : String(error)));
+				return false;
+			}
+		});
+	}
+
+	private _onDidMove(from: URI, to: URI): void {
+		for (const state of this._folders.values()) {
+			const moved = ({ path }: IRulePlace) => {
+				const uri = joinPath(state.folder.uri, path);
+				return isEqualOrParent(uri, from) ? relativePath(state.folder.uri, joinPath(to, relativePath(from, uri) ?? '')) : undefined;
+			};
+			if (placesOf(state).some(place => moved(place) !== undefined)) {
+				this._takeOverPlaces(state);
+				state.records = mapPlaces(state.records, place => {
+					const path = moved(place);
+					return path && !path.startsWith('..') ? { ...place, path } : place;
+				});
+				this._track();
+				this._queue.queue(() => this._trySave(state.folder));
+			}
+		}
+	}
+
+	// --- the code
+
+	/** Lets all places move with their text. */
+	private _track(): void {
+		if (this._store.isDisposed) {
+			return;
+		}
+		const known = new Map(this._tracked.items.get().map(item => [item.id, item]));
+		this._tracked.set([...this._folders.values()].flatMap(state => placesOf(state).map((place): ITrackedPlace => {
+			const { id, path, startLine, endLine, firstLine, lastLine } = place;
+			const before = known.get(id);
+			return before?.path === path ? before : { id, path, startLine, endLine, firstLine, lastLine, uri: joinPath(state.folder.uri, path), isLost: false };
+		})));
+		this._followFiles();
+		this._updateSoon.schedule();
+	}
+
+	private _takeOverPlaces(state: IFolderState): void {
+		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
+		state.records = mapPlaces(state.records, place => {
+			const { startLine, endLine, firstLine, lastLine } = tracked.get(place.id) ?? place;
+			return { ...place, startLine, endLine, firstLine, lastLine };
+		});
+	}
+
+	/** Loads the files with code of the rules while somebody follows them. */
+	private _followFiles(): void {
+		const wanted = new Map(this._followers ? this._tracked.items.get().map(({ uri }) => [uri.toString(), uri]) : []);
+		for (const key of [...this._files.keys()]) {
+			if (!wanted.has(key)) {
+				this._files.deleteAndDispose(key);
+			}
+		}
+		for (const [key, uri] of wanted) {
+			if (!this._files.has(key)) {
+				this._files.set(key, this._load(uri));
+			}
+		}
+	}
+
+	private _load(uri: URI): IFollowedFile {
+		const store = new DisposableStore();
+		const file: IFollowedFile & { loaded: Promise<void> } = { loaded: Promise.resolve(), isMissing: false, dispose: () => store.dispose() };
+		file.loaded = this._textModelService.createModelReference(uri).then(reference => {
+			if (store.isDisposed) {
+				reference.dispose();
+				return;
+			}
+			store.add(reference);
+			store.add(reference.object.textEditorModel.onDidChangeContent(() => this._updateSoon.schedule()));
+		}, error => {
+			file.isMissing = true;
+			this._logService.debug(`[coreView] ${uri} is not shown`, error);
+		}).then(() => {
+			if (!store.isDisposed) {
+				this._updateSoon.schedule();
+			}
+		});
+		return file;
+	}
+
+	// --- what the view shows
+
+	private _update(): void {
+		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
+		this._rules.set([...this._folders.values()].flatMap(({ folder, rules, records }) => {
+			const found = matchRecords(rules, records);
+			return rules.map((rule): IComparedRule => {
+				const record = found.get(rule);
+				const isChanged = !!record?.isChecked && record.rule !== rule.text;
+				return {
+					...rule,
+					id: `${folder.uri} ${rule.text}`,
+					uri: joinPath(folder.uri, rulesPath),
+					isChecked: !!record?.isChecked,
+					isChanged,
+					blocks: (record?.blocks ?? []).map(block => this._compare(block, isChanged, tracked)),
+				};
+			});
+		}), undefined);
+		if (this._isAutomatic) {
+			this._checkSoon.schedule();
+		}
+	}
+
+	private _compare(block: IRuleBlock<IPlace>, isRuleChanged: boolean, tracked: ReadonlyMap<string, ITrackedPlace>): IComparedBlock {
+		const places = block.places.flatMap((place): IComparedPlace[] => {
+			const lines = tracked.get(place.id);
+			if (!lines) {
+				return [];
+			}
+			const { uri, startLine, endLine } = lines;
+			const model = this._modelService.getModel(uri);
+			const isLost = lines.isLost || !!this._files.get(uri.toString())?.isMissing;
+			return [{ id: place.id, uri, startLine, endLine, isLost, isByUser: !!place.isByUser, isChanged: !isLost && place.code !== undefined && !!model && hashOf(model, startLine, endLine) !== place.code }];
+		});
+		const outdated = places.some(({ isLost }) => isLost) ? localize('lost', "Its code was not found any more")
+			: !block.verdict || block.places.some(({ code }) => code === undefined) ? localize('notChecked', "Not checked yet")
+				: isRuleChanged ? localize('ruleChanged', "The rule changed after the check")
+					: places.some(({ isChanged }) => isChanged) ? localize('codeChanged', "The code changed after the check") : undefined;
+		const state: RuleState = outdated !== undefined || !block.verdict || block.verdict === 'unclear' ? 'check' : block.verdict;
+		return { title: block.title, state, note: outdated ?? block.reason ?? (block.verdict === 'unclear' ? localize('noUse', "The AI did not say what this code has to do with the rule") : ''), isOutdated: outdated !== undefined, places };
+	}
+
+	// --- changes by the user
+
+	private _find(id: string): { readonly rule: IComparedRule; readonly folder: IWorkspaceFolder } | undefined {
+		const rule = this._rules.get().find(rule => rule.id === id);
+		const folder = rule && this._workspaceService.getWorkspaceFolder(rule.uri);
+		return folder ? { rule, folder } : undefined;
+	}
+
+	async link(id: string, uri: URI, startLine: number, endLine: number): Promise<boolean> {
+		const found = this._find(id);
+		const [place] = found ? await this._placesOf(found.folder, [{ uri, startLine, endLine }]) : [];
+		if (!found || !place) {
+			this._notificationService.warn(localize('notLinked', "Only code in the folder of the rules can be linked to one."));
+			return false;
+		}
+		// It was not checked with the rule.
+		const { code: _code, ...own } = place;
+		return this._change(found.folder, state => changeRecord(state, found.rule.text, record => ({
+			...record,
+			blocks: record.blocks.some(({ places }) => places.some(other => isSamePlace(other, own)))
+				? record.blocks.map(block => ({ ...block, places: block.places.map(other => isSamePlace(other, own) ? { ...other, isByUser: true } : other) }))
+				: [...record.blocks, { title: '', places: [{ ...own, isByUser: true }] }],
+			excluded: record.excluded.filter(other => !isSamePlace(other, own)),
+		})));
+	}
+
+	async unlink(placeIds: readonly string[]): Promise<void> {
+		const ids = new Set(placeIds);
+		for (const state of [...this._folders.values()]) {
+			if (placesOf(state).some(({ id }) => ids.has(id))) {
+				await this._change(state.folder, ({ records }) => records.map(record => ({
+					...record,
+					blocks: record.blocks.map(block => ({ ...block, places: block.places.filter(({ id }) => !ids.has(id)) })).filter(({ places }) => places.length),
+					excluded: [...record.excluded, ...record.blocks.flatMap(({ places }) => places.filter(({ id }) => ids.has(id))).map(({ code: _code, isByUser: _isByUser, ...place }) => place)],
+				})));
+			}
+		}
+	}
+
+	/** Lines of files as places of `folder`, with what the code is now. Those outside of the folder or of the text are left out. */
+	private async _placesOf(folder: IWorkspaceFolder, places: readonly ILinesOfFile[]): Promise<IPlace[]> {
+		const found = await Promise.all(places.map(async ({ uri: components, startLine, endLine }): Promise<IPlace | undefined> => {
+			const uri = URI.revive(components);
+			const path = this._workspaceService.getWorkspaceFolder(uri)?.uri.toString() === folder.uri.toString() ? relativePath(folder.uri, uri) : undefined;
+			const reference = path ? await this._textModelService.createModelReference(uri).catch(() => undefined) : undefined;
+			if (!path || !reference) {
+				return undefined;
+			}
+			try {
+				const model = reference.object.textEditorModel;
+				const last = Math.min(endLine, model.getLineCount());
+				return startLine < 1 || startLine > last ? undefined : {
+					...placeAt(path, { startLine, endLine: last }, model.getLinesContent()),
+					code: hashOf(model, startLine, last),
+					id: generateUuid(),
+				};
+			} finally {
+				reference.dispose();
+			}
+		}));
+		return found.filter(place => place !== undefined);
+	}
+
+	// --- the check
+
+	async check(ids?: readonly string[]): Promise<void> {
+		if (this._progress.get()) {
+			return;
+		}
+		if (!CommandsRegistry.getCommand(checkRulesCommand)) {
+			this._notificationService.warn(localize('noAssistant', "AI Assist does not run here, so the rules cannot be checked."));
+			return;
+		}
+		await this._check(rules => rules.filter(({ id }) => !ids || ids.includes(id)).map(rule => ({ rule, isPartial: false })), !ids, false);
+	}
+
+	stop(): void {
+		if (this._progress.get()) {
+			this._commandService.executeCommand(stopCheckCommand);
+		}
+	}
+
+	checkChanges(): IDisposable {
+		const following = this.follow();
+		this._isAutomatic = true;
+		this._checkSoon.schedule();
+		return toDisposable(() => {
+			this._isAutomatic = false;
+			this._checkSoon.cancel();
+			following.dispose();
+		});
+	}
+
+	private async _checkChanged(): Promise<void> {
+		if (!CommandsRegistry.getCommand(checkRulesCommand) || this._progress.get()) {
+			// The extension starts after the window.
+			this._checkSoon.schedule();
+			return;
+		}
+		// The first check waits for the user.
+		if (!this._rules.get().some(({ isChecked }) => isChecked)) {
+			return;
+		}
+		await this._check(rules => rules.flatMap(rule => {
+			const isNew = !rule.isChecked || rule.isChanged;
+			return isNew || rule.blocks.some(({ isOutdated }) => isOutdated) ? [{ rule, isPartial: !isNew }] : [];
+		}), false, true);
+	}
+
+	private async _check(select: (rules: readonly IComparedRule[]) => { readonly rule: IComparedRule; readonly isPartial: boolean }[], isAll: boolean, isAutomatic: boolean): Promise<void> {
+		this._progress.set({ done: 0, total: 0 }, undefined);
+		const following = this.follow();
+		try {
+			await this._ready;
+			await Promise.all([...this._files].map(([, { loaded }]) => loaded));
+			this._update();
+			const requests = select(this._rules.get()).map(({ rule, isPartial }) => this._requestOf(rule, isPartial)).filter(request => {
+				const text = JSON.stringify(request);
+				return !isAutomatic || !this._tried.has(text) && this._tried.add(text);
+			});
+			if (!requests.length) {
+				return;
+			}
+			this._requests = new Map(requests.map(request => [request.id, request]));
+			this._progress.set({ done: 0, total: requests.length }, undefined);
+			const outcome = await this._commandService.executeCommand<ICheckOutcome>(checkRulesCommand, requests, isAutomatic);
+			if (outcome?.isBusy) {
+				requests.forEach(request => this._tried.delete(JSON.stringify(request)));
+				this._checkSoon.schedule();
+			} else if (outcome?.missing) {
+				const message = outcome.missing === 1 ? localize('oneMissing', "1 rule was not checked. Check it again on its own.") : localize('missing', "{0} rules were not checked. Check them again.", outcome.missing);
+				if (isAutomatic) {
+					this._logService.info(`[coreView] ${message}`);
+				} else {
+					this._notificationService.info(message);
+				}
+			} else if (isAll && outcome && !outcome.isStopped) {
+				await this._forgetOldRules();
+			}
+		} catch (error) {
+			const message = localize('checkFailed', "The rules could not be checked: {0}", error instanceof Error ? error.message : String(error));
+			if (isAutomatic) {
+				this._logService.warn(`[coreView] ${message}`);
+			} else {
+				this._notificationService.error(message);
+			}
+		} finally {
+			this._requests = new Map();
+			this._progress.set(undefined, undefined);
+			following.dispose();
+		}
+	}
+
+	private _requestOf(rule: IComparedRule, isPartial: boolean): IRuleRequest {
+		const { id, uri, text, section, blocks } = rule;
+		const { folder } = this._find(id)!;
+		const state = this._folders.get(folder.uri.toString())!;
+		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
+		const item = state.rules.find(other => other.text === text);
+		const record = item && matchRecords(state.rules, state.records).get(item);
+		return {
+			id,
+			folder: this._workspaceService.getWorkspaceFolder(uri)!.uri,
+			rule: text,
+			...(section ? { section } : {}),
+			isPartial,
+			blocks: blocks.map(block => ({
+				title: block.title,
+				isChanged: block.isOutdated,
+				places: block.places.filter(({ isLost }) => !isLost).map(({ uri, startLine, endLine, isByUser }) => ({ uri, startLine, endLine, isByUser })),
+			})),
+			excluded: (record?.excluded ?? []).flatMap(({ id }) => {
+				const lines = tracked.get(id);
+				return lines && !lines.isLost ? [{ uri: lines.uri, startLine: lines.startLine, endLine: lines.endLine }] : [];
+			}),
+		};
+	}
+
+	/** Takes over what the assistant found for a rule. */
+	async take(id: string, blocks: readonly IFoundBlock[]): Promise<void> {
+		const request = this._requests.get(id);
+		const folder = request && this._workspaceService.getWorkspaceFolder(URI.revive(request.folder));
+		if (!request || !folder) {
+			return;
+		}
+		const found = await Promise.all(blocks.map(async ({ title, verdict, reason, places }): Promise<IRuleBlock<IPlace>> => ({
+			title,
+			verdict: isVerdict(verdict) ? verdict : 'unclear',
+			...(reason ? { reason } : {}),
+			places: await this._placesOf(folder, places),
+		})));
+		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
+		const codeOf = ({ id }: IPlace) => {
+			const lines = tracked.get(id);
+			const model = lines && !lines.isLost ? this._modelService.getModel(lines.uri) : undefined;
+			return lines && model ? hashOf(model, lines.startLine, lines.endLine) : undefined;
+		};
+		const isKept = request.isPartial ? (block: IRuleBlock<IPlace>) => !this._compare(block, false, tracked).isOutdated : undefined;
+		await this._change(folder, state => changeRecord(state, request.rule, record => withResult(record, request.rule, found, codeOf, isKept)));
+		const progress = this._progress.get();
+		if (progress && this._requests.has(id)) {
+			this._progress.set({ ...progress, done: Math.min(progress.total, progress.done + 1) }, undefined);
+		}
+	}
+
+	/** After a check of all rules: what belongs to rules that are not there any more. */
+	private async _forgetOldRules(): Promise<void> {
+		for (const state of [...this._folders.values()]) {
+			if (state.records.length > new Set(matchRecords(state.rules, state.records).values()).size) {
+				await this._change(state.folder, ({ rules, records }) => {
+					const used = new Set(matchRecords(rules, records).values());
+					return records.filter(record => used.has(record));
+				});
+			}
+		}
+	}
+}
+
+function hashOf(model: ITextModel, startLine: number, endLine: number): string {
+	const last = Math.min(endLine, model.getLineCount());
+	return codeHash(Array.from({ length: Math.max(0, last - startLine + 1) }, (_, index) => model.getLineContent(startLine + index)));
+}
+
+function placesOf({ records }: IFolderState): IPlace[] {
+	return records.flatMap(({ blocks, excluded }) => [...blocks.flatMap(({ places }) => places), ...excluded]);
+}
+
+function mapPlaces(records: readonly IRuleRecord<IPlace>[], change: (place: IPlace) => IPlace): IRuleRecord<IPlace>[] {
+	return records.map(record => ({
+		...record,
+		blocks: record.blocks.map(block => ({ ...block, places: block.places.map(change) })),
+		excluded: record.excluded.map(change),
+	}));
+}
+
+/** Changes the record of the rule with this text, or makes one. */
+function changeRecord({ rules, records }: IFolderState, rule: string, change: (record: IRuleRecord<IPlace>) => IRuleRecord<IPlace>): IRuleRecord<IPlace>[] {
+	const item = rules.find(({ text }) => text === rule);
+	const record = item ? matchRecords(rules, records).get(item) : records.find(record => record.rule === rule);
+	return record
+		? records.map(other => other === record ? change(record) : other)
+		: [...records, change({ rule, isChecked: false, blocks: [], excluded: [] })];
+}
