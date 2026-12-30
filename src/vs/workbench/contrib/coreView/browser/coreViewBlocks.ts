@@ -150,6 +150,11 @@ export class BlockView extends Disposable {
 		super();
 	}
 
+	override dispose(): void {
+		this.domNode.remove();
+		super.dispose();
+	}
+
 	/** The code editor that the cursor is in. */
 	get focusedEditor(): ICodeEditor | undefined {
 		return [...this._regions.values()].find(region => region.editor.hasWidgetFocus())?.editor;

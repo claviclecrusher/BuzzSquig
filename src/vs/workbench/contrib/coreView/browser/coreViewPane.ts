@@ -581,7 +581,6 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		for (const [id, view] of [...this._views]) {
 			const place = this._layout.nodes.get(id);
 			if (!place || !isVisible(place) && !view.focusedEditor) {
-				view.domNode.remove();
 				this._views.deleteAndDispose(id);
 			}
 		}
