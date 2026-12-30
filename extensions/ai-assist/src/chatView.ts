@@ -162,20 +162,25 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	resolveWebviewView(view: vscode.WebviewView): void {
 		this.view = view;
 		const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-		view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+		const math = vscode.Uri.joinPath(this.context.extensionUri, 'math-out');
+		view.webview.options = { enableScripts: true, localResourceRoots: [media, math] };
 		const nonce = crypto.randomBytes(16).toString('base64');
 		const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.js'));
 		const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat.css'));
+		const mathScript = view.webview.asWebviewUri(vscode.Uri.joinPath(math, 'math.js'));
+		const mathStyle = view.webview.asWebviewUri(vscode.Uri.joinPath(math, 'katex.min.css'));
 		view.webview.html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; img-src data:; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; font-src ${view.webview.cspSource}; img-src data:; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="${mathStyle}" rel="stylesheet">
 <link href="${style}" rel="stylesheet">
 </head>
 <body>
 <div id="app"></div>
+<script nonce="${nonce}" src="${mathScript}"></script>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;

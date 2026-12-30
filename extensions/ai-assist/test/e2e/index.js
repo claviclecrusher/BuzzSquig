@@ -145,6 +145,8 @@ async function decideOneByOne() {
 	const afterAccept = await pending();
 	await vscode.commands.executeCommand('aiReview.rejectChange');
 	const afterReject = { pending: await pending(), app: await onDisk('src/app.js') };
+	// The focus is still in the chat, where the message was sent.
+	await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
 	await vscode.commands.executeCommand('undo');
 	await until(async () => (await pending()).length === 2);
 	const afterUndo = await pending();
@@ -800,7 +802,7 @@ async function runMode() {
 	assert.deepStrictEqual({ results: results.filter((_, /** @type {number} */ index) => !isWindows || index !== 2), app, pending: await pending() }, {
 		results: [
 			'Wrote .nazar/tmp/try.js.',
-			'name has to be a file within .nazar/tmp. In this mode no other files can be written.',
+			'name has to be a file within .nazar/tmp. This tool writes no other files.',
 			...(isWindows ? [] : ['Tool failed: .nazar/tmp/linked/app.js cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.']),
 			unknown('propose_edit'),
 			'Exit code 0.\ntried',
@@ -808,6 +810,9 @@ async function runMode() {
 		app: original,
 		pending: [],
 	});
+	// In Auto such a file is written and used without a question, and does not wait for review either.
+	await (await sendAndArrive('Try it by yourself', 'auto')).done;
+	assert.deepStrictEqual({ results: lastResults(await log('/log/claude')), pending: await pending() }, { results: ['Wrote .nazar/tmp/try.js.', 'Exit code 0.\ntried'], pending: [] });
 	await vscode.workspace.fs.delete(file('.nazar'), { recursive: true });
 }
 

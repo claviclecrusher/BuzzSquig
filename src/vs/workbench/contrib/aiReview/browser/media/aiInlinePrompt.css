@@ -54,12 +54,8 @@
 }
 
 .ai-inline-prompt .footer .model {
-	color: var(--vscode-descriptionForeground);
 	flex: 1;
-	overflow: hidden;
-	padding-left: var(--vscode-spacing-size20);
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	min-width: 0;
 }
 
 .ai-inline-prompt button {
@@ -71,6 +67,25 @@
 	font: inherit;
 	height: 22px;
 	padding: 0 var(--vscode-spacing-size80);
+}
+
+.ai-inline-prompt .model button {
+	align-items: center;
+	color: var(--vscode-descriptionForeground);
+	display: flex;
+	gap: var(--vscode-spacing-size20);
+	max-width: 100%;
+	padding: 0 var(--vscode-spacing-size20);
+}
+
+.ai-inline-prompt .model .label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ai-inline-prompt .model .codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
 }
 
 .ai-inline-prompt button:hover {

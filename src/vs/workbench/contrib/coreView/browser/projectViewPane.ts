@@ -6,6 +6,8 @@ import './media/coreView.css';
 import { $, append, Dimension, getWindow, isHTMLElement, reset, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
 import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -13,6 +15,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { AiReviewController } from '../../aiReview/browser/aiReviewController.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 
 /** What the views of the whole project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
@@ -31,6 +34,8 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 	/** How high the code editor of each region wants to be. */
 	protected readonly _heights = new Map<string, number>();
 	protected _dimension = new Dimension(0, 0);
+	/** The code editor with the AI change that the user went to last. */
+	private _changeEditor: ICodeEditor | undefined;
 	private readonly _toolbarStore = this._register(new DisposableStore());
 	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
 	private _needsUpdate = false;
@@ -44,6 +49,16 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 		private readonly _editorService: IEditorService,
 	) {
 		super(id, group, telemetryService, themeService, storageService);
+	}
+
+	/** The code editor with the AI change that the user went to last, while it is there. */
+	get changeEditor(): ICodeEditor | undefined {
+		return this._changeEditor?.hasModel() ? this._changeEditor : undefined;
+	}
+
+	protected _revealChange(editor: ICodeEditor, hunk: DetailedLineRangeMapping, keepsFocus: boolean): void {
+		this._changeEditor = editor;
+		AiReviewController.get(editor)?.reveal(hunk, keepsFocus);
 	}
 
 	/** Computes from the data where everything is. */

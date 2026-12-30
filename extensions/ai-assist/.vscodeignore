@@ -4,3 +4,6 @@ test/**
 esbuild.mts
 tsconfig*.json
 **/*.tsbuildinfo
+math/**
+esbuild.webview.mts
+.gitignore

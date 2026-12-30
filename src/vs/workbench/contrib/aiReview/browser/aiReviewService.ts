@@ -39,6 +39,12 @@ import { AiReviewNotebooks } from './aiReviewNotebooks.js';
 import { normalizeEol, withEol } from './aiReviewText.js';
 
 const storageKey = 'aiReview.pending';
+const lostKey = 'aiReview.lost';
+/** Of what another program took away only the latest is kept: most of it never comes back. */
+const maxLost = 50;
+/** How long after a new file is there an old one that is gone can have been moved to it. */
+const moveTime = 10_000;
+const maxMoveTargets = 200;
 
 /** A file with undecided changes as it is kept between sessions. The changed text is in the file itself. */
 interface IStoredFile {
@@ -144,6 +150,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private readonly _restored: Promise<void>;
 	/** Files kept from the last session that could not be opened yet. */
 	private _notRestored: IStoredFile[] = [];
+	/** Changes that waited until another program took them out of their file or the file away, such as `git stash` or `git switch`. They wait again when they are back. */
+	private _lost: IStoredFile[] = [];
+	/** Files and folders that other programs made just now. */
+	private _madeByOthers: { readonly uri: URI; readonly time: number }[] = [];
 	private readonly _saveScheduler: RunOnceScheduler;
 	private _lastOriginalId = 0;
 	/** A change of the AI, or one that carries out a decision, is being made. */
@@ -762,11 +772,18 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		if (from?.isRemoved) {
 			file.markRemoved();
 		}
+		const listener = file.onDidLose(({ reviewed, reasons }) => {
+			if (isEqual(file.uri, file.resource)) {
+				this._remember({ uri: uri.toJSON(), original: reviewed.original, edit: reviewed.edit.toJson(), isNew: reviewed.isNew, by: file.by, reasons });
+				// They can be back already.
+				this._comeBack(uri);
+			}
+		});
 		if (from?.edit) {
 			const edit = StringEdit.fromJson(from.edit);
 			const waiting = withEol({ text: edit.apply(from.original), original: from.original, edit, isNew: from.isNew }, modified.getEOL());
 			if (original.getValue() === waiting.original) {
-				file.takeOver(waiting.edit);
+				file.takeOver(waiting.edit, from.reasons);
 			}
 			// In a text that changed since, their lines can be other ones.
 			if (from.reasons && waiting.text === modified.getValue()) {
@@ -776,10 +793,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			file.setReasons(from.reasons);
 		}
 		const tracked = new TrackedFile(file, reference);
+		tracked.keep(listener);
 		this._cells.listenTo(uri);
 		tracked.keep(modified.onDidChangeLanguage(() => original.setLanguage(modified.getLanguageId())));
 		// Editors ask for the original by its address; without a reference of ours the first of them to close takes it away.
-		this._textModelService.createModelReference(originalUri).then(reference => tracked.keep(reference));
+		this._textModelService.createModelReference(originalUri).then(reference => tracked.keep(reference), () => { /* The file is not followed any more. */ });
 		tracked.keep(modified.onWillDispose(() => this._untrack(uri)));
 		tracked.keep(autorun(reader => {
 			const pending = file.pending.read(reader);
@@ -847,6 +865,15 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	private _onDidFilesChange(event: FileChangesEvent): void {
+		if (event.rawAdded.length && this.pendingFiles.get().length) {
+			const time = Date.now();
+			this._madeByOthers = [...this._madeByOthers.filter(made => time - made.time < moveTime), ...event.rawAdded.map(uri => ({ uri, time }))].slice(-maxMoveTargets);
+		}
+		for (const uri of this._lostFiles()) {
+			if (event.contains(uri, FileChangeType.UPDATED, FileChangeType.ADDED) || event.rawAdded.some(added => isEqualOrParent(uri, added))) {
+				this._comeBack(uri);
+			}
+		}
 		for (const { file } of this._tracked.get()) {
 			if (event.contains(file.resource, FileChangeType.DELETED)) {
 				this._forgetWhenGone(file);
@@ -857,8 +884,92 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	/** Some tools replace a file by deleting and creating it, so a deleted file gets a moment to come back. */
 	private async _forgetWhenGone(file: AiReviewFile): Promise<void> {
 		await timeout(1000);
-		if (this.getFile(file.uri) === file && !(await this._exists(file.resource).catch(() => true)) && this.getFile(file.uri) === file) {
-			this._untrack(file.uri);
+		if (this.getFile(file.uri) !== file || await this._exists(file.resource).catch(() => true)) {
+			return;
+		}
+		const entry = file.pending.get() && isEqual(file.uri, file.resource) ? this._stored(file) : undefined;
+		const target = entry && await this._findMoved(file.uri, file.modified.getValue());
+		if (this.getFile(file.uri) !== file) {
+			return;
+		}
+		this._untrack(file.uri);
+		if (target) {
+			await this._load({ ...entry!, uri: target.toJSON() });
+		} else if (entry) {
+			this._remember(entry);
+			this._comeBack(file.uri);
+		}
+	}
+
+	/** Where another program moved the file `uri` with `text`, alone or with a folder around it. */
+	private async _findMoved(uri: URI, text: string): Promise<URI | undefined> {
+		const segments = uri.path.split('/').filter(Boolean);
+		const made = this._madeByOthers.map(({ uri }) => uri).sort((a, b) => Number(basename(b) === basename(uri)) - Number(basename(a) === basename(uri)));
+		const isMoved = async (candidate: URI) => {
+			const { size } = await this._fileService.stat(candidate);
+			return size >= text.length && size <= 4 * text.length + 4 && !this.getFile(candidate)?.pending.get()
+				&& normalizeEol((await this._textFileService.read(candidate)).value) === normalizeEol(text);
+		};
+		for (const candidate of made) {
+			try {
+				const { isDirectory } = await this._fileService.stat(candidate);
+				const inside = isDirectory ? segments.map((_, index) => joinPath(candidate, ...segments.slice(index))) : [candidate];
+				for (const target of inside) {
+					if (await isMoved(target).catch(() => false)) {
+						return target;
+					}
+				}
+			} catch {
+				// It is gone again.
+			}
+		}
+		return undefined;
+	}
+
+	// --- changes that other programs take away and bring back
+
+	private _lostFiles(): URI[] {
+		return distinct(this._lost.map(({ uri }) => URI.revive(uri)), uri => uri.toString());
+	}
+
+	private _remember(entry: IStoredFile): void {
+		const isSame = (other: IStoredFile) => isEqual(URI.revive(other.uri), URI.revive(entry.uri)) && other.original === entry.original && JSON.stringify(other.edit) === JSON.stringify(entry.edit);
+		this._lost = [...this._lost.filter(other => !isSame(other)), entry].slice(-maxLost);
+		this._saveScheduler.schedule();
+	}
+
+	/** Makes the lost changes that are in the file `uri` again wait for review. */
+	private async _comeBack(uri: URI): Promise<void> {
+		try {
+			await this._work(uri, async () => {
+				const lost = this._lost.filter(entry => isEqual(URI.revive(entry.uri), uri));
+				if (!lost.length || !await this._exists(uri)) {
+					return;
+				}
+				const { file } = await this._track(uri, lost[lost.length - 1].by);
+				// The text of an open file can still be the one from before. One with unsaved changes stays as it is.
+				await this._textFileService.files.resolve(uri, { reload: { async: false } });
+				for (const entry of lost.reverse()) {
+					const edit = StringEdit.fromJson(entry.edit!);
+					const before = { reviewed: { text: edit.apply(entry.original), original: entry.original, edit, isNew: entry.isNew }, reasons: entry.reasons ?? [] };
+					const wasPending = file.pending.get();
+					const rest = file.bringBack(before);
+					if (rest?.reviewed === before.reviewed) {
+						continue;
+					}
+					if (!wasPending) {
+						file.by = entry.by;
+					}
+					if (entry.isEdited) {
+						file.markEdited();
+					}
+					this._lost = this._lost.flatMap(other => other !== entry ? [other] : rest ? [{ ...entry, original: rest.reviewed.original, edit: rest.reviewed.edit.toJson() }] : []);
+					this._saveScheduler.schedule();
+				}
+				await file.settled();
+			});
+		} catch (error) {
+			this._logService.warn('[aiReview] could not look for changes that are back', uri.toString(), error);
 		}
 	}
 
@@ -908,9 +1019,22 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		} else {
 			this._storageService.remove(storageKey, StorageScope.WORKSPACE);
 		}
+		if (this._lost.length) {
+			this._storageService.store(lostKey, JSON.stringify(this._lost), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this._storageService.remove(lostKey, StorageScope.WORKSPACE);
+		}
 	}
 
 	private async _restore(): Promise<void> {
+		const lost = this._storageService.getObject<IStoredFile[]>(lostKey, StorageScope.WORKSPACE);
+		this._lost = Array.isArray(lost) ? lost : [];
+		await this._restoreFiles();
+		// Without waiting for them: they can be many, and most are not back.
+		Promise.all(this._lostFiles().map(uri => this._comeBack(uri)));
+	}
+
+	private async _restoreFiles(): Promise<void> {
 		const stored = this._storageService.getObject<IStoredFile[]>(storageKey, StorageScope.WORKSPACE);
 		if (!Array.isArray(stored)) {
 			return;
@@ -928,6 +1052,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
 					this._logService.warn('[aiReview] could not restore', uri.toString(), error);
 					return; // Kept for the next session.
+				}
+				if (!entry.cell && entry.edit) {
+					this._remember(entry);
 				}
 			}
 			this._notRestored = this._notRestored.filter(other => other !== entry);

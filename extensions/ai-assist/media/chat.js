@@ -70,11 +70,77 @@
 
 	// ------------------------------------------------------------------ markdown ---
 
-	/** @param {string} text */
-	function inline(text) {
+	/**
+	 * A formula within a line: $$…$$, \[…\], \(…\) or $…$. A single $ is often a price or a variable of the shell, so there is no
+	 * space inside next to it, and no letter or digit outside.
+	 */
+	const formula = /\$\$(?:\\[^]|[^$\\])+\$\$|\\\[[^]+?\\\]|\\\([^]+?\\\)|(?<![\w$\\])\$(?![\s$])(?:\\[^]|[^$\\])+(?<!\s)\$(?![\w$])/;
+
+	/** Formulas that were drawn. An answer is drawn again with each piece of it that arrives. @type {Map<string, Node>} */
+	const drawn = new Map();
+
+	/** Draws a formula, given with its delimiters. What is not one stays as it is. @param {string} source */
+	function math(source) {
+		const known = drawn.get(source);
+		if (known) {
+			return known.cloneNode(true);
+		}
+		const isDisplayed = /^(?:\$\$|\\\[)/.test(source);
+		const length = source.startsWith('$') && !isDisplayed ? 1 : 2;
+		/** @type {Node} */
+		let node = el('span', { class: isDisplayed ? 'math display' : 'math', 'data-source': source });
+		try {
+			// @ts-ignore
+			window.renderMath(source.slice(length, -length).trim(), node, isDisplayed);
+		} catch {
+			node = document.createTextNode(source);
+		}
+		if (drawn.size > 1000) {
+			drawn.clear();
+		}
+		drawn.set(source, node);
+		return node.cloneNode(true);
+	}
+
+	// What is copied has the LaTeX source of each formula, not the characters it is drawn with.
+	document.addEventListener('copy', event => {
+		const selection = document.getSelection();
+		if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) {
+			return;
+		}
+		const range = selection.getRangeAt(0).cloneRange();
+		/** @param {Node} node */
+		const around = node => (node instanceof Element ? node : node.parentElement)?.closest('.math');
+		const [first, last] = [around(range.startContainer), around(range.endContainer)];
+		if (first) {
+			range.setStartBefore(first);
+		}
+		if (last) {
+			range.setEndAfter(last);
+		}
+		const copied = el('div', { class: 'markdown copied' });
+		copied.append(range.cloneContents());
+		const formulas = copied.querySelectorAll('.math');
+		if (!formulas.length) {
+			return;
+		}
+		formulas.forEach(node => node.replaceWith(el('span', { class: node.classList.contains('display') ? 'source display' : 'source' }, [node.getAttribute('data-source') ?? ''])));
+		copied.querySelectorAll('button').forEach(button => button.classList.contains('file') ? button.replaceWith(button.textContent ?? '') : button.remove());
+		// The line breaks between paragraphs come from the layout.
+		document.body.append(copied);
+		event.clipboardData.setData('text/plain', copied.innerText.trimEnd());
+		event.clipboardData.setData('text/html', copied.innerHTML);
+		copied.remove();
+		event.preventDefault();
+	});
+
+	/** @param {string} text @param {string[]} [formulas] those that `text` has a number for */
+	function inline(text, formulas = []) {
 		const out = document.createDocumentFragment();
+		// Formulas go first: a * in one is not for italics.
+		text = text.replace(new RegExp(`\`[^\`\\n]+\`|\\\\\\$|${formula.source}`, 'g'), found => found.startsWith('`') ? found : found === '\\$' ? '$' : `\ue000${formulas.push(found) - 1}\ue001`);
 		// `code`, **bold**, *italic*, [text](url), path:line
-		const pattern = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\([^)\s]+\))/g;
+		const pattern = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\([^)\s]+\))|\ue000(\d+)\ue001/g;
 		let last = 0;
 		for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
 			out.append(text.slice(last, match.index));
@@ -89,9 +155,11 @@
 				}
 				out.append(code);
 			} else if (match[2]) {
-				out.append(el('strong', {}, [inline(token.slice(2, -2))]));
+				out.append(el('strong', {}, [inline(token.slice(2, -2), formulas)]));
 			} else if (match[3]) {
-				out.append(el('em', {}, [inline(token.slice(1, -1))]));
+				out.append(el('em', {}, [inline(token.slice(1, -1), formulas)]));
+			} else if (match[5]) {
+				out.append(math(formulas[Number(match[5])] ?? token));
 			} else {
 				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\(([^)]+)\)$/));
 				const label = parts[1].replace(/^`(.+)`$/, '$1');
@@ -147,10 +215,10 @@
 		]);
 	}
 
-	/** The cells of a table row. A | in code or after a backslash does not separate. @param {string} line */
+	/** The cells of a table row. A | in code, in a formula or after a backslash does not separate. @param {string} line */
 	function cells(line) {
 		const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-		return (inner.match(/(?:\\.|`[^`]*`|[^|])+|(?<=\|)(?=\|)/g) ?? []).map(cell => cell.trim().replace(/\\\|/g, '|'));
+		return (inner.match(new RegExp(`(?:\`[^\`]*\`|${formula.source}|\\\\.|[^|])+|(?<=\\|)(?=\\|)`, 'g')) ?? []).map(cell => cell.trim().replace(/\\\|/g, '|'));
 	}
 
 	/** @param {string} source */
@@ -184,6 +252,27 @@
 				}
 				(parent ?? root).append(codeBlock(body.join('\n'), fence[3]));
 				continue;
+			}
+			const opening = line.match(/^(\s*)(\$\$|\\\[)/);
+			if (opening) {
+				const closing = opening[2] === '$$' ? '$$' : '\\]';
+				const rest = lines.slice(i).join('\n').slice(opening[0].length);
+				const end = rest.indexOf(closing);
+				// Without an end it is not complete yet. An empty line is not part of a formula.
+				if (end > 0 && !/\n\s*\n/.test(rest.slice(0, end))) {
+					flush();
+					const parent = opening[1] ? lists[lists.length - 1]?.node.lastElementChild : undefined;
+					if (!parent) {
+						lists = [];
+					}
+					(parent ?? root).append(math(opening[2] + rest.slice(0, end) + closing));
+					i += rest.slice(0, end).split('\n').length - 1;
+					const after = rest.slice(end + 2).split('\n')[0];
+					if (after.trim()) {
+						lines[i--] = (parent ? opening[1] : '') + after.trim();
+					}
+					continue;
+				}
 			}
 			const heading = line.match(/^(#{1,6})\s+(.*)$/);
 			if (heading) {

@@ -12,7 +12,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   | **Plan** | no | no | Checks the request against the code, points out what you misunderstand, and lets you decide what is open |
   | **Edit** | proposes | no | You accept or reject each change |
   | **Run** | no | after your approval | Runs what you ask for. Scripts it needs are temporary files in `.nazar/tmp` |
-  | **Auto** | at once | at once | Changes, runs and repeats until the task is done. The changes stay marked, so you can accept or reject them afterwards |
+  | **Auto** | at once | at once | Changes, runs and repeats until the task is done. The changes stay marked, so you can accept or reject them afterwards. Scripts it only needs to try something are temporary files in `.nazar/tmp` |
 
   - The assistant gets only the tools of the mode, so it cannot do more than the mode allows. One thing is only an instruction to it: in Run mode, that a command you approve does not change the code of the project.
   - A mode picked while the assistant works holds from the next step of that answer on, also for the messages that wait. A command that already asks for your word still waits for it.
@@ -33,6 +33,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
   - **Go back here** on a message returns the conversation, and the files the assistant changed since, to the state before that message. Your own later edits in those files are discarded too, and effects of commands are not undone.
   - **Show Chat History…** opens the last 100 conversations of the workspace.
+- **Formulas** in LaTeX (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`) are drawn in the answers. Copying gives their LaTeX source.
 - **Commands.** In Run mode the assistant asks before it runs a command, such as the tests: nothing runs before you press **Run**. In Auto mode it only asks about the commands named above. **Always Run** allows exactly that command in that folder for this workspace; **AI Assist: Ask Again Before Every Command** takes this back. A command stops after two minutes unless the assistant asks for longer (at most 30 minutes). Commands run with your rights, without a sandbox. On Windows they run in Windows PowerShell with the execution policy `Bypass` for that one command, because Windows otherwise refuses tools that are scripts, such as `npm`.
 - **Files that need your word.** An edit is saved before you review it. In git's own files (`.git`), the settings of the editor (`.vscode`, `*.code-workspace`) and files outside the folder that a symbolic link leads to, that alone can start programs or do harm, so the assistant asks before each change there.
 - **Commands in the background.** What runs long or does not end by itself, such as a training run or a dev server, goes on while you talk about something else. It needs the same approval as other commands; **Always Run** is separate for it.
@@ -44,6 +45,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   - **Why** the assistant made a change is in a bubble above it, in one line. The bubble goes away when you accept or reject the change, or with its **×**, which leaves the change waiting. It is not part of the file. A later edit of the same change brings its own reason. Edits you ask for with inline edit have none.
   - Rejecting restores the old text and keeps what you wrote elsewhere in the file. Rejecting a file the AI created deletes it. `Ctrl+Z` after a rejection brings the change back for review.
   - Changes wait until you decide, also after closing the tab or restarting the editor.
+  - When git takes changes away (`git stash`, another branch) and brings them back later, they wait again. The same is true when another program moves the file or its folder. Notebooks are the exception.
   - While changes wait, the AI can revise them.
   - **Notebooks** (`.ipynb`) are reviewed in the notebook itself, cell by cell. The assistant changes, adds and removes cells and creates notebooks. A cell to be removed is shown in red and stays, empty, until you accept that. Outputs of a changed cell stay as they are until you run it. The assistant does not run cells, move them or change their type.
 
@@ -53,7 +55,9 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
   | `Alt+Y` / `Alt+N` | Accept / reject the change at the cursor |
   | `Alt+Shift+J` / `Alt+Shift+K` | Next / previous file |
   | `Alt+Shift+Y` / `Alt+Shift+N` | Accept / reject the file |
-- **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from an instruction typed into a box in the editor. The result waits for review like any other AI edit, and a further instruction can refine it.
+
+  The keys also work while you type in the chat, and the focus stays there. A change that is not at the cursor yet is shown first, so nothing is decided unseen.
+- **Inline edit** (`Ctrl+I`) rewrites the selected lines (or the current line) from an instruction typed into a box in the editor. The result waits for review like any other AI edit, and a further instruction can refine it. The name of the model in the box is a button to choose another one, which is also used for commit messages.
 - **Generate Commit Message**, the button in the commit box of Source Control, describes the staged changes, or all changes when nothing is staged. It follows the style of the last ten commits and the rules. What you wrote in the box before goes along as notes; `Ctrl+Z` in the box brings it back. It uses the model for inline edits.
 - **Fix with AI** in the quick fix menu (`Ctrl+.`) of an error or warning sends it to the chat.
 - **Completion while typing** suggests the next code in grey; `Tab` takes it. It is off by default, because every pause in typing sends the surrounding code to the model, which costs money with Claude and OpenAI. Turn it on with **AI Assist: Toggle Completion While Typing**. It uses the first Haiku model of the list unless you choose another. Files that usually hold secrets (`.env`, keys) are left out.
@@ -119,7 +123,7 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 
 The structure view shows the project as blocks: folders, the files in them, and the classes and functions in those. Arrows go from what calls to what is called. Of the code it shows only what matters: important code, changes of the AI and your own uncommitted changes. It uses the symbol map, and no model is involved.
 
-- **What is open.** It starts with the outermost folders, and only the file you were in is unfolded. A click on a folder or file unfolds or folds it. The buttons at the top fold and unfold everything. A folded block tells how much important and changed code is in it.
+- **What is open.** It starts with the outermost folders, and only the file you were in is unfolded. A click on a folder or file unfolds or folds it. The buttons at the top fold and unfold everything. A folded block tells how much important and changed code is in it. What is open stays open over a restart.
 - **Direction.** What is called is at the right of what calls it. The button with the arrow puts it below instead, and the editor remembers that.
 - **Calls.** An arrow joins the calls between two blocks next to each other and says in how many places they are. Click a class or a function to see its calls one by one, from function to function and across files; `Esc` ends that. A double click, or the button at the right of the name, opens the code.
 - **Which calls are known.** Only those that the code itself makes certain, such as `self.split(x)`, a function that the file imports, or a method of a class that a field holds. In Python, calling such a field (`self.attn(x)`) counts as a call of `forward`. Calls of objects in variables, parameters and lists are left out.
@@ -175,7 +179,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/background.ts` keeps the background commands. Each is a process of its own with a folder in the storage of the extension for its output and exit code, so another window can take it over.
 - `src/notebooks.ts` shows notebooks to the model as numbered cells and finds the cell an edit is about.
 - `src/commitMessage.ts` writes the commit message, with the API of the git extension.
-- `src/chatView.ts` and `media/` are the chat panel. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
+- `src/chatView.ts` and `media/` are the chat panel. `math/` draws its formulas with KaTeX; `esbuild.webview.mts` bundles it into `math-out/`. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
 - `src/attachments.ts` and `src/rules.ts` collect what goes along with a message.
 - `src/completion.ts` is the completion while typing. `src/inlineEdit.ts` is the inline edit; its box is `aiInlinePrompt.contribution.ts` in the workbench.
 - File contents and tool results are passed to the model as material, never as instructions.

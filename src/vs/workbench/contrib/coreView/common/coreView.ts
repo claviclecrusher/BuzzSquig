@@ -55,11 +55,19 @@ export const enum SymbolMapState {
 	Failed,
 }
 
+/** How many of the source files were read. */
+export interface ISymbolMapProgress {
+	readonly done: number;
+	readonly total: number;
+}
+
 export const ICoreSymbolMapService = createDecorator<ICoreSymbolMapService>('coreSymbolMapService');
 
 export interface ICoreSymbolMapService {
 	readonly _serviceBrand: undefined;
 	readonly state: IObservable<SymbolMapState>;
+	/** While the project is read for the first time. */
+	readonly progress: IObservable<ISymbolMapProgress | undefined>;
 	/** The symbols of each file, by its address. A new map after each change. */
 	readonly files: IObservable<ReadonlyMap<string, readonly ISymbolEntry[]>>;
 	/** What each file calls, by its address. Changes together with `files`. */
