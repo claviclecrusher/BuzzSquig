@@ -58,6 +58,8 @@ const riskyUses: readonly RegExp[] = [
 	/\brequests\.(?:post|put|patch|delete)\(/,
 	// Writes over files; what is added at the end takes nothing away.
 	/(?<![\w.-]|\b(?:git|s3|gsutil|storage)\s+(?:-\S+\s+)*)(?:mv|cp)\s/,
+	new RegExp(`\\bln\\b${within}\\s(?:-[a-zA-Z]*f|--force\\b)`),
+	new RegExp(`\\bunzip\\b${within}\\s-[a-zA-Z]*o`),
 	new RegExp(`\\bsed\\b${within}\\s(?:-[nEersuz]*i|--in-place)`),
 	new RegExp(`\\bperl\\b${within}\\s-[pnlaw0]*i`),
 	new RegExp(`\\btee\\b(?!${within}\\s(?:-\\w*a|--append))(?!\\s+/dev/)`),
@@ -72,6 +74,7 @@ const riskyUses: readonly RegExp[] = [
 	/\bscreen\b.*\s-X\s+(?:quit|kill)\b/,
 	/\bfuser\b.*\s-\w*k/,
 	/\b(?:conda|mamba|micromamba)\b.*\s(?:env\s+remove\b|remove\b.*\s--all\b)/,
+	/\bwandb\b.*\s(?:sync|artifact\s+put)\b/,
 	/\b(?:hf|huggingface-cli)\b.*\s(?:upload|upload-large-folder|delete)\b/,
 	/\b(?:aws|gcloud|gsutil|az)\b.*[\s-]delete\b/,
 	/\b(?:drop|truncate)\s+(?:table|database|schema)\b/i,
