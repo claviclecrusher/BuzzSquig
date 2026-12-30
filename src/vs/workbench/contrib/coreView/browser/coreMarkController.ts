@@ -6,7 +6,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived } from '../../../../base/common/observable.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor, IOverlayWidget } from '../../../../editor/browser/editorBrowser.js';
@@ -15,7 +15,6 @@ import { EditorOption } from '../../../../editor/common/config/editorOptions.js'
 import { Range } from '../../../../editor/common/core/range.js';
 import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
-import { TrackedRangeStickiness } from '../../../../editor/common/model.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -25,9 +24,9 @@ import { ReviewButtons } from '../../aiReview/browser/aiReviewBar.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, ILines } from '../common/coreMarks.js';
 import { CoreViewCommandId, ctxInCoreView, ctxOnCoreMark, ICoreMarksService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
+import { SymbolPlaces, symbolPlacesOf } from './symbolPlaces.js';
 
 const shownDecoration = ModelDecorationOptions.register({ description: 'core-view-mark-shown', isWholeLine: true, className: 'core-view-mark-shown' });
-const functionDecoration = ModelDecorationOptions.register({ description: 'core-view-function', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
 
 /** The marks whose code is there, in the order in which they are gone through. */
 export function orderedMarks(marks: readonly IPlacedMark[]): (IPlacedMark & { readonly file: string })[] {
@@ -55,8 +54,7 @@ export class CoreMarkController extends Disposable implements IEditorContributio
 	}
 
 	private readonly _observable: ObservableCodeEditor;
-	/** Where the functions of the file are. They move with the text until the next symbol map comes. */
-	private _functions: readonly string[] = [];
+	private _symbols: SymbolPlaces | undefined;
 
 	constructor(
 		private readonly _editor: ICodeEditor,
@@ -77,24 +75,9 @@ export class CoreMarkController extends Disposable implements IEditorContributio
 				isEqual(mark.uri, uri) && !mark.isLost && mark.startLine <= selection.endLineNumber && selection.startLineNumber <= mark.endLine));
 		}));
 
-		const symbols = derived(this, reader => {
-			const uri = this._observable.model.read(reader)?.uri;
-			return uri && symbolMapService.files.read(reader).get(uri.toString());
-		});
 		this._register(autorun(reader => {
 			const model = this._observable.model.read(reader);
-			const functions = (symbols.read(reader) ?? []).filter(symbol => symbol.kind !== 'class' && symbol.endLine <= (model?.getLineCount() ?? 0));
-			if (!model || !functions.length) {
-				return;
-			}
-			const ids = model.deltaDecorations([], functions.map(({ startLine, endLine }) => ({ range: new Range(startLine, 1, endLine, model.getLineMaxColumn(endLine)), options: functionDecoration })));
-			this._functions = ids;
-			reader.store.add(toDisposable(() => {
-				this._functions = [];
-				if (!model.isDisposed()) {
-					model.deltaDecorations(ids, []);
-				}
-			}));
+			this._symbols = model ? reader.store.add(symbolPlacesOf(model, symbolMapService)).object : undefined;
 		}));
 
 		// The structure view and the algorithm view show nothing but such code, and say what is important in another way.
@@ -111,15 +94,7 @@ export class CoreMarkController extends Disposable implements IEditorContributio
 	/** The innermost function around the cursor. */
 	functionAtCursor(): ILines | undefined {
 		const line = this._editor.getPosition()?.lineNumber;
-		const model = this._editor.getModel();
-		if (!line || !model) {
-			return undefined;
-		}
-		return this._functions
-			.map(id => model.getDecorationRange(id))
-			.filter(range => !!range && range.startLineNumber <= line && line <= range.endLineNumber)
-			.map(range => ({ startLine: range!.startLineNumber, endLine: range!.endLineNumber }))
-			.sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
+		return line ? this._symbols?.innermostAt(line, symbol => symbol.kind !== 'class') : undefined;
 	}
 
 	private _highlight(uri: URI, store: DisposableStore): void {

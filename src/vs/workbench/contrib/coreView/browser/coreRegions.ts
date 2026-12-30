@@ -28,6 +28,7 @@ import { ILineChange, isStillUncommitted, ownChanges } from '../common/coreMarks
 import { ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
 import { CoreChanges } from './coreChanges.js';
+import { SymbolPlaces, symbolPlacesOf } from './symbolPlaces.js';
 
 /** Files with uncommitted changes beyond this number are not looked at. */
 const maxUncommittedFiles = 200;
@@ -221,11 +222,9 @@ export class CoreRegions extends Disposable {
 	private _doUpdateRegions(): void {
 		const regions: ICoreRegion[] = [];
 		const notes: ICoreNote[] = [];
-		const map = this._symbolMapService.files.get();
 		const marks = this._marksService.marks.get();
 		for (const [key, file] of this._files) {
 			if (file.model && !file.model.isDisposed()) {
-				file.setSymbols(map.get(key));
 				const review = this._reviewService.getFile(file.uri);
 				regions.push(...this._regionsOf(file, file.model, marks.filter(mark => !mark.isLost && mark.uri.toString() === key), review?.pending.get() ? review : undefined));
 			}
@@ -345,9 +344,7 @@ class CoreFile extends Disposable {
 
 	private _changes: readonly DetailedLineRangeMapping[] = [];
 	private _isUncommitted = false;
-	private _symbols: readonly ISymbolEntry[] | undefined;
-	/** Where the symbols are. They move with the text until the next map comes. */
-	private _symbolDecorations: string[] = [];
+	private _symbols: SymbolPlaces | undefined;
 	private readonly _committedReference = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _delayer = this._register(new ThrottledDelayer<void>(150));
 
@@ -358,17 +355,11 @@ class CoreFile extends Disposable {
 		@IQuickDiffService private readonly _quickDiffService: IQuickDiffService,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
 		@ICoreAcceptedService private readonly _acceptedService: ICoreAcceptedService,
+		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._load();
-	}
-
-	override dispose(): void {
-		if (this.model && !this.model.isDisposed()) {
-			this.model.deltaDecorations(this._symbolDecorations, []);
-		}
-		super.dispose();
 	}
 
 	private async _load(): Promise<void> {
@@ -386,6 +377,7 @@ class CoreFile extends Disposable {
 		}
 		this._register(reference);
 		this.model = reference.object.textEditorModel;
+		this._symbols = this._register(symbolPlacesOf(this.model, this._symbolMapService)).object;
 		this._register(this.model.onDidChangeContent(() => {
 			this._compare();
 			this._didChange();
@@ -493,36 +485,12 @@ class CoreFile extends Disposable {
 
 	// --- symbols
 
-	setSymbols(symbols: readonly ISymbolEntry[] | undefined): void {
-		if (!this.model || this._symbols === symbols) {
-			return;
-		}
-		this._symbols = symbols;
-		const last = this.model.getLineCount();
-		this._symbolDecorations = this.model.deltaDecorations(this._symbolDecorations, (symbols ?? []).map(symbol => ({
-			range: new Range(Math.min(symbol.startLine, last), 1, Math.min(symbol.endLine, last), this.model!.getLineMaxColumn(Math.min(symbol.endLine, last))),
-			options: trackingDecoration,
-		})));
-	}
-
-	private _smallestAt(line: number, isWanted: (symbol: ISymbolEntry) => boolean): ISymbolEntry | undefined {
-		let found: { symbol: ISymbolEntry; length: number } | undefined;
-		this._symbols?.forEach((symbol, index) => {
-			const range = isWanted(symbol) ? this.model?.getDecorationRange(this._symbolDecorations[index]) : undefined;
-			const length = range && range.endLineNumber - range.startLineNumber;
-			if (range && range.startLineNumber <= line && line <= range.endLineNumber && (!found || length! < found.length)) {
-				found = { symbol, length: length! };
-			}
-		});
-		return found?.symbol;
-	}
-
 	classAt(line: number): ISymbolEntry | undefined {
-		return this._smallestAt(line, symbol => symbol.kind === 'class');
+		return this._symbols?.innermostAt(line, symbol => symbol.kind === 'class')?.symbol;
 	}
 
 	symbolAt(line: number): ISymbolEntry | undefined {
-		return this._smallestAt(line, () => true);
+		return this._symbols?.innermostAt(line, () => true)?.symbol;
 	}
 }
 

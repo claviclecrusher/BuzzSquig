@@ -87,6 +87,9 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 				view.redraw();
 			}
 			this._schedule();
+		} else {
+			// Hidden code editors would still work with every key in the files they show.
+			this._views.clearAndDisposeAll();
 		}
 	}
 
