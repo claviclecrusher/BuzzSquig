@@ -654,6 +654,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the new chat', async () => (await assistant.chat()).locator('.messages .empty').isVisible());
 		const model = (await assistant.chat()).locator('.select.model select');
 		await editor.until('the chat uses its Opus model', async () => await model.inputValue() === 'connector:connector-opus', 20_000);
+		check((await model.locator('option').allInnerTexts()).filter(label => label.startsWith('cn-')).join(), 'cn-fable-5.2,cn-haiku,cn-opus-5.6', 'names of the models of the Connector');
 		await assistant.send('Write with tabs');
 		await assistant.answered('Written by the Connector.');
 		check(read('src/tabs.js'), tabbed, 'the tab is on the disk');

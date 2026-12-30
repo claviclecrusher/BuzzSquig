@@ -28,6 +28,13 @@ export interface ModelChoice {
 	readonly label: string;
 }
 
+/** A model as an OpenAI-compatible server reports it. */
+export interface ServerModel {
+	readonly id: string;
+	/** The model that `id` stands for now, such as `claude-opus-5-6`. Only the Connector reports it. */
+	readonly resolved?: string;
+}
+
 /** A resolved model with what is needed to call it. */
 export interface ModelPick extends ModelChoice {
 	/** The stored API key, if any. */
@@ -41,12 +48,28 @@ export const secretName = (provider: Provider) => `aiAssist.key.${provider}`;
 const connectorModelsName = 'aiAssist.connector.models';
 const rememberedName = (purpose: Purpose) => `aiAssist.model.${purpose}`;
 
-/** The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, else the provider and the id. */
-function modelLabel(provider: Provider, model: string): string {
-	const claude = provider === 'claude' ? /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(model) : null;
+/** The parts of the id of a Claude model: "opus" and "5.6" for `claude-opus-5-6`. */
+function claudeModel(model: string): { readonly family: string; readonly version: string } | undefined {
+	const match = /^claude-(?<family>[a-z]+)-(?<major>\d{1,2})(?:-(?<minor>\d{1,2}))?$/.exec(model);
+	if (!match?.groups) {
+		return undefined;
+	}
+	const { family, major, minor } = match.groups;
+	return { family, version: minor ? `${major}.${minor}` : major };
+}
+
+/**
+ * The name shown for a model: "Claude Opus 5.6" for `claude-opus-5-6`, "cn-opus-5.6" for the Connector's
+ * `connector-opus` that stands for it, else the provider and the id.
+ */
+function modelLabel(provider: Provider, model: string, resolved?: string): string {
+	if (provider === 'connector') {
+		const claude = claudeModel((resolved ?? '').replace(/-\d{8}$/, ''));
+		return claude ? `cn-${claude.family}-${claude.version}` : `cn-${model.replace(/^connector-/, '')}`;
+	}
+	const claude = provider === 'claude' ? claudeModel(model) : undefined;
 	if (claude) {
-		const [, family, major, minor] = claude;
-		return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+		return `Claude ${claude.family[0].toUpperCase()}${claude.family.slice(1)} ${claude.version}`;
 	}
 	return `${providerNames[provider]} · ${model}`;
 }
@@ -55,12 +78,12 @@ function modelLabel(provider: Provider, model: string): string {
 export class Settings {
 
 	/** What the Connector offers, asked for at most once a minute. */
-	private connectorModels: { readonly at: number; readonly baseUrl: string; readonly models: Promise<string[]> } | undefined;
+	private connectorModels: { readonly at: number; readonly baseUrl: string; readonly models: Promise<ServerModel[]> } | undefined;
 	private localModels: { readonly at: number; readonly baseUrl: string; readonly models: string[] } | undefined;
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
-		private readonly listServerModels: (baseUrl: string, key: string | undefined) => Promise<string[]>,
+		private readonly listServerModels: (baseUrl: string, key: string | undefined) => Promise<ServerModel[]>,
 		private readonly hasClaudeCredentials: () => Promise<boolean>,
 	) { }
 
@@ -149,7 +172,7 @@ export class Settings {
 		}
 		let models: string[] = [];
 		try {
-			models = await this.listServerModels(baseUrl, await this.key('local'));
+			models = (await this.listServerModels(baseUrl, await this.key('local'))).map(model => model.id);
 		} catch {
 			// No local server running: it offers no models. Those in use stay, or the chat would send the code to another provider.
 			const inUse = purposes.map(purpose => this.context.globalState.get<string>(rememberedName(purpose), ''));
@@ -163,14 +186,15 @@ export class Settings {
 	 * Models the Connector reports. While it does not answer, the ones it reported last stay on offer: without
 	 * them the chat would go on with a model that costs money.
 	 */
-	private async connector(): Promise<string[]> {
+	private async connector(): Promise<ServerModel[]> {
 		const baseUrl = this.connectorBaseUrl;
 		const key = await this.key('connector');
 		if (!baseUrl || !key) {
 			return [];
 		}
 		if (this.connectorModels?.baseUrl !== baseUrl || Date.now() - this.connectorModels.at >= 60_000) {
-			const known = this.context.globalState.get<string[]>(connectorModelsName, []);
+			// Earlier versions remembered the ids only.
+			const known = this.context.globalState.get<(string | ServerModel)[]>(connectorModelsName, []).map(model => typeof model === 'string' ? { id: model } : model);
 			this.connectorModels = {
 				at: Date.now(),
 				baseUrl,
@@ -198,7 +222,9 @@ export class Settings {
 			add('openai', this.configured('openai'));
 		}
 		add('local', local);
-		add('connector', connector);
+		for (const { id, resolved } of connector) {
+			out.push({ id: `connector:${id}`, provider: 'connector', model: id, label: modelLabel('connector', id, resolved) });
+		}
 		return out;
 	}
 
