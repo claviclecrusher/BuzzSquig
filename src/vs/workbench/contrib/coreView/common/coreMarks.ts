@@ -66,7 +66,7 @@ export function parseMarks(text: string, newId: () => string): ICoreMark[] {
 }
 
 /** The file comes with the project: it must not lead out of its folder. */
-function isInside(path: string): boolean {
+export function isInside(path: string): boolean {
 	return !!path && !path.startsWith('/') && !path.includes('\\') && !path.split('/').includes('..');
 }
 

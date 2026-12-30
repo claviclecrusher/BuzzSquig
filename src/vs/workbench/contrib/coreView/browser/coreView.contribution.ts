@@ -18,8 +18,8 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { ScrollType } from '../../../../editor/common/editorCommon.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
-import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { Action2, IAction2Options, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -33,16 +33,17 @@ import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializ
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { ctxAiReviewPending } from '../../aiReview/common/aiReview.js';
+import { AiReviewCommandId, ctxAiReviewPending } from '../../aiReview/common/aiReview.js';
 import { neighbourMark } from '../common/coreMarks.js';
 import { CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { ISymbolFile } from '../common/symbolMap.js';
+import { AiViewPane } from './aiViewPane.js';
 import { AlgorithmViewPane } from './algorithmViewPane.js';
 import { CoreAcceptedService } from './coreAcceptedService.js';
 import { CoreMarkController, orderedMarks, selectedLines } from './coreMarkController.js';
 import { CoreMarksService } from './coreMarksService.js';
 import { CoreSymbolMapService } from './coreSymbolMapService.js';
-import { AlgorithmViewInput, algorithmViewIcon, CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
+import { AiViewInput, aiViewIcon, AlgorithmViewInput, algorithmViewIcon, CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
 import { CoreViewPane } from './coreViewPane.js';
 
 registerSingleton(ICoreSymbolMapService, CoreSymbolMapService, InstantiationType.Delayed);
@@ -56,6 +57,10 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(AlgorithmViewPane, AlgorithmViewPane.ID, localize2('algorithmView', "Algorithm View").value),
 	[new SyncDescriptor(AlgorithmViewInput)],
+);
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(AiViewPane, AiViewPane.ID, localize2('aiView', "AI View").value),
+	[new SyncDescriptor(AiViewInput)],
 );
 
 class CoreViewSerializer implements IEditorSerializer {
@@ -74,6 +79,12 @@ class AlgorithmViewSerializer extends CoreViewSerializer {
 		return AlgorithmViewInput.instance;
 	}
 }
+class AiViewSerializer extends CoreViewSerializer {
+	override deserialize(): EditorInput {
+		return AiViewInput.instance;
+	}
+}
+Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(AiViewInput.ID, AiViewSerializer);
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(CoreViewInput.ID, CoreViewSerializer);
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(AlgorithmViewInput.ID, AlgorithmViewSerializer);
 
@@ -84,10 +95,10 @@ CommandsRegistry.registerCommand('_coreView.addMark', (accessor, uri: UriCompone
 
 // --- switching between the views
 
-type View = 'editor' | 'classes' | 'algorithms';
+type View = 'editor' | 'classes' | 'algorithms' | 'ai';
 
 function isView(editor: EditorInput | null | undefined): boolean {
-	return editor instanceof CoreViewInput || editor instanceof AlgorithmViewInput;
+	return editor instanceof CoreViewInput || editor instanceof AlgorithmViewInput || editor instanceof AiViewInput;
 }
 
 /** The code the user was at before they left the editor view. */
@@ -110,14 +121,14 @@ async function showView(accessor: ServicesAccessor, view: View): Promise<void> {
 		origin = uri && { uri, line: editor?.getPosition()?.lineNumber ?? 1 };
 	}
 	const options: ICoreViewOptions = { pinned: true, ...(origin ? { from: origin } : {}) };
-	await group.openEditor(view === 'classes' ? CoreViewInput.instance : AlgorithmViewInput.instance, options);
+	await group.openEditor(view === 'classes' ? CoreViewInput.instance : view === 'algorithms' ? AlgorithmViewInput.instance : AiViewInput.instance, options);
 }
 
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: CoreViewCommandId.Toggle,
-			title: { ...localize2('toggle', "Switch Between Editor View, Structure View and Algorithm View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Structure / Algorithm View").value },
+			title: { ...localize2('toggle', "Switch Between Editor View, Structure View, Algorithm View and AI View"), mnemonicTitle: localize2('toggleMenu', "Editor / &&Structure / Algorithm / AI View").value },
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
@@ -129,11 +140,11 @@ registerAction2(class extends Action2 {
 	}
 	override run(accessor: ServicesAccessor): Promise<void> {
 		const { activeEditor } = accessor.get(IEditorGroupsService).activeGroup;
-		return showView(accessor, activeEditor instanceof CoreViewInput ? 'algorithms' : activeEditor instanceof AlgorithmViewInput ? 'editor' : 'classes');
+		return showView(accessor, activeEditor instanceof CoreViewInput ? 'algorithms' : activeEditor instanceof AlgorithmViewInput ? 'ai' : activeEditor instanceof AiViewInput ? 'editor' : 'classes');
 	}
 });
 
-function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof localize2>, view: View, icon?: ThemeIcon, order = 0): void {
+function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof localize2>, view: View, icon?: ThemeIcon, order = 0, menus: Extract<IAction2Options['menu'], readonly object[]> = []): void {
 	registerAction2(class extends Action2 {
 		constructor() {
 			super({
@@ -141,7 +152,7 @@ function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof locali
 				title,
 				icon,
 				f1: true,
-				menu: icon ? { id: MenuId.EditorTitle, group: 'navigation', order, when: ctxCoreViewActive.negate() } : [],
+				menu: icon ? [{ id: MenuId.EditorTitle, group: 'navigation', order, when: ctxCoreViewActive.negate() }, ...menus] : [],
 			});
 		}
 		override run(accessor: ServicesAccessor): Promise<void> {
@@ -152,8 +163,9 @@ function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof locali
 registerShowView(CoreViewCommandId.ShowEditor, localize2('showEditor', "Go to Editor View"), 'editor');
 registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Structure View"), 'classes', coreViewIcon, -10);
 registerShowView(CoreViewCommandId.ShowAlgorithms, localize2('showAlgorithms', "Go to Algorithm View"), 'algorithms', algorithmViewIcon, -9);
+registerShowView(CoreViewCommandId.ShowAi, localize2('showAi', "Go to AI View"), 'ai', aiViewIcon, -8.5, [{ id: MenuId.ViewTitle, group: '1_aiView', when: ContextKeyExpr.equals('view', 'aiAssist.chat') }]);
 
-/** The structure view and the algorithm view take the place of all editors: with several groups their own is maximized as long as they are shown. */
+/** The views of the whole project take the place of all editors: with several groups their own is maximized as long as they are shown. */
 class CoreViewSwitch extends Disposable {
 
 	static readonly ID = 'workbench.contrib.coreViewSwitch';
@@ -210,6 +222,9 @@ function registerGoToChange(id: CoreViewCommandId, title: ReturnType<typeof loca
 			const pane = accessor.get(IEditorService).activeEditorPane;
 			if (pane instanceof CoreViewPane || pane instanceof AlgorithmViewPane) {
 				pane.goToChange(direction);
+			} else {
+				// The AI view shows no code: the change is shown in the editor.
+				accessor.get(ICommandService).executeCommand(direction === 'next' ? AiReviewCommandId.NextHunk : AiReviewCommandId.PreviousHunk);
 			}
 		}
 	});

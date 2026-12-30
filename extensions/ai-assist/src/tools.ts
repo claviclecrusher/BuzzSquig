@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { BackgroundCommands, describeBackground } from './background';
 import { runCommand } from './commands';
+import { Action } from './decisionLog';
 import { Mark, Marks } from './marks';
 import { ToolInput, ToolOutcome } from './model';
 import { cellOf, fileOf, findInCells, isNotebook, newNotebook, notebookText } from './notebooks';
@@ -67,6 +68,10 @@ export interface ToolCall {
 	readonly plan: string | undefined;
 	/** What a running command printed so far. */
 	onOutput(output: string): void;
+	/** Writes decisions with their reasons into the log. Returns why it cannot be done. */
+	record(reasons: readonly Record<string, string>[], decisions: readonly Record<string, string>[]): Promise<string | undefined>;
+	/** Writes down what was done for a decision in the log. */
+	act(decision: string, action: Action): Promise<void>;
 	/** Whether the user wrote something that the model gets after this call. */
 	hasMessage(): boolean;
 }
@@ -202,6 +207,7 @@ export class WorkspaceTools {
 			case 'ask_user': return { label: vscode.l10n.t("Question") };
 			case 'save_plan': return { label: vscode.l10n.t("Save the plan") };
 			case 'write_temp_file': return { label: vscode.l10n.t("Write temporary file") };
+			case 'record_decisions': return { label: Array.isArray(input.decisions) && input.decisions.length ? vscode.l10n.t("Decided: {0}", input.decisions.map(({ text }) => text).join('; ').slice(0, 300)) : vscode.l10n.t("Decision") };
 			default: return { label: name };
 		}
 	}
@@ -225,6 +231,7 @@ export class WorkspaceTools {
 			case 'ask_user': return this.askUser(input, call);
 			case 'save_plan': return this.savePlan(input, call);
 			case 'write_temp_file': return this.writeTemp(input, call);
+			case 'record_decisions': return this.recordDecisions(input, call);
 			default: return { ok: false, text: `Unknown tool: ${name}` };
 		}
 	}
@@ -408,7 +415,7 @@ export class WorkspaceTools {
 	 * Makes a change to `uri` that waits for review and that the user can go back from, after asking them where
 	 * that is needed. `describe` says what was done.
 	 */
-	private async change(uri: vscode.Uri, text: string, call: ToolCall, make: () => Promise<EditResult>, describe: (lines: { readonly startLine: number; readonly endLine: number }) => string): Promise<ToolOutcome> {
+	private async change(uri: vscode.Uri, text: string, input: ToolInput, call: ToolCall, make: () => Promise<EditResult>, describe: (lines: { readonly startLine: number; readonly endLine: number }) => string): Promise<ToolOutcome> {
 		const reason = await protectedReason(uri);
 		if (reason && !await call.approve({ kind: 'change', reason, text })) {
 			return { ok: false, text: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
@@ -427,6 +434,10 @@ export class WorkspaceTools {
 			return { ok: false, text: result.message };
 		}
 		this.lastChange = Date.now();
+		if (typeof input.decision === 'string') {
+			// The lines in a notebook are those of a cell.
+			await call.act(input.decision, { path: this.display(uri), ...(isNotebook(uri) ? {} : { line: result.startLine }) });
+		}
 		const isFirst = !call.log.edited.size;
 		call.log.edited.set(uri.toString(), uri);
 		if (isFirst) {
@@ -450,7 +461,7 @@ export class WorkspaceTools {
 		}
 		// The length in the document, where the text may use \r\n.
 		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		return this.change(uri, String(input.replace), call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)),
+		return this.change(uri, String(input.replace), input, call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)),
 			({ startLine, endLine }) => `Applied to ${this.display(document.uri)} (now lines ${startLine}-${endLine}). It waits for the user to accept or reject it.`);
 	}
 
@@ -470,7 +481,7 @@ export class WorkspaceTools {
 			}
 			content = notebook.text;
 		}
-		return this.change(uri, content, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)),
+		return this.change(uri, content, input, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)),
 			() => `Created ${this.display(uri)}. It waits for the user to accept or reject it.`);
 	}
 
@@ -484,7 +495,7 @@ export class WorkspaceTools {
 		if (after < 0 || after > notebook.cellCount) {
 			return { ok: false, text: `The notebook has ${notebook.cellCount} cells.` };
 		}
-		return this.change(uri, String(input.content), call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by, reasonOf(input)),
+		return this.change(uri, String(input.content), input, call, () => this.pending.insertCell(uri, after, input.kind === 'markdown', String(input.content), call.by, reasonOf(input)),
 			() => `Added as cell ${after + 1} of ${this.display(uri)}; the cells after it moved by one. It waits for the user to accept or reject it.`);
 	}
 
@@ -504,7 +515,7 @@ export class WorkspaceTools {
 			return { ok: false, text: `The first line of cell ${number} is another one: ${firstLine.slice(0, 200)}\nRead the notebook again.` };
 		}
 		const before = notebook.cellCount;
-		return this.change(uri, '', call, () => this.pending.removeCell(cell.document.uri, call.by, reasonOf(input)),
+		return this.change(uri, '', input, call, () => this.pending.removeCell(cell.document.uri, call.by, reasonOf(input)),
 			() => notebook.cellCount < before
 				? `Removed cell ${number} of ${this.display(uri)}; the cells after it moved up by one.`
 				: `Cell ${number} of ${this.display(uri)} is empty now and goes away when the user accepts that. The numbers of the other cells stay.`);
@@ -519,6 +530,9 @@ export class WorkspaceTools {
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
 		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label })) {
 			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
+		}
+		if (typeof input.decision === 'string') {
+			await call.act(input.decision, { command });
 		}
 		if (input.background) {
 			const { id } = await this.background.start(command, folder, label);
@@ -623,6 +637,12 @@ export class WorkspaceTools {
 		}
 		const file = await this.writeTempFile(name, String(input.content), call);
 		return { ok: true, path: file, text: `Wrote ${file}.` };
+	}
+
+	private async recordDecisions(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
+		const listOf = (value: ToolInput[string]) => Array.isArray(value) ? value as readonly Record<string, string>[] : [];
+		const problem = await call.record(listOf(input.reasons), listOf(input.decisions));
+		return problem ? { ok: false, text: problem } : { ok: true, text: 'Recorded.' };
 	}
 
 	/** The folder that has the temporary files, which is the one that commands run in. */

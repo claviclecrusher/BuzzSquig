@@ -87,6 +87,9 @@ The first message in a project creates `.nazar` in it, for what the assistant ca
 | `symbols/_overview.md` | The folders with their classes, linked to the files below | no |
 | `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
 | `symbols/summaries.json` | The code summaries, by the hash of the code | no |
+| `view/algorithm.json` | The code you marked as important, and its order | yes |
+| `view/structure.json` | The AI changes you accepted, until they are committed | no |
+| `view/ai/<date>.jsonl` | What the assistant decided and why, for the [AI view](#the-ai-view) | no |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
 
 Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay. In the same way `.nazar/core.json` becomes `.nazar/view/algorithm.json`: what the views keep is in `.nazar/view`, with a file for each view.
@@ -134,6 +137,15 @@ In the editor, the star at the top right highlights the important code and opens
 - **Up and down** (`Alt+,` and `Alt+.`; with `Ctrl` on macOS) go through the important code of the file and then on to the next file.
 - **Add** makes the selected lines important, or without a selection the whole function around the cursor.
 - **Exclude** takes the selected lines out, or without a selection the whole piece around the cursor.
+
+### The AI view
+
+The AI view shows what the assistant decided while it worked, and why: reasons at the left, decisions at the right, joined by arrows. A reason can support several decisions, and a decision can have several reasons. The blocks are grouped by your message, the newest at the top; the last two are unfolded. `Alt+Q` goes to it after the algorithm view, and it is in the menu of the AI Assist panel.
+
+- Click a block to see what it is joined to. Click a file name to open the place. Under a decision are the changes and commands that carried it out.
+- Only decisions that change the result are recorded, such as the cause of a problem, the way chosen among several, or what is left out. The reason of a single change is in the bubble next to it.
+- These are the reasons the model gives, not a trace of how it computed them. The places are those of the time of the entry; later changes to the file can move the code.
+- The log is in `.nazar/view/ai`, with a file for each day, and is left out of git. Delete a file to forget that day.
 
 ### Folders you do not trust
 

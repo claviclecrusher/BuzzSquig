@@ -175,6 +175,21 @@ const mock = await startMockServer({
 			],
 			[{ text: 'Changed.' }],
 		],
+		'Find the cause': [
+			[{
+				tool: 'record_decisions', input: {
+					reasons: [
+						{ id: 'r1', text: 'NaN appears only after step 3000', source: '' },
+						{ id: 'r2', text: 'The learning rate stays at its peak', source: 'train.py:4-6' },
+						{ id: 'r3', text: 'The gradient norm grows from 1.2 to 340', source: 'python train.py' },
+					],
+					decisions: [{ id: 'd1', text: 'The cause is the learning rate, not the attention', reasons: 'r1, r2, r3' }],
+				},
+			}],
+			[{ tool: 'record_decisions', input: { reasons: [], decisions: [{ id: 'd2', text: 'Halve the warmup', reasons: 'r2, r3' }] } }],
+			[{ tool: 'propose_edit', input: { path: 'train.py', find: 'warmup = 100', replace: 'warmup = 50', reason: 'The rate peaks too late', decision: 'd2' } }],
+			[{ text: 'Found.' }],
+		],
 		'Mark the important code': [
 			[
 				{ tool: 'mark_important', input: { path: 'model.py', start_line: attention, end_line: attention + 2, note: 'Attention score' } },
@@ -205,8 +220,9 @@ if (isRemote) {
 } else {
 	await editor.until('files of the folder', async () => await page.locator('.explorer-folders-view .monaco-list-row').count() > 0);
 }
-const core = page.locator('.core-view:not(.algorithm-view)');
+const core = page.locator('.core-view:not(.algorithm-view, .ai-view)');
 const algorithms = page.locator('.algorithm-view');
+const ai = page.locator('.ai-view');
 const block = (name: string) => core.locator('.core-block').filter({ has: page.locator('.core-block-header .name', { hasText: new RegExp(`^${name.replace('.', '\\.')}$`) }) });
 const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Functions of ${file}"]`);
 const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
@@ -265,6 +281,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await picture('1-start');
 		await page.keyboard.press('Alt+KeyQ');
 		await algorithms.waitFor();
+		await page.keyboard.press('Alt+KeyQ');
+		await ai.waitFor();
 		await page.keyboard.press('Alt+KeyQ');
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('the cursor is where it was', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class Block')}`), soon);
@@ -511,9 +529,9 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('and on with the keyboard', async () => await places() === [third, first, second].join(), soon);
 		await editor.until('the order is saved', async () => JSON.stringify(orders()) === '[1,2,0]', soon);
 		await picture('9-order');
-		await page.keyboard.press('Alt+KeyQ');
-		await page.keyboard.press('Alt+KeyQ');
-		await page.keyboard.press('Alt+KeyQ');
+		for (let i = 0; i < 4; i++) {
+			await page.keyboard.press('Alt+KeyQ');
+		}
 		await editor.until('and stays', async () => await places() === [third, first, second].join(), soon);
 		await algorithms.getByRole('button', { name: 'Show the important code by file' }).click();
 		await page.locator('.monaco-dialog-box').getByRole('button', { name: 'Order by File' }).click();
@@ -530,8 +548,30 @@ const steps: Record<string, () => Promise<void>> = {
 		await region.locator('.star').click();
 		await editor.until('no longer important', async () => await algorithms.locator('.core-region').count() === 2, soon);
 		await page.keyboard.press('Alt+KeyQ');
+		await page.keyboard.press('Alt+KeyQ');
 		await page.locator('.core-marks-bar').getByRole('button', { name: 'Close' }).click();
 		await editor.until('the highlighting is off', async () => await page.locator('.core-marks-bar, .core-view-mark-shown').count() === 0, soon);
+	},
+	async 'the AI view shows decisions and their reasons'() {
+		await page.keyboard.press('Alt+KeyQ');
+		await page.keyboard.press('Alt+KeyQ');
+		await page.keyboard.press('Alt+KeyQ');
+		await editor.until('nothing yet', async () => (await ai.locator('.core-view-message').innerText()).startsWith('No decisions yet'), soon);
+		await send('Find the cause');
+		const blocks = (kind: string) => ai.locator(`.ai-view-block.${kind} .ai-view-text`).allInnerTexts();
+		await editor.until('what was done for it', async () => await ai.locator('.decision .ai-view-link').allInnerTexts().then(String) === 'train.py:5', 2 * soon);
+		check([await blocks('decision'), (await blocks('reason')).length], [['Halve the warmup', 'The cause is the learning rate, not the attention'], 3], 'the newest first, each reason once');
+		check(await ai.locator('.ai-view-graph g').count(), 5, 'an arrow from each reason to each of its decisions');
+		await ai.locator('.ai-view-block.decision').first().locator('.ai-view-text').click();
+		check([await ai.locator('g.is-related').count(), await ai.locator('.reason.is-related').count()], [2, 2], 'its reasons stand out');
+		await picture('10-ai-view');
+		check(git('status', '--porcelain', '-uall').includes('view/ai'), false, 'not offered to git');
+		await ai.locator('.ai-view-request-head').click();
+		await editor.until('folded', async () => await ai.locator('.ai-view-block').count() === 0, soon);
+		await page.keyboard.press('Enter');
+		await editor.until('and unfolded with the keyboard', async () => await ai.locator('.ai-view-block').count() === 5, soon);
+		await ai.locator('.decision .ai-view-link').click();
+		await editor.until('the changed line', async () => (await page.locator('.tab.active').innerText()).includes('train.py') && (await page.locator('.statusbar').innerText()).includes('Ln 5,'), soon);
 	},
 	async 'takes the place of all editor groups'() {
 		await page.keyboard.press('Control+Backslash');
@@ -543,7 +583,9 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('the algorithm view as well', async () => Math.abs(await width('.algorithm-view') - await width('.part.editor')) < 4, soon);
 		await page.keyboard.press('Alt+KeyQ');
-		await editor.until('both are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
+		await editor.until('and the AI view', async () => Math.abs(await width('.ai-view') - await width('.part.editor')) < 4, soon);
+		await page.keyboard.press('Alt+KeyQ');
+		await editor.until('all are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
 	},
 };
 

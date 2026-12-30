@@ -15,7 +15,7 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 
-/** What the structure view and the algorithm view have in common: a bar over a part that scrolls, with code editors that are only there while they are visible. */
+/** What the views of the whole project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
 export abstract class ProjectViewPane<TView extends IDisposable> extends EditorPane {
 
 	protected _root!: HTMLElement;
@@ -45,9 +45,6 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 	) {
 		super(id, group, telemetryService, themeService, storageService);
 	}
-
-	/** Goes to the next or previous AI change. */
-	abstract goToChange(direction: 'next' | 'previous'): void;
 
 	/** Computes from the data where everything is. */
 	protected abstract _update(): void;

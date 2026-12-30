@@ -112,7 +112,7 @@ async function claudeEdit() {
 		thinking: { type: 'adaptive', display: 'updates' },
 		rules: ['AGENTS.md', '.cursor/rules/always.mdc'],
 		progressReturned: 'I look at the file first.',
-		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'check_command:true'],
+		tools: ['list_files:true', 'read_file:true', 'search:true', 'find_symbols:true', 'get_problems:true', 'propose_edit:true', 'create_file:true', 'insert_cell:true', 'delete_cell:true', 'mark_important:true', 'check_command:true', 'record_decisions:true'],
 		workspaceListed: true,
 		userTurn: true,
 		results: [
@@ -637,7 +637,7 @@ async function localSearch() {
 		results,
 	}, {
 		rounds: 3,
-		tools: ['list_files', 'read_file', 'search', 'find_symbols', 'get_problems', 'mark', 'mark_important', 'check_command'],
+		tools: ['list_files', 'read_file', 'search', 'find_symbols', 'get_problems', 'mark', 'mark_important', 'check_command', 'record_decisions'],
 		system: 'system',
 		userTurn: true,
 		results: [
@@ -735,7 +735,7 @@ async function planMode() {
 		sneaky: await exists(file('sneaky.js')),
 		status: status.includes('.nazar/tmp'),
 	}, {
-		tools: ['ask_user', 'save_plan', 'check_command'],
+		tools: ['ask_user', 'save_plan', 'check_command', 'record_decisions'],
 		answers: ['The user\'s answer: Hi', 'The user\'s answer: Only my friends', 'Invalid input: "options" must be a list of objects with the texts "label", "detail"', unknown('create_file')],
 		saved: [`Saved as ${plan}.`, `Saved as ${plan}.`, `Saved as ${second}.`],
 		name: true,
