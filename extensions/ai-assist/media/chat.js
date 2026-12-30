@@ -526,8 +526,12 @@
 				node.append(el('div', { class: 'chips' }, message.references.map((/** @type {any} */ reference) => el('span', { class: 'attached' }, [referenceLabel(reference)]))));
 			}
 			node.append(el('div', { class: 'text' }, [message.content]));
-			if (message.rules?.length) {
-				node.append(el('div', { class: 'rules', title: 'The assistant follows what these files say about working on the project' }, [el('span', { class: 'label' }, ['Rules']), ...message.rules.map((/** @type {string} */ path) => fileLink(path))]));
+			if (message.rules?.length || message.globalRules) {
+				node.append(el('div', { class: 'rules', title: 'The assistant follows these rules' }, [
+					el('span', { class: 'label' }, ['Rules']),
+					...(message.rules ?? []).map((/** @type {string} */ path) => fileLink(path)),
+					...(message.globalRules ? [messageButton({ type: 'command', command: 'aiAssist.openGlobalRules' }, { class: 'file', title: 'Open the setting' }, ['Global rules'])] : []),
+				]));
 			}
 			const meta = el('div', { class: 'meta' });
 			if (message.mode && message.mode !== 'edit') {

@@ -4,12 +4,30 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { hasLink } from './protectedFiles';
+import { exists } from './tempFiles';
 
-// Files in which a project tells its assistants how to work on it.
+// What the user wants the assistant to keep to: the files in which a project says how to work on it, and
+// the setting with the rules for all projects.
 
-const ruleFiles = ['AGENTS.md', 'CLAUDE.md', '.cursorrules'];
+/** The rules file of this editor. It goes before the files that are for other tools too. */
+const ownFile = '.nazar/rules.md';
+const ruleFiles = [ownFile, 'AGENTS.md', 'CLAUDE.md', '.cursorrules'];
 const ruleFolder = '.cursor/rules';
-/** Longest text taken from one file. */
+/** What a new rules file says. Comments are not sent, so it has no rules yet. */
+const newFile = `<!--
+Rules for AI Assist in this project only, for example:
+
+- Write comments in Korean.
+- Do not change the files in data/.
+
+Write them below this comment. AI Assist follows them in the chat and in commit messages.
+They come before AGENTS.md, CLAUDE.md and the global rules in the settings.
+Comments like this one are not sent.
+-->
+
+`;
+/** Longest text taken from one file or from the setting. */
 const maxLength = 40_000;
 
 async function read(uri: vscode.Uri): Promise<string | undefined> {
@@ -26,8 +44,22 @@ function alwaysApplies(text: string): boolean {
 	return header === undefined || /^alwaysApply:\s*true\s*$/m.test(header);
 }
 
-/** The project rules of `folders` as the model gets them, or undefined when there are none. `display` names a file. */
-export async function projectRules(folders: readonly vscode.WorkspaceFolder[], display: (uri: vscode.Uri) => string): Promise<{ readonly text: string; readonly files: readonly string[] } | undefined> {
+function shorten(text: string, rest: string): string {
+	return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off${rest}]` : text;
+}
+
+/** The rules that go along with a request. */
+export interface Rules {
+	/** As the model gets them. */
+	readonly text: string;
+	/** The files with project rules, those that come first on a conflict first. */
+	readonly files: readonly string[];
+	/** Whether there are global rules. */
+	readonly global: boolean;
+}
+
+/** The project rules of `folders` and the global rules, or undefined when there are none. `display` names a file. */
+export async function readRules(folders: readonly vscode.WorkspaceFolder[], globalRules: string, display: (uri: vscode.Uri) => string): Promise<Rules | undefined> {
 	const found = new Map<string /* text */, string /* path */>();
 	for (const folder of folders) {
 		const uris = ruleFiles.map(name => vscode.Uri.joinPath(folder.uri, name));
@@ -37,18 +69,44 @@ export async function projectRules(folders: readonly vscode.WorkspaceFolder[], d
 		} catch {
 			// No such folder.
 		}
-		for (const [index, text] of (await Promise.all(uris.map(read))).entries()) {
+		const [own, ...others] = await Promise.all(uris.map(read));
+		for (const [index, text] of [own?.replace(/<!--[\s\S]*?-->/g, ''), ...others].entries()) {
 			// Projects often keep the same text under two names.
-			if (text?.trim() && alwaysApplies(text) && !found.has(text.trim())) {
+			if (text?.trim() && (!index || alwaysApplies(text)) && !found.has(text.trim())) {
 				found.set(text.trim(), display(uris[index]));
 			}
 		}
 	}
-	if (!found.size) {
+	if (!found.size && !globalRules) {
 		return undefined;
 	}
 	return {
-		text: [...found].map(([text, path]) => `<rules file="${path}">\n${text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off; read the file for the rest]` : text}\n</rules>`).join('\n'),
+		text: [
+			...[...found].map(([text, path]) => `<rules file="${path}">\n${shorten(text, '; read the file for the rest')}\n</rules>`),
+			...(globalRules ? [`<global_rules>\n${shorten(globalRules, '')}\n</global_rules>`] : []),
+		].join('\n'),
 		files: [...found.values()],
+		global: !!globalRules,
 	};
+}
+
+/** Opens the rules file of the project, and makes it first when there is none. */
+export async function openProjectRules(): Promise<void> {
+	const folders = vscode.workspace.workspaceFolders ?? [];
+	if (!folders.length) {
+		vscode.window.showInformationMessage(vscode.l10n.t("Open a folder first. Project rules are saved in it."));
+		return;
+	}
+	const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({ placeHolder: vscode.l10n.t("The project whose rules you want to edit") });
+	if (!folder) {
+		return;
+	}
+	const uri = vscode.Uri.joinPath(folder.uri, ownFile);
+	if (!await exists(uri)) {
+		if (await hasLink(folder.uri, ownFile)) {
+			throw new Error(vscode.l10n.t("{0} cannot be made: it leads elsewhere through a symbolic link.", ownFile));
+		}
+		await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(newFile));
+	}
+	await vscode.window.showTextDocument(uri);
 }

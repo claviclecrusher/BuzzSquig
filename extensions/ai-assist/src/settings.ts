@@ -99,6 +99,11 @@ export class Settings {
 		return Math.max(1, this.config.get<number>('chat.maxToolRounds', 30));
 	}
 
+	/** What the user wants in all projects. */
+	get globalRules(): string {
+		return this.config.get<string>('rules', '').trim();
+	}
+
 	get completionEnabled(): boolean {
 		return this.config.get<boolean>('completion.enabled', false);
 	}
