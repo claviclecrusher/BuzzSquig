@@ -354,6 +354,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	async acceptHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping): Promise<boolean> {
 		return await this._decide(file.uri, async tracked => {
+			// What is accepted must not come back as a lost change when the file is saved.
+			this._bringBack(tracked);
 			const accepted = linesOf(tracked, [hunk]);
 			if (!tracked.acceptHunk(hunk)) {
 				return false;
@@ -380,6 +382,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	async acceptFile(uri: URI): Promise<void> {
 		await this._decide(uri, async file => {
+			this._bringBack(file);
 			const accepted = linesOf(file, file.hunks.get());
 			file.acceptAll();
 			this._onDidAccept.fire({ uri: file.uri, changes: accepted });
@@ -675,34 +678,43 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		this._saveScheduler.schedule();
 	}
 
+	private _lostOf(uri: URI): IStoredFile[] {
+		return this._lost.filter(entry => isEqual(URI.revive(entry.uri), uri));
+	}
+
+	/** Makes the lost changes that are in the text of `file` again wait for review. Those that the AI made again wait already. */
+	private _bringBack(file: AiReviewFile): void {
+		for (const entry of this._lostOf(file.uri).reverse()) {
+			const edit = StringEdit.fromJson(entry.edit!);
+			const before = { reviewed: { text: edit.apply(entry.original), original: entry.original, edit, isNew: entry.isNew }, reasons: entry.reasons ?? [] };
+			const wasPending = file.pending.get();
+			const rest = file.bringBack(before);
+			if (rest?.reviewed === before.reviewed) {
+				continue;
+			}
+			if (!wasPending) {
+				file.by = entry.by;
+			}
+			if (entry.isEdited) {
+				file.markEdited();
+			}
+			this._lost = this._lost.flatMap(other => other !== entry ? [other] : rest ? [{ ...entry, original: rest.reviewed.original, edit: rest.reviewed.edit.toJson() }] : []);
+			this._saveScheduler.schedule();
+		}
+	}
+
 	/** Makes the lost changes that are in the file `uri` again wait for review. */
 	private async _comeBack(uri: URI): Promise<void> {
 		try {
 			await this._work(uri, async () => {
-				const lost = this._lost.filter(entry => isEqual(URI.revive(entry.uri), uri));
+				const lost = this._lostOf(uri);
 				if (!lost.length || !await this._exists(uri)) {
 					return;
 				}
 				const { file } = await this._track(uri, lost[lost.length - 1].by);
 				// The text of an open file can still be the one from before. One with unsaved changes stays as it is.
 				await this._textFileService.files.resolve(uri, { reload: { async: false } });
-				for (const entry of lost.reverse()) {
-					const edit = StringEdit.fromJson(entry.edit!);
-					const before = { reviewed: { text: edit.apply(entry.original), original: entry.original, edit, isNew: entry.isNew }, reasons: entry.reasons ?? [] };
-					const wasPending = file.pending.get();
-					const rest = file.bringBack(before);
-					if (rest?.reviewed === before.reviewed) {
-						continue;
-					}
-					if (!wasPending) {
-						file.by = entry.by;
-					}
-					if (entry.isEdited) {
-						file.markEdited();
-					}
-					this._lost = this._lost.flatMap(other => other !== entry ? [other] : rest ? [{ ...entry, original: rest.reviewed.original, edit: rest.reviewed.edit.toJson() }] : []);
-					this._saveScheduler.schedule();
-				}
+				this._bringBack(file);
 				await file.settled();
 			});
 		} catch (error) {

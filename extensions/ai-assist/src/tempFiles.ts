@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { hasLink, protectedReason } from './protectedFiles';
 
@@ -13,8 +14,8 @@ export const tempFolder = '.nazar/tmp';
 const logFolder = '.nazar/view/ai';
 
 /** Writes `text` to `relative`, a path from `tempPath`, in the temporary folder of `folder`. */
-export function writeTempFile(folder: vscode.Uri, relative: string, text: string): Promise<void> {
-	return writeIgnored(folder, tempFolder, relative, text);
+export async function writeTempFile(folder: vscode.Uri, relative: string, text: string): Promise<void> {
+	await vscode.workspace.fs.writeFile(await ignoredFile(folder, tempFolder, relative), new TextEncoder().encode(text));
 }
 
 let appending: Promise<void> = Promise.resolve();
@@ -22,24 +23,27 @@ let appending: Promise<void> = Promise.resolve();
 /** Adds `text` to the end of the file `name` of the log of decisions, one call after the other. */
 export function appendToLog(folder: vscode.Uri, name: string, text: string): Promise<void> {
 	const result = appending.then(async () => {
-		const uri = vscode.Uri.joinPath(folder, logFolder, name);
+		const uri = await ignoredFile(folder, logFolder, name);
+		if (uri.scheme === 'file') {
+			// Another window can write to the same file.
+			return fs.promises.appendFile(uri.fsPath, text);
+		}
 		const before = await exists(uri) ? new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)) : '';
-		await writeIgnored(folder, logFolder, name, before + text);
+		return vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(before + text));
 	});
 	appending = result.catch(() => { });
 	return result;
 }
 
-/** Writes a file into `own`, a folder in `folder` that git leaves out. */
-async function writeIgnored(folder: vscode.Uri, own: string, relative: string, text: string): Promise<void> {
-	const encoder = new TextEncoder();
+/** The place of a file in `own`, a folder in `folder` that git leaves out, ready to be written to. */
+async function ignoredFile(folder: vscode.Uri, own: string, relative: string): Promise<vscode.Uri> {
 	const ignore = vscode.Uri.joinPath(folder, own, '.gitignore');
 	if (!await exists(ignore)) {
 		await checkPlace(folder, `${own}/.gitignore`);
-		await vscode.workspace.fs.writeFile(ignore, encoder.encode('*\n'));
+		await vscode.workspace.fs.writeFile(ignore, new TextEncoder().encode('*\n'));
 	}
 	await checkPlace(folder, `${own}/${relative}`);
-	await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder, own, relative), encoder.encode(text));
+	return vscode.Uri.joinPath(folder, own, relative);
 }
 
 /** Throws when what is written there would arrive in another place, such as the code of the project. */

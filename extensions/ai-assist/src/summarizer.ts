@@ -123,6 +123,7 @@ export class Summarizer implements vscode.Disposable {
 		this.isRunning = true;
 		const names = [...this.changed];
 		this.changed.clear();
+		let failed: readonly string[] = [];
 		try {
 			const items = (await this.symbols.unsummarized(names)).filter(({ store, part }) => store.size && store.isOutdated(part, this.settings.summaryChangedPart));
 			this.symbols.summariesChanged();
@@ -133,12 +134,15 @@ export class Summarizer implements vscode.Disposable {
 					this.write(await this.settings.resolveSummaryModel(), items, this.automatic.token));
 			}
 		} catch (error) {
+			failed = names;
 			if (!isCancellation(error)) {
 				vscode.window.showWarningMessage(vscode.l10n.t("The code summaries could not be updated: {0}", friendly(error)));
 			}
 		} finally {
 			this.isRunning = false;
 			this.schedule();
+			// With the next change, not at once: the model may be out of reach for long.
+			failed.forEach(name => this.changed.add(name));
 		}
 	}
 
