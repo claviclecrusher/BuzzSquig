@@ -197,9 +197,8 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		this._blocks = [];
 		// The code editors are kept and get their new places in `_render`.
 		reset(this._content);
-		const isUnlinked = ({ isChecked, isChanged, blocks }: IComparedRule) => isChecked && !isChanged && !blocks.length;
-		const linked = rules.filter(rule => !isUnlinked(rule));
-		const unlinked = rules.filter(isUnlinked);
+		const linked = rules.filter(rule => !isWithoutCode(rule));
+		const unlinked = rules.filter(isWithoutCode);
 		if (linked.length) {
 			const heads = append(this._content, $('.comparison-heads'));
 			append(heads, $('span')).textContent = localize('rules', "Rules");
@@ -252,7 +251,9 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 
 		const blocks = append(section, $('.comparison-blocks'));
 		if (!rule.blocks.length) {
-			append(blocks, $('.comparison-empty')).textContent = rule.isChanged ? localize('ruleChanged', "The rule changed after the check.") : localize('notChecked', "Not checked yet.");
+			const node = append(blocks, $('.comparison-empty', { tabindex: '-1' }));
+			this._blocks.push({ state: 'check', node });
+			node.textContent = rule.isChanged ? localize('ruleChanged', "The rule changed after the check.") : localize('notChecked', "Not checked yet.");
 		}
 		for (const block of rule.blocks) {
 			this._addBlock(blocks, block);
@@ -339,12 +340,15 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowComparison, this._commandService, store, this._hoverService);
 		const progress = this._comparisonService.progress.get();
 		append(this._toolbar, $('span.core-view-hint')).textContent = rules.length === 1 ? localize('oneRule', "1 rule") : localize('ruleCount', "{0} rules", rules.length);
-		const blocks = rules.flatMap(({ blocks }) => blocks);
+		// A rule without blocks is one thing to check itself, unless it was found to have no code.
+		const found = rules.flatMap((rule): RuleState[] => rule.blocks.length || isWithoutCode(rule) ? rule.blocks.map(({ state }) => state) : ['check']);
 		for (const state of states) {
-			const count = blocks.filter(block => block.state === state).length;
+			const count = found.filter(other => other === state).length;
 			if (count) {
-				const button = addButton(this._toolbar, `text.comparison-count.is-${state}`, `${stateLabels[state]} ${count}`, localize('goToNext', "Go to the next block: {0}", stateLabels[state]), () => this._goTo(state), store, this._hoverService);
+				const button = addButton(this._toolbar, `text.comparison-count.is-${state}`, stateLabels[state], localize('goToNext', "Go to the next block: {0}", stateLabels[state]), () => this._goTo(state), store, this._hoverService);
 				button.prepend(renderIcon(stateIcons[state]));
+				append(button, $('span')).textContent = String(count);
+				button.setAttribute('aria-label', localize('goToNextOf', "Go to the next block: {0} ({1})", stateLabels[state], count));
 			}
 		}
 		append(this._toolbar, $('.core-view-space'));
@@ -444,4 +448,9 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 			view.update(region);
 		}
 	}
+}
+
+/** Whether the check found that a rule is not about the code. */
+function isWithoutCode({ isChecked, isChanged, blocks }: IComparedRule): boolean {
+	return isChecked && !isChanged && !blocks.length;
 }
