@@ -189,31 +189,51 @@ export function parseMachineArch(stdout: string): Architecture {
     }
 }
 
-export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: RemotePlatform | undefined, logger: ILogger): Promise<DetectedPlatform> {
-    let detectedPlatform: Platform;
-    let detectedShell: Shell = 'bash';
+/**
+ * Runs `echo` with values between marks, and returns them. Login files such as `.bashrc` can print something too,
+ * which is before the marks. Without the marks in the answer, as when the shell reports an error, returns nothing.
+ */
+async function echoValues(conn: Pick<SSHClient, 'exec'>, ...values: string[]): Promise<{ values: string[] | undefined; stdout: string; stderr: string }> {
+    const { stdout, stderr } = await conn.exec(`echo "nazar==${values.join('~')}==nazar"`);
+    const found = /nazar==(?<values>.*?)==nazar/.exec(stdout.replace(/\r?\n/g, ' '))?.groups?.values.split('~').map(value => value.trim());
+    return { values: found?.length === values.length ? found : undefined, stdout, stderr };
+}
 
-    // detect platform and shell for windows
-    if (!platform || platform === 'windows') {
-        const { stdout } = await conn.exec('echo %COMSPEC%~$PSHOME');
-        const [comspec, pshome = ''] = stdout.replace(/\r?\n/g, ' ').trim().split('~');
+export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: RemotePlatform | undefined, logger: ILogger): Promise<DetectedPlatform> {
+    let detectedPlatform: Platform | undefined;
+    let detectedShell: Shell = 'bash';
+    let machine: string | undefined;
+
+    // Everything at once, which the usual shells of Linux and macOS understand. Each command is a round trip or two.
+    if (!platform) {
+        const [comspec, pshome, kernel, arch] = (await echoValues(conn, '%COMSPEC%', '$PSHOME', '$(uname -s)', '$(uname -m)')).values ?? [];
+        if (comspec === '%COMSPEC%' && !pshome && kernel && arch) {
+            detectedPlatform = parseKernelName(kernel);
+            machine = arch;
+        }
+    }
+
+    // One after the other: Windows, and shells that did not understand the command above
+    if (detectedPlatform) {
+        // known
+    } else if (!platform || platform === 'windows') {
+        const [comspec, pshome] = (await echoValues(conn, '%COMSPEC%', '$PSHOME')).values ?? [];
 
         if (comspec && comspec !== '%COMSPEC%') {
             detectedPlatform = 'windows';
             detectedShell = 'cmd';
         } else if (pshome) {
             detectedShell = 'powershell';
-            detectedPlatform ||= /^[A-Za-z]:\\/.test(pshome) ? 'windows' : 'linux';
+            detectedPlatform = /^[A-Za-z]:\\/.test(pshome) ? 'windows' : 'linux';
         } else if (!platform) {
-            const result = await conn.exec('echo "==$(uname -s)=="');
-            const uname = /==\s*(.+?)\s*==/.exec(result.stdout);
+            const { values, stdout, stderr } = await echoValues(conn, '$(uname -s)');
 
-            if (uname) {
-                detectedPlatform = parseKernelName(uname[1].trim());
-            } else if (result.stderr) {
-                throw new ServerInstallError(`Cannot execute "uname -s", yields: ${result.stderr}`);
+            if (values?.[0]) {
+                detectedPlatform = parseKernelName(values[0]);
+            } else if (stderr) {
+                throw new ServerInstallError(`Cannot execute "uname -s", yields: ${stderr}`);
             } else {
-                throw new ServerInstallError(`Platform not found: ${result.stdout}`);
+                throw new ServerInstallError(`Platform not found: ${stdout}`);
             }
         } else {
             detectedPlatform = 'windows';
@@ -230,16 +250,17 @@ export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: Re
 
     if (detectedPlatform === 'windows') {
         detectedArch = 'x64';
+    } else if (machine) {
+        detectedArch = parseMachineArch(machine);
     } else {
-        const result = await conn.exec('echo "==$(uname -m)=="');
-        const uname = /==\s*(.+?)\s*==/.exec(result.stdout);
+        const { values, stdout, stderr } = await echoValues(conn, '$(uname -m)');
 
-        if (uname) {
-            detectedArch = parseMachineArch(uname[1].trim());
-        } else if (result.stderr) {
-            throw new ServerInstallError(`Cannot execute "uname -m", yields: ${result.stderr}`);
+        if (values?.[0]) {
+            detectedArch = parseMachineArch(values[0]);
+        } else if (stderr) {
+            throw new ServerInstallError(`Cannot execute "uname -m", yields: ${stderr}`);
         } else {
-            throw new ServerInstallError(`Architecture not found: ${result.stdout}`);
+            throw new ServerInstallError(`Architecture not found: ${stdout}`);
         }
     }
 

@@ -1,0 +1,55 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import assert from 'assert';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { connected, parseAiLog } from '../../common/aiLog.js';
+
+suite('AI log', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const time = '2026-12-30T08:00:00.000Z';
+	const log = (...entries: object[]) => parseAiLog(entries.map(entry => JSON.stringify({ time, ...entry })).join('\n'));
+
+	test('decisions with reasons and actions, the newest first', () => {
+		const requests = log(
+			{ kind: 'request', id: 'a', mode: 'auto', text: 'Fix it' },
+			{ kind: 'decisions', request: 'a', reasons: [{ id: 'r1', text: 'A' }, { id: 'r2', text: 'B', source: 'a.py:3', path: 'a.py', line: 3 }], decisions: [{ id: 'd1', text: 'X', reasons: ['r1', 'r2'] }] },
+			{ kind: 'decisions', request: 'a', reasons: [], decisions: [{ id: 'd2', text: 'Y', reasons: ['r2'] }] },
+			{ kind: 'action', request: 'a', decision: 'd2', path: 'a.py', line: 3 },
+			{ kind: 'action', request: 'a', decision: 'd2', path: 'a.py', line: 3 },
+			{ kind: 'action', request: 'a', decision: 'd2', command: 'pytest' },
+			{ kind: 'request', id: 'b', mode: 'ask', text: 'Why' },
+		);
+		const at = Date.parse(time);
+		assert.deepStrictEqual(requests, [
+			{ id: 'b', time: at, mode: 'ask', text: 'Why', decisions: [], reasons: [] },
+			{
+				id: 'a', time: at, mode: 'auto', text: 'Fix it',
+				decisions: [
+					{ id: 'd2', text: 'Y', time: at, reasons: ['r2'], actions: [{ place: { path: 'a.py', line: 3 } }, { command: 'pytest' }] },
+					{ id: 'd1', text: 'X', time: at, reasons: ['r1', 'r2'], actions: [] },
+				],
+				reasons: [{ id: 'r2', text: 'B', source: 'a.py:3', place: { path: 'a.py', line: 3 } }, { id: 'r1', text: 'A' }],
+			},
+		]);
+		assert.deepStrictEqual([connected(requests[1], 'reason', 'r2'), connected(requests[1], 'decision', 'd1')], [
+			{ reasons: new Set(['r2']), decisions: new Set(['d2', 'd1']) },
+			{ reasons: new Set(['r1', 'r2']), decisions: new Set(['d1']) },
+		]);
+	});
+
+	test('leaves out what is damaged or leads out of the project', () => {
+		const [request, ...others] = [
+			...log(
+				{ kind: 'decisions', request: 'x', reasons: [], decisions: [] },
+				{ kind: 'request', id: 'a', text: 'Fix it' },
+				{ kind: 'decisions', request: 'a', reasons: [null, { id: 'r1' }, { id: 'r2', text: 'B', path: '../secret', line: 1 }], decisions: [{ id: 'd1', text: 'X' }] },
+				{ kind: 'action', request: 'a', decision: 'd1', path: '/etc/passwd' },
+			),
+			...parseAiLog(`null\n{"kind":"request","id":"b"\n[]\n${JSON.stringify({ kind: 'request', id: 'c', text: 'x', time: 'never' })}`),
+		];
+		assert.deepStrictEqual({ others, reasons: request.reasons, decisions: request.decisions.map(({ reasons, actions }) => ({ reasons, actions })) }, { others: [], reasons: [{ id: 'r2', text: 'B' }], decisions: [{ reasons: [], actions: [] }] });
+	});
+});

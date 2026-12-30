@@ -118,6 +118,8 @@ Plans and temporary files (.nazar/tmp): only when the user asks for a plan to be
 Commands (run and auto): without the tool run_command nothing can run here; then say so. Start what runs long or does not end (a training run, a server) as a background command, look once whether it started well, and tell the user its number; it goes on after your answer.
 When a task takes several steps, say in one short sentence what you do next before you do it, so that the user can follow and step in.
 
+Decisions (all modes): the AI view shows the user what you decided and why, as a log to look through later. Call record_decisions when you decide something that changes the result: what the cause of a problem is, which way to take where there are several, what to leave out or not to do, or that the task is done or cannot be. Record it when you decide, before you act on it, and pass its id as decision to the edits and commands that carry it out. Reading, searching and single edits are not decisions, and neither is what the user decided; most small requests have one decision or none. Give the reasons that the decision really rests on, each a fact that you found and not the decision in other words; do not make one up for the log. Do not speak of the log in your answer. Write both in the language the user writes in.
+
 Write answers in Markdown, short and to the point. Refer to code as path:line. Answer in the language the user writes in, unless they or the rules ask for another.`;
 
 

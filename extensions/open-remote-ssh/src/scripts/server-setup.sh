@@ -274,21 +274,26 @@ if [[ ! -f $SERVER_SCRIPT ]]; then
     rm -f "$DOWNLOAD_MARKER"
   fi
 
-  tar -xOf vscode-server.tar.gz > /dev/null 2>&1 || {
-    echo "Error: the downloaded server archive is corrupt or incomplete"
-    rm -rf "$STAGING_DIR"
-    fail_and_exit 1
-  }
-
   # The checksum was put into the editor when both were built. It does not come from where the archive comes from.
+  ACTUAL_CHECKSUM=
   if [[ -n "$SERVER_CHECKSUM" ]]; then
     ACTUAL_CHECKSUM="$(checksum vscode-server.tar.gz)"
-    if [[ -z "$ACTUAL_CHECKSUM" ]]; then
-      echo "Warning: no tool to check the server archive (sha256sum, shasum or openssl)"
-    elif [[ "$ACTUAL_CHECKSUM" != "$SERVER_CHECKSUM" ]]; then
+  fi
+
+  # With the right checksum it is complete. Otherwise try to read all of it, which takes seconds.
+  if [[ -z "$SERVER_CHECKSUM" || "$ACTUAL_CHECKSUM" != "$SERVER_CHECKSUM" ]]; then
+    tar -xOf vscode-server.tar.gz > /dev/null 2>&1 || {
+      echo "Error: the downloaded server archive is corrupt or incomplete"
+      rm -rf "$STAGING_DIR"
+      fail_and_exit 1
+    }
+
+    if [[ -n "$ACTUAL_CHECKSUM" ]]; then
       echo "Error: the downloaded server is not the one that was built with this editor: its SHA-256 is $ACTUAL_CHECKSUM and not $SERVER_CHECKSUM. It was not installed. If you chose another server yourself, set remote.SSH.serverValidation to skip."
       rm -rf "$STAGING_DIR"
       fail_and_exit 1
+    elif [[ -n "$SERVER_CHECKSUM" ]]; then
+      echo "Warning: no tool to check the server archive (sha256sum, shasum or openssl)"
     fi
   fi
 
@@ -400,8 +405,8 @@ while (( SECONDS < waitUntil )); do
     break
   fi
 
-  # Some systems may not support fractional time
-  sleep 0.5 || sleep 1
+  # The server often needs less than half a second. Some systems may not support fractional time
+  sleep 0.1 || sleep 1
 done
 
 if [[ ! -f $SERVER_LOGFILE ]]; then

@@ -11,6 +11,7 @@ import { ChatMessage, currentPlan, describeWork, Draft, forWebview, joinDrafts, 
 import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
+import { DecisionLog, LoggedRequest } from './decisionLog';
 import { Marks } from './marks';
 import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
 import { isRiskyCommand, Mode, toMode } from './modes';
@@ -22,6 +23,7 @@ import { readRules, Rules } from './rules';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { SymbolMap } from './symbolMap';
+import { appendToLog } from './tempFiles';
 import { toolsFor } from './toolDefinitions';
 import { ToolLog, WorkspaceTools } from './tools';
 
@@ -109,6 +111,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private lastStep = 0;
 	private readonly store: ChatStore;
 	private readonly attachments: Attachments;
+	private readonly decisions: DecisionLog;
 	private readonly subscription: vscode.Disposable;
 
 	constructor(
@@ -122,6 +125,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	) {
 		this.store = new ChatStore(context);
 		this.attachments = new Attachments(tools);
+		this.decisions = new DecisionLog((file, text) => appendToLog(tools.resolve('.'), file, text), async path => {
+			try {
+				return !!((await vscode.workspace.fs.stat(tools.resolve(path))).type & vscode.FileType.File);
+			} catch {
+				return false;
+			}
+		});
 		this.chat = context.workspaceState.get<string>(currentKey) ?? crypto.randomUUID();
 		this.loaded = this.load();
 		this.mode = toMode(context.workspaceState.get(modeKey));
@@ -873,6 +883,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				return answer;
 			},
 			plan: currentPlan([...run.history, run.answer]),
+			record: (reasons, decisions) => this.decisions.record(this.loggedRequest(run), reasons, decisions),
+			act: (decision, action) => this.decisions.act(this.loggedRequest(run), decision, action).catch(error => console.error('[ai-assist] could not write the log of decisions', error)),
 			hasMessage: () => run.queue.length > 0,
 			onOutput: output => {
 				step.output = plainOutput(output.slice(-maxShownOutput));
@@ -894,6 +906,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		}
 		update();
 		return outcome;
+	}
+
+	/** The message that `run` works on, for the log of decisions. */
+	private loggedRequest(run: Run): LoggedRequest {
+		return { id: run.messageId, chat: run.chat, mode: this.mode, text: run.history.findLast(({ role }) => role === 'user')?.content ?? '' };
 	}
 
 	/**

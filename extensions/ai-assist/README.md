@@ -93,11 +93,14 @@ The first message in a project creates `.nazar` in it, for what the assistant ca
 | `symbols/<folder>.md` | The classes and functions of that folder with their lines, and a Mermaid class diagram (open the Markdown preview to see it) | no |
 | `symbols/summaries.json` | The code summaries, by the hash of the code | no |
 | `rules.md` | Your rules for this project, once you choose **Edit Project Rules** | yes |
+| `view/algorithm.json` | The code you marked as important, and its order | yes |
+| `view/structure.json` | The AI changes you accepted, until they are committed | no |
+| `view/ai/<date>.jsonl` | What the assistant decided and why, for the [AI view](#the-ai-view) | no |
 | `.gitignore` | Leaves out the generated files and itself. Written once; your changes to it stay | no |
 
-Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay.
+Until December 2026 the folder was called `.agent`. What the editor wrote there moves to `.nazar` when the project is opened and trusted; files of other tools stay. In the same way `.nazar/core.json` becomes `.nazar/view/algorithm.json`: what the views keep is in `.nazar/view`, with a file for each view.
 
-The symbol files are left out of git because they change with nearly every edit and can be made again at any time. Whatever else is put into `.nazar` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
+The symbol files are left out of git because they change with nearly every edit and can be made again at any time. `.nazar/view/structure.json`, in which the structure view remembers the AI changes you accepted, is left out as well. Whatever else is put into `.nazar` is not ignored. The map follows the saved files while the window is open, and the next window only reads files that changed since.
 
 It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, except what the project ignores, files over 1 MB and notebooks. Classes are matched by name, in Python with the help of the imports. When several classes fit, or a class is made while the program runs, the relation shows the name without a target.
 
@@ -121,7 +124,7 @@ The structure view shows the project as blocks: folders, the files in them, and 
 - **Calls.** An arrow joins the calls between two blocks next to each other and says in how many places they are. Click a class or a function to see its calls one by one, from function to function and across files; `Esc` ends that. A double click, or the button at the right of the name, opens the code.
 - **Which calls are known.** Only those that the code itself makes certain, such as `self.split(x)`, a function that the file imports, or a method of a class that a field holds. In Python, calling such a field (`self.attn(x)`) counts as a call of `forward`. Calls of objects in variables, parameters and lists are left out.
 - **Class Relations** adds lines for what a class holds (diamond) and extends (triangle), between classes that are shown.
-- **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.nazar/core.json`, which git does not ignore, and move along when the code is edited in the editor.
+- **Important code.** Select lines and choose **Mark as Important Code** in the context menu (without a selection it means the function around the cursor), or use the star of a method in a block. You can also ask the assistant to mark code; it asks you about each place. The marks are in `.nazar/view/algorithm.json`, which git does not ignore, and move along when the code is edited in the editor.
 - **AI changes** have the same Accept and Reject as in the editor. `Alt+J` and `Alt+K` go to the next and previous one. Once decided, code that is not important disappears again.
 - **Colors of AI changes.** Until you accept or reject them, classes, functions and calls that they add are green, and those that they remove are red and struck through. A class or function that only has other content is yellow. A folded block tells how many are added and removed.
 - **Uncommitted changes** of your own are shown until they are committed. The code of a new file is shown once it is added to git (`git add`). AI changes you accepted do not count as your own.
@@ -133,13 +136,22 @@ The structure view shows the project as blocks: folders, the files in them, and 
 
 The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the structure view.
 
-The arrows at the top right of a piece of important code move it up and down, also between the code of other files. The order is saved with the marks in `.nazar/core.json`. AI changes outside of the important code stay next to the code around them. **Order by File** at the top goes back to the order of files and lines.
+The arrows at the top right of a piece of important code move it up and down, also between the code of other files. The order is saved with the marks in `.nazar/view/algorithm.json`. AI changes outside of the important code stay next to the code around them. **Order by File** at the top goes back to the order of files and lines.
 
 In the editor, the star at the top right highlights the important code and opens a bar:
 
 - **Up and down** (`Alt+,` and `Alt+.`; with `Ctrl` on macOS) go through the important code of the file and then on to the next file.
 - **Add** makes the selected lines important, or without a selection the whole function around the cursor.
 - **Exclude** takes the selected lines out, or without a selection the whole piece around the cursor.
+
+### The AI view
+
+The AI view shows what the assistant decided while it worked, and why: reasons at the left, decisions at the right, joined by arrows. A reason can support several decisions, and a decision can have several reasons. The blocks are grouped by your message, the newest at the top; the last two are unfolded. `Alt+Q` goes to it after the algorithm view, and it is in the menu of the AI Assist panel.
+
+- Click a block to see what it is joined to. Click a file name to open the place. Under a decision are the changes and commands that carried it out.
+- Only decisions that change the result are recorded, such as the cause of a problem, the way chosen among several, or what is left out. The reason of a single change is in the bubble next to it.
+- These are the reasons the model gives, not a trace of how it computed them. The places are those of the time of the entry; later changes to the file can move the code.
+- The log is in `.nazar/view/ai`, with a file for each day, and is left out of git. Delete a file to forget that day.
 
 ### Folders you do not trust
 

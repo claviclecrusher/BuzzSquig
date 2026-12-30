@@ -15,6 +15,7 @@ import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMo
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { GettingStartedPage } from './gettingStarted.js';
 import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 
@@ -50,6 +51,7 @@ export class StartPageContribution extends Disposable implements IWorkbenchContr
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
 
@@ -57,6 +59,17 @@ export class StartPageContribution extends Disposable implements IWorkbenchContr
 			return;
 		}
 
+		// As soon as the editors of the last time are back. Contributions of that phase are created one by one
+		// when the window is idle, which would leave the editor area empty for about a second.
+		lifecycleService.when(LifecyclePhase.Restored).then(() => {
+			if (!this._store.isDisposed) {
+				this.start(editorService);
+			}
+		});
+	}
+
+	private start(editorService: IEditorService): void {
+		const { editorGroupsService, agentsModeService } = this;
 		this._register(editorGroupsService.mainPart.onDidAddGroup(() => this.update()));
 		this._register(editorGroupsService.mainPart.onDidRemoveGroup(() => this.update()));
 		this._register(editorService.onDidEditorsChange(() => this.update()));

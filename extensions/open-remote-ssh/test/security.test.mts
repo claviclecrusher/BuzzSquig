@@ -71,7 +71,7 @@ test('a host that is recorded with keys of other types is told from one that is 
 	assert.deepStrictEqual({ server: types('server'), unknown: types('unknown') }, { server: { verdict: 'unknown', others: ['ssh-rsa'] }, unknown: { verdict: 'unknown', others: [] } });
 });
 
-test('a server that was not built with the editor is not installed', { skip: process.platform !== 'linux' }, async () => {
+test('a server that was not built with the editor or is incomplete is not installed', { skip: process.platform !== 'linux' }, async () => {
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-checksum-'));
 	const commit = 'b'.repeat(40);
 	const server = path.join(home, 'server');
@@ -80,30 +80,45 @@ test('a server that was not built with the editor is not installed', { skip: pro
 	fs.writeFileSync(path.join(server, 'bin', 'fake-server'), '#!/bin/sh\necho "Extension host agent listening on 12345"\nsleep 1\n', { mode: 0o755 });
 	execFileSync('tar', ['-czf', 'server.tar.gz', 'server'], { cwd: home });
 	const archive = fs.readFileSync(path.join(home, 'server.tar.gz'));
-	const downloads = http.createServer((_request, response) => response.end(archive)).listen(0, '127.0.0.1');
+	const incomplete = archive.subarray(0, archive.length - 40);
+	const downloads = http.createServer((request, response) => response.end(request.url === '/incomplete' ? incomplete : archive)).listen(0, '127.0.0.1');
 	await new Promise(resolve => downloads.once('listening', resolve));
-	const install = async (name: string, serverChecksum: string | undefined) => {
+	const checksum = crypto.createHash('sha256').update(archive).digest('hex');
+	// Counts how often the archive is unpacked
+	const tools = path.join(home, 'tools');
+	fs.mkdirSync(tools);
+	const tar = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+	fs.writeFileSync(path.join(tools, 'tar'), `#!/bin/sh\necho tar >> "$HOME/tar-calls"\nexec ${tar} "$@"\n`, { mode: 0o755 });
+	const install = async (name: string, serverChecksum: string | undefined, file = 'server', withoutChecksumTool = false) => {
+		fs.writeFileSync(path.join(home, 'tar-calls'), '');
 		const data = path.join(home, name);
 		const script = generateBashInstallScript({
 			id: 'test', quality: 'stable', version: '1.0.0', commit, extensionIds: [], envVariables: [], sendEnvVars: {}, useSocketPath: false,
-			serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: `http://127.0.0.1:${(downloads.address() as AddressInfo).port}/server`, customInstallPath: data,
+			serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: `http://127.0.0.1:${(downloads.address() as AddressInfo).port}/${file}`, customInstallPath: data,
 			serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', serverChecksum, scriptPreventExit: false,
 		});
-		const child = spawn('bash', ['-c', script], { env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, no_proxy: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'ignore'] });
+		const hidden = withoutChecksumTool ? 'command() { case "$2" in sha256sum | shasum | openssl) return 1;; esac; builtin command "$@"; }\n' : '';
+		const child = spawn('bash', ['-c', hidden + script], { env: { ...process.env, PATH: `${tools}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: home, no_proxy: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'ignore'] });
 		let output = '';
 		child.stdout.setEncoding('utf8').on('data', chunk => output += chunk);
 		await new Promise(resolve => child.on('exit', resolve));
-		return { exitCode: /exitCode==(.*)==/.exec(output)?.[1], refused: /^Error: the downloaded server is not the one that was built with this editor/m.test(output), installed: fs.existsSync(path.join(data, 'bin', commit)) };
+		return { exitCode: /exitCode==(.*)==/.exec(output)?.[1], refused: /^Error: the downloaded server is not the one that was built with this editor/m.test(output), corrupt: /^Error: the downloaded server archive is corrupt/m.test(output), unpacked: fs.readFileSync(path.join(home, 'tar-calls'), 'utf8').split('\n').length - 1, installed: fs.existsSync(path.join(data, 'bin', commit)) };
 	};
 	try {
 		assert.deepStrictEqual({
-			same: await install('same', crypto.createHash('sha256').update(archive).digest('hex')),
+			same: await install('same', checksum),
 			other: await install('other', '0'.repeat(64)),
 			unknown: await install('unknown', undefined),
+			incomplete: await install('incomplete', checksum, 'incomplete'),
+			noTool: await install('noTool', checksum, 'server', true),
+			noToolIncomplete: await install('noToolIncomplete', checksum, 'incomplete', true),
 		}, {
-			same: { exitCode: '0', refused: false, installed: true },
-			other: { exitCode: '1', refused: true, installed: false },
-			unknown: { exitCode: '0', refused: false, installed: true },
+			same: { exitCode: '0', refused: false, corrupt: false, unpacked: 1, installed: true },
+			other: { exitCode: '1', refused: true, corrupt: false, unpacked: 1, installed: false },
+			unknown: { exitCode: '0', refused: false, corrupt: false, unpacked: 2, installed: true },
+			incomplete: { exitCode: '1', refused: false, corrupt: true, unpacked: 1, installed: false },
+			noTool: { exitCode: '0', refused: false, corrupt: false, unpacked: 2, installed: true },
+			noToolIncomplete: { exitCode: '1', refused: false, corrupt: true, unpacked: 1, installed: false },
 		});
 	} finally {
 		downloads.close();

@@ -5,8 +5,12 @@
 
 // The code the user marked as important, and which uncommitted lines are the user's own.
 
-/** Where the marks of a workspace folder are kept, relative to it. */
-export const coreMarksPath = '.nazar/core.json';
+/** What the views keep about a workspace folder, relative to it: one file or folder for each view. */
+export const viewFolder = '.nazar/view';
+/** The marks, with their order in the algorithm view. */
+export const coreMarksPath = `${viewFolder}/algorithm.json`;
+/** The AI changes that were accepted, which the structure view does not show as changes of the user. Not for git. */
+export const acceptedChangesPath = `${viewFolder}/structure.json`;
 
 export interface ICoreMark {
 	readonly id: string;
@@ -62,7 +66,7 @@ export function parseMarks(text: string, newId: () => string): ICoreMark[] {
 }
 
 /** The file comes with the project: it must not lead out of its folder. */
-function isInside(path: string): boolean {
+export function isInside(path: string): boolean {
 	return !!path && !path.startsWith('/') && !path.includes('\\') && !path.split('/').includes('..');
 }
 
