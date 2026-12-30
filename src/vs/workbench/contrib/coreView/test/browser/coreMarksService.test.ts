@@ -59,7 +59,7 @@ suite('CoreMarksService', () => {
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider(root.scheme, files));
 		const write = (path: string, text: string) => fileService.writeFile(at(path), VSBuffer.fromString(text));
-		const writeMarks = (marks: readonly object[]) => write('.nazar/core.json', JSON.stringify({ version: 1, marks }));
+		const writeMarks = (marks: readonly object[]) => write('.nazar/view/algorithm.json', JSON.stringify({ version: 1, marks }));
 		await write('a.py', code);
 		if (marks) {
 			await writeMarks(marks);
@@ -74,7 +74,7 @@ suite('CoreMarksService', () => {
 		let reference: IReference<IResolvedTextEditorModel> | undefined;
 		return {
 			files, service, write, writeMarks,
-			saved: async (): Promise<unknown[]> => JSON.parse((await fileService.readFile(at('.nazar/core.json'))).value.toString()).marks,
+			saved: async (): Promise<unknown[]> => JSON.parse((await fileService.readFile(at('.nazar/view/algorithm.json'))).value.toString()).marks,
 			shown: () => service.marks.get().map(({ path, startLine, endLine, isLost }) => isLost ? `${path} lost` : `${path} ${startLine}-${endLine}`),
 			open: async (): Promise<ITextModel> => {
 				reference = await instantiationService.get(ITextModelService).createModelReference(at('a.py'));

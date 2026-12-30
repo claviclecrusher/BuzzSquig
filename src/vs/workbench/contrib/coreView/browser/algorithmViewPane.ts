@@ -163,6 +163,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		}
 	}
 
+	/** Goes to the next or previous AI change. With `keepsFocus` the user can go on typing where they are, such as in the chat. */
 	goToChange(direction: 'next' | 'previous', keepsFocus = false): void {
 		const changes = this._places.flatMap(({ region }, piece) => region.hunks.map((hunk): IChange => {
 			return { piece, startLine: hunkLines(hunk, region.model).first, region, hunk };

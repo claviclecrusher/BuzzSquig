@@ -13,6 +13,7 @@ import { isMacintosh } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 
 /** A host of the SSH configuration, as the built-in extension for SSH reports it. */
 interface IServer {
@@ -21,8 +22,13 @@ interface IServer {
 	readonly address: string;
 }
 
-/** The servers of the SSH configuration, each a tile that connects with one click. Hidden while there are none. */
+/**
+ * The servers of the SSH configuration, each a tile that connects with one click. Hidden while there are none.
+ * Shows the servers of the last time until the extension, which starts after the window, has read the configuration.
+ */
 export class GettingStartedServers extends Disposable {
+	private static readonly STORAGE_KEY = 'workbench.welcomePage.servers';
+
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
 
@@ -35,9 +41,11 @@ export class GettingStartedServers extends Disposable {
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@IStorageService private readonly storageService: IStorageService,
 	) {
 		super();
 		append(this.element, $('h2', {}, localize('servers', "Servers")), this.list);
+		this.render(this.storageService.getObject<readonly IServer[]>(GettingStartedServers.STORAGE_KEY, StorageScope.APPLICATION, []));
 	}
 
 	/** Reads the SSH configuration again. */
@@ -53,11 +61,16 @@ export class GettingStartedServers extends Disposable {
 		if (refresh !== this.lastRefresh || this._store.isDisposed || equals(servers, this.servers, (a, b) => a.name === b.name && a.address === b.address)) {
 			return;
 		}
+		this.storageService.store(GettingStartedServers.STORAGE_KEY, servers, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		this.render(servers);
+		this._onDidChange.fire();
+	}
+
+	private render(servers: readonly IServer[]): void {
 		this.servers = servers;
 		this.tiles.clear();
 		reset(this.list, ...servers.map(server => $('li', {}, this.renderServer(server))));
 		this.element.classList.toggle('hidden', !servers.length);
-		this._onDidChange.fire();
 	}
 
 	private renderServer({ name, address }: IServer): HTMLElement {

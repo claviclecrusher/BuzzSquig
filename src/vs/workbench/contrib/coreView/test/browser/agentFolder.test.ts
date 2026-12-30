@@ -10,21 +10,21 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { moveFromAgentFolder } from '../../browser/agentFolder.js';
+import { moveFromAgentFolder, moveMarks } from '../../browser/agentFolder.js';
 
 suite('moveFromAgentFolder', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const root = URI.from({ scheme: 'test', path: '/project' });
 
 	/** The files after the move, given those before it. */
-	async function moved(files: Record<string, string>): Promise<Record<string, string>> {
+	async function moved(files: Record<string, string>, move = moveFromAgentFolder): Promise<Record<string, string>> {
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider('test', store.add(new InMemoryFileSystemProvider())));
 		await fileService.createFolder(root);
 		for (const [name, text] of Object.entries(files)) {
 			await fileService.writeFile(joinPath(root, name), VSBuffer.fromString(text));
 		}
-		await moveFromAgentFolder(root, fileService);
+		await move(root, fileService);
 		const found: Record<string, string> = {};
 		const collect = async (folder: URI): Promise<void> => {
 			const { children } = await fileService.resolve(folder);
@@ -69,5 +69,14 @@ suite('moveFromAgentFolder', () => {
 
 	test('does nothing without the folder', async () => {
 		assert.deepStrictEqual(await moved({ 'a.py': 'a' }), { 'a.py': 'a' });
+	});
+
+	test('moves the marks to the files of the views', async () => {
+		const marks = '{"version":1,"marks":[]}';
+		assert.deepStrictEqual(await moved({ '.nazar/core.json': marks }, moveMarks), { '.nazar/': '', '.nazar/view/': '', '.nazar/view/algorithm.json': marks });
+		const both = { '.nazar/core.json': marks, '.nazar/view/algorithm.json': '{"version":1,"marks":[1]}' };
+		assert.deepStrictEqual(await moved(both, moveMarks), { '.nazar/': '', '.nazar/view/': '', ...both });
+		const damaged = { '.nazar/core.json': '{' };
+		assert.deepStrictEqual(await moved(damaged, moveMarks), { '.nazar/': '', ...damaged });
 	});
 });

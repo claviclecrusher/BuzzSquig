@@ -33,7 +33,7 @@ import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, ctxInAiChat, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
 import { ProjectViewPane } from '../../coreView/browser/projectViewPane.js';
-import { CoreViewCommandId } from '../../coreView/common/coreView.js';
+import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
 import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
@@ -58,7 +58,7 @@ CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponen
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
 	// Nobody asked to leave the structure view, which shows the change as well, or the place where the user types: the next keys would be lost.
-	const stays = preserveFocus && (activeProjectView(accessor) || isUserTyping(accessor));
+	const stays = preserveFocus && (accessor.get(IEditorService).activeEditorPane instanceof ProjectViewPane || isUserTyping(accessor));
 	return file && !stays ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
@@ -74,7 +74,7 @@ function isInChat(accessor: ServicesAccessor): boolean {
 /** The structure view and the algorithm view show the changes themselves, in code editors of their own. */
 function activeProjectView(accessor: ServicesAccessor): Pick<ProjectViewPane<IDisposable>, 'changeEditor'> | undefined {
 	const pane = accessor.get(IEditorService).activeEditorPane;
-	return pane instanceof ProjectViewPane ? pane : undefined;
+	return pane instanceof ProjectViewPane && isProjectView(pane.getId()) ? pane : undefined;
 }
 
 function isUserTyping(accessor: ServicesAccessor): boolean {

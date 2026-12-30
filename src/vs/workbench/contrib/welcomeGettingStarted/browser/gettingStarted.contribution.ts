@@ -343,6 +343,6 @@ Registry.as<IConfigurationMigrationRegistry>(WorkbenchConfigurationExtensions.Co
 registerWorkbenchContribution2(WorkspacePlatformContribution.ID, WorkspacePlatformContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(StartupPageEditorResolverContribution.ID, StartupPageEditorResolverContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(StartupPageRunnerContribution.ID, StartupPageRunnerContribution, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(StartPageContribution.ID, StartPageContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(StartPageContribution.ID, StartPageContribution, WorkbenchPhase.BlockRestore);
 
 AccessibleViewRegistry.register(new GettingStartedAccessibleView());

@@ -92,6 +92,12 @@ const reasonProperty = {
 	description: `Why this change, for the user, who reads it in a bubble next to the change while deciding about it. One short line in plain text, at most about ${reasonLength} characters, in the language the user writes in. Say why it is needed or what goes wrong without it, not what the change does: the user sees that. It is not part of the file and does not take the place of a code comment.`,
 };
 
+/** Leads from a decision in the AI view to what was done for it. */
+const decisionProperty = {
+	type: 'string' as const,
+	description: 'The id of the decision that this carries out, from record_decisions. Leave it out when there is none.',
+};
+
 const editTools: ToolDefinition[] = [
 	{
 		name: 'propose_edit',
@@ -103,6 +109,7 @@ const editTools: ToolDefinition[] = [
 				find: { type: 'string', description: 'The exact text to replace, copied from read_file without the line numbers. It must occur exactly once in the file: include enough lines to make it unique.' },
 				replace: { type: 'string', description: 'The text to put in its place.' },
 				reason: reasonProperty,
+				decision: decisionProperty,
 			},
 			required: ['path', 'find', 'replace', 'reason'],
 			additionalProperties: false,
@@ -117,6 +124,7 @@ const editTools: ToolDefinition[] = [
 				path: { type: 'string', description: 'Path relative to the workspace.' },
 				content: { type: 'string', description: 'The whole content of the file.' },
 				reason: reasonProperty,
+				decision: decisionProperty,
 			},
 			required: ['path', 'content', 'reason'],
 			additionalProperties: false,
@@ -136,6 +144,7 @@ const notebookTools: ToolDefinition[] = [
 				kind: { type: 'string', description: '"code" or "markdown".' },
 				content: { type: 'string', description: 'The text of the cell.' },
 				reason: reasonProperty,
+				decision: decisionProperty,
 			},
 			required: ['path', 'after_cell', 'kind', 'content', 'reason'],
 			additionalProperties: false,
@@ -151,6 +160,7 @@ const notebookTools: ToolDefinition[] = [
 				cell: { type: 'integer', description: 'The number of the cell, from read_file.' },
 				first_line: { type: 'string', description: 'The first line of the cell, to make sure it is the right one.' },
 				reason: reasonProperty,
+				decision: decisionProperty,
 			},
 			required: ['path', 'cell', 'first_line', 'reason'],
 			additionalProperties: false,
@@ -168,6 +178,7 @@ const commandTool: ToolDefinition = {
 			background: { type: 'boolean', description: 'Let the command go on in the background. The call returns after a few seconds with a number for check_command and stop_command, and what it printed until then. Default false.' },
 			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}. Not for background commands: they have no limit.` },
 			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
+			decision: decisionProperty,
 		},
 		required: ['command'],
 		additionalProperties: false,
@@ -289,15 +300,55 @@ const importantTool: ToolDefinition = {
 	},
 };
 
+const decisionTool: ToolDefinition = {
+	name: 'record_decisions',
+	description: 'Show the user in the AI view what you decided and the reasons it rests on, as blocks joined by arrows. It is a log: it changes nothing in the project and needs no answer. When a decision counts is in your instructions. One reason can support several decisions, and a decision can have several reasons. Later calls for the same message can name reasons from earlier ones without giving them again.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			reasons: {
+				type: 'array',
+				description: 'The reasons that are new. Empty when the decisions rest on earlier ones.',
+				items: {
+					type: 'object',
+					properties: {
+						id: { type: 'string', description: 'A short name: r1, r2 and so on.' },
+						text: { type: 'string', description: 'One fact in one short sentence: what you found in the code, what a command printed, what the user or a rule asks for.' },
+						source: { type: 'string', description: 'Where it comes from: path:line for code, the path of the file for a rule, the command for its output. Leave it out for what the user said or what is general knowledge.' },
+					},
+					required: ['id', 'text'],
+					additionalProperties: false,
+				},
+			},
+			decisions: {
+				type: 'array',
+				description: 'What you decided.',
+				items: {
+					type: 'object',
+					properties: {
+						id: { type: 'string', description: 'A short name: d1, d2 and so on.' },
+						text: { type: 'string', description: 'The decision in one short sentence. When you decided against something, say against what.' },
+						reasons: { type: 'string', description: 'The ids of the reasons it rests on, separated by commas, such as "r1, r3". At least one.' },
+					},
+					required: ['id', 'text', 'reasons'],
+					additionalProperties: false,
+				},
+			},
+		},
+		required: ['reasons', 'decisions'],
+		additionalProperties: false,
+	},
+};
+
 /** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	const look = withCommands ? [checkCommandTool] : [];
 	const run = withCommands ? [commandTool, checkCommandTool, stopCommandTool] : [];
 	switch (mode) {
-		case 'ask': return [...readTools, markTool, importantTool, ...look];
-		case 'plan': return [...readTools, askTool, savePlanTool, ...look];
-		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look];
-		case 'run': return [...readTools, tempFileTool, ...run];
-		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, tempFileTool, ...run];
+		case 'ask': return [...readTools, markTool, importantTool, ...look, decisionTool];
+		case 'plan': return [...readTools, askTool, savePlanTool, ...look, decisionTool];
+		case 'edit': return [...readTools, ...editTools, ...notebookTools, importantTool, ...look, decisionTool];
+		case 'run': return [...readTools, tempFileTool, ...run, decisionTool];
+		case 'auto': return [...readTools, ...editTools, ...notebookTools, importantTool, tempFileTool, ...run, decisionTool];
 	}
 }

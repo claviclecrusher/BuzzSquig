@@ -13,13 +13,20 @@ import { ISymbolCall, ISymbolEntry } from './symbolMap.js';
 
 export const coreViewEditorId = 'workbench.editor.coreView';
 export const algorithmViewEditorId = 'workbench.editor.algorithmView';
+export const aiViewEditorId = 'workbench.editor.aiView';
+
+/** Whether the editor pane is one of the views that show code of the whole project in editors of their own. */
+export function isProjectView(paneId: string | undefined): boolean {
+	return paneId === coreViewEditorId || paneId === algorithmViewEditorId;
+}
 
 export const enum CoreViewCommandId {
-	/** Goes through the three views. */
+	/** Goes through the views. */
 	Toggle = 'coreView.toggle',
 	ShowEditor = 'coreView.showEditor',
 	ShowClasses = 'coreView.showClasses',
 	ShowAlgorithms = 'coreView.showAlgorithms',
+	ShowAi = 'coreView.showAi',
 	Mark = 'coreView.markSelection',
 	Unmark = 'coreView.unmarkSelection',
 	NextChange = 'coreView.nextChange',
@@ -29,7 +36,7 @@ export const enum CoreViewCommandId {
 	PreviousMark = 'coreView.previousMark',
 }
 
-export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the structure view or the algorithm view is the active editor"));
+export const ctxCoreViewActive = new RawContextKey<boolean>('coreViewActive', false, localize('coreViewActive', "Whether the structure view, the algorithm view or the AI view is the active editor"));
 /** Set around the code editors in the structure view and the algorithm view. */
 export const ctxInCoreView = new RawContextKey<boolean>('inCoreView', false, localize('inCoreView', "Whether the code editor is part of the structure view or the algorithm view"));
 export const ctxOnCoreMark = new RawContextKey<boolean>('onCoreMark', false, localize('onCoreMark', "Whether the cursor of the code editor is in code that is marked as important"));

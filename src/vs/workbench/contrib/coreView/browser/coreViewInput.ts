@@ -10,11 +10,13 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { algorithmViewEditorId, coreViewEditorId } from '../common/coreView.js';
+import { aiViewEditorId, algorithmViewEditorId, coreViewEditorId } from '../common/coreView.js';
 
 export const coreViewIcon = registerIcon('core-view-icon', Codicon.typeHierarchy, localize('coreViewIcon', "Icon of the structure view."));
 
 export const algorithmViewIcon = registerIcon('algorithm-view-icon', Codicon.code, localize('algorithmViewIcon', "Icon of the algorithm view."));
+
+export const aiViewIcon = registerIcon('ai-view-icon', Codicon.thinking, localize('aiViewIcon', "Icon of the AI view."));
 
 export interface ICoreViewOptions extends IEditorOptions {
 	/** The code the user comes from: the view starts there. */
@@ -96,5 +98,38 @@ export class AlgorithmViewInput extends ProjectViewInput {
 
 	override getIcon(): ThemeIcon {
 		return algorithmViewIcon;
+	}
+}
+
+/** The view with the decisions of the AI and its reasons. */
+export class AiViewInput extends ProjectViewInput {
+
+	static readonly ID = 'workbench.input.aiView';
+	static readonly resource = URI.from({ scheme: 'core-view', path: '/ai' });
+
+	private static _instance: AiViewInput | undefined;
+	static get instance(): AiViewInput {
+		if (!AiViewInput._instance || AiViewInput._instance.isDisposed()) {
+			AiViewInput._instance = new AiViewInput();
+		}
+		return AiViewInput._instance;
+	}
+
+	readonly resource = AiViewInput.resource;
+
+	override get typeId(): string {
+		return AiViewInput.ID;
+	}
+
+	override get editorId(): string {
+		return aiViewEditorId;
+	}
+
+	override getName(): string {
+		return localize('aiView', "AI View");
+	}
+
+	override getIcon(): ThemeIcon {
+		return aiViewIcon;
 	}
 }

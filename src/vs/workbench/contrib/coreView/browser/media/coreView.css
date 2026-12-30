@@ -691,3 +691,205 @@
 	cursor: default;
 	opacity: 0.45;
 }
+
+/* --- AI view */
+
+.ai-view .core-view-scroller {
+	cursor: default;
+}
+
+.ai-view-content {
+	box-sizing: border-box;
+	margin: 0 auto;
+	max-width: 1400px;
+	padding: 4px 16px 24px;
+	position: relative;
+}
+
+.ai-view-heads,
+.ai-view-graph {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) clamp(48px, 15%, 200px) minmax(0, 1fr);
+}
+
+.ai-view-heads {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+	padding: 8px 6px 4px;
+}
+
+.ai-view-heads > :last-child {
+	grid-column: 3;
+}
+
+.ai-view-day {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 600;
+	padding: 16px 6px 6px;
+}
+
+.ai-view-request + .ai-view-request:not(.folded) {
+	border-top: 1px solid var(--vscode-editorGroup-border, var(--vscode-widget-border, transparent));
+}
+
+.ai-view-request:not(.folded) {
+	padding: 6px 0 18px;
+}
+
+.core-view .core-button.ai-view-request-head {
+	gap: 8px;
+	height: 30px;
+	justify-content: flex-start;
+	width: 100%;
+}
+
+.ai-view-request-head .time,
+.ai-view-request-head .mode,
+.ai-view-request-head .count {
+	color: var(--vscode-descriptionForeground);
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+
+.ai-view-request-head .mode {
+	min-width: 28px;
+	text-align: left;
+}
+
+.ai-view-request-head .text {
+	flex: 1;
+	min-width: 0;
+	text-align: left;
+}
+
+.ai-view-request:not(.folded) .ai-view-request-head .text {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	font-weight: 600;
+}
+
+.ai-view-graph {
+	padding: 6px;
+	position: relative;
+}
+
+.ai-view-graph > svg {
+	height: 100%;
+	left: 0;
+	position: absolute;
+	top: 0;
+	width: 100%;
+}
+
+.ai-view-column {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	justify-content: space-around;
+}
+
+.ai-view-column:last-child {
+	grid-column: 3;
+}
+
+.ai-view-block {
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-medium, 6px);
+	cursor: pointer;
+	padding: 8px 12px;
+	z-index: 1;
+}
+
+.ai-view-block.decision {
+	background-color: color-mix(in srgb, var(--vscode-focusBorder) 14%, var(--vscode-editor-background));
+	border-color: color-mix(in srgb, var(--vscode-focusBorder) 45%, var(--vscode-editor-background));
+}
+
+.ai-view-block:hover,
+.ai-view-block.is-related {
+	border-color: var(--vscode-focusBorder);
+}
+
+.ai-view-block.is-selected,
+.monaco-workbench .ai-view-block:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 0;
+}
+
+.monaco-workbench .ai-view-block:focus:not(:focus-visible, .is-selected) {
+	outline: none;
+}
+
+.ai-view-text {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.ai-view-block.decision .ai-view-text {
+	font-weight: 600;
+}
+
+.ai-view-details {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 10px;
+	margin-top: 2px;
+	min-height: 18px;
+}
+
+.ai-view-details .source,
+.core-view .core-button.ai-view-link {
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--vscode-bodyFontSize-xSmall, 11px);
+}
+
+.ai-view-details .source {
+	color: var(--vscode-descriptionForeground);
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.core-view .core-button.ai-view-link {
+	color: var(--vscode-textLink-foreground);
+	height: 18px;
+	padding: 0;
+}
+
+.core-view .core-button.ai-view-link:hover {
+	background: none;
+	text-decoration: underline;
+}
+
+.ai-view-details .time {
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+	margin-left: auto;
+}
+
+.ai-view-graph .line {
+	fill: none;
+	stroke: var(--vscode-descriptionForeground);
+	stroke-width: 1.2;
+}
+
+.ai-view-graph .head {
+	fill: var(--vscode-descriptionForeground);
+}
+
+.ai-view-graph .is-related .line {
+	stroke: var(--vscode-focusBorder);
+	stroke-width: 1.8;
+}
+
+.ai-view-graph .is-related .head {
+	fill: var(--vscode-focusBorder);
+}
+
+.core-view .core-button.ai-view-earlier {
+	margin-top: 12px;
+}

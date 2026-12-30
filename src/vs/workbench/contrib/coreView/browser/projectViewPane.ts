@@ -18,7 +18,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { AiReviewController } from '../../aiReview/browser/aiReviewController.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 
-/** What the structure view and the algorithm view have in common: a bar over a part that scrolls, with code editors that are only there while they are visible. */
+/** What the views of the whole project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
 export abstract class ProjectViewPane<TView extends IDisposable> extends EditorPane {
 
 	protected _root!: HTMLElement;
@@ -50,9 +50,6 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 	) {
 		super(id, group, telemetryService, themeService, storageService);
 	}
-
-	/** Goes to the next or previous AI change. With `keepsFocus` the user can go on typing where they are, such as in the chat. */
-	abstract goToChange(direction: 'next' | 'previous', keepsFocus?: boolean): void;
 
 	/** The code editor with the AI change that the user went to last, while it is there. */
 	get changeEditor(): ICodeEditor | undefined {

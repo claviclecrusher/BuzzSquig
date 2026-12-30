@@ -5,7 +5,7 @@
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { parseMarks } from '../common/coreMarks.js';
+import { coreMarksPath, parseMarks } from '../common/coreMarks.js';
 
 /** What the application writes into its folder of a project, and how to tell that it did. Other tools use `.agent` too. */
 const ownEntries: readonly { readonly name: string; readonly proof: string; readonly isOwn: (text: string) => boolean }[] = [
@@ -40,6 +40,16 @@ export async function moveFromAgentFolder(folder: URI, fileService: IFileService
 	}
 	if (!(await fileService.resolve(from)).children?.length) {
 		await fileService.del(from);
+	}
+}
+
+/** Until the end of December 2026 the marks were in `.nazar/core.json`. Moves them, unless there are newer ones. */
+export async function moveMarks(folder: URI, fileService: IFileService): Promise<void> {
+	const from = joinPath(folder, '.nazar/core.json');
+	const to = joinPath(folder, coreMarksPath);
+	const text = await fileService.readFile(from).then(content => content.value.toString(), () => undefined);
+	if (text !== undefined && isMarksFile(text) && !await fileService.exists(to)) {
+		await fileService.move(from, to);
 	}
 }
 

@@ -295,7 +295,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		}
 	}
 
-	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. */
+	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. With `keepsFocus` the user can go on typing where they are. */
 	goToChange(direction: 'next' | 'previous', keepsFocus = false): void {
 		const changes = (this._regions?.regions ?? []).filter(region => this._graph.nodes.has(this._nodeOf(region))).flatMap(region => region.hunks.map(hunk => {
 			const { first, last } = hunkLines(hunk, region.model);
