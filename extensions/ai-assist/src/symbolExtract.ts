@@ -6,6 +6,8 @@
 // Finds the classes and functions of a source file, and how its classes relate to others, in the syntax
 // tree of tree-sitter. Runs in a worker (`symbolWorker.ts`), so nothing of `vscode` is used here.
 
+import { createHash } from 'crypto';
+
 /** The part of a tree-sitter node that is used. */
 export interface SyntaxNode {
 	readonly type: string;
@@ -37,6 +39,8 @@ export interface RawSymbol {
 	/** The classes its fields hold, as written. */
 	readonly has?: readonly { readonly attribute: string; readonly name: string }[];
 	readonly calls?: RawCalls;
+	/** Of its code, for the summaries; of a class without its methods and inner classes. */
+	readonly hash: string;
 }
 
 /** What code calls, as written (`self.attn`, `Block`, `super.forward`), and in how many places. */
@@ -85,7 +89,7 @@ function plainName(node: SyntaxNode): string {
 }
 
 class Collector {
-	readonly symbols: (RawSymbol & { calls?: RawCalls })[] = [];
+	readonly symbols: (Omit<RawSymbol, 'hash'> & { calls?: RawCalls })[] = [];
 	/** Where each symbol is in the text, and what its code calls the object it belongs to (Go). */
 	readonly ranges: { readonly start: number; readonly end: number; readonly self?: string }[] = [];
 	readonly imports: Record<string, string> = Object.create(null);
@@ -615,7 +619,27 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 	return [...counts.get(-1) ?? []];
 }
 
-export function extract(root: SyntaxNode, language: Language): RawFile {
+/** The code of each symbol; of a class without its methods and inner classes, which are symbols of their own. */
+function codeOf(root: SyntaxNode, { symbols, ranges }: Collector): string[] {
+	const text = root.text;
+	const order = ranges.map((range, index) => ({ ...range, index })).sort((a, b) => a.start - b.start || b.end - a.end);
+	const codes: string[] = [];
+	for (const [place, { start, end, index }] of order.entries()) {
+		let code = '';
+		let from = start;
+		for (let next = place + 1; symbols[index].kind === 'class' && next < order.length && order[next].start < end; next++) {
+			if (order[next].start >= from) {
+				code += text.slice(from - root.startIndex, order[next].start - root.startIndex);
+				from = order[next].end;
+			}
+		}
+		codes[index] = code + text.slice(from - root.startIndex, end - root.startIndex);
+	}
+	return codes;
+}
+
+/** `codes` gets the code of each symbol, when it is given. */
+export function extract(root: SyntaxNode, language: Language, codes: string[] = []): RawFile {
 	const out = new Collector();
 	switch (language) {
 		case 'python':
@@ -634,8 +658,9 @@ export function extract(root: SyntaxNode, language: Language): RawFile {
 		case 'rust': rustBlock(root, '', false, out); break;
 	}
 	const calls = findCalls(root, language, out);
+	codes.push(...codeOf(root, out));
 	return {
-		symbols: out.symbols,
+		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: createHash('sha1').update(codes[index]).digest('hex').slice(0, 16) })),
 		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
 		...(calls.length ? { calls } : {}),
 		...(out.implemented.length ? { implemented: out.implemented } : {}),

@@ -12,8 +12,8 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean}} */
-	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true };
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
+	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true, autoSummaries: false };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
 
@@ -507,6 +507,7 @@
 	]));
 	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
+	const summaryBar = el('div', { class: 'summaries', role: 'group', 'aria-label': 'Code summaries' });
 
 	app.append(
 		messages,
@@ -525,6 +526,7 @@
 					sendButton,
 				]),
 			]),
+			summaryBar,
 		]),
 	);
 
@@ -627,6 +629,19 @@
 			const now = messageButton({ type: 'sendQueued' }, { title: 'Stop the current work and start with this' }, ['Stop and Send Now']);
 			queueBar.append(now);
 		}
+	}
+
+	function renderSummaryBar() {
+		summaryBar.hidden = !state.hasFolder;
+		const isOn = state.autoSummaries;
+		summaryBar.replaceChildren(
+			el('span', {}, ['Code summaries']),
+			messageButton({ type: 'command', command: 'aiAssist.summarizeCode' }, { class: 'quiet', title: 'Have a model write a sentence about each function and class that is new or changed, for the symbol map' }, ['Update']),
+			messageButton({ type: 'command', command: isOn ? 'aiAssist.turnOffSummaryUpdates' : 'aiAssist.turnOnSummaryUpdates' }, {
+				class: 'quiet', 'aria-pressed': String(isOn),
+				title: isOn ? 'Summaries follow the code by themselves when enough of a function changed. Click to turn that off.' : 'Summaries only change when you press Update. Click to have them follow the code by themselves.',
+			}, [isOn ? 'Auto: On' : 'Auto: Off']),
+		);
 	}
 
 	function renderChips() {
@@ -737,6 +752,7 @@
 	/** Shows the state. The first `kept` messages are as they were. @param {number} kept */
 	function render(kept) {
 		messages.classList.toggle('busy', state.busy);
+		renderSummaryBar();
 		// The last one can have a button to go on: the one that was last and the one that is now are made again.
 		const nodes = shown.slice(0, Math.max(0, Math.min(kept, shown.length - 1, state.history.length - 1)));
 		for (let index = nodes.length; index < state.history.length; index++) {

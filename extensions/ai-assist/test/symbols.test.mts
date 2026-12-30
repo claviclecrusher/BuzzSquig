@@ -14,6 +14,7 @@ const { extract, languageOf } = require('../out/symbolExtract.js');
 const { SymbolModel } = require('../out/symbolModel.js');
 const { SymbolCalls } = require('../out/symbolCalls.js');
 const { listText, mapFiles, promptText, findText } = require('../out/symbolText.js');
+const { SummaryStore, readSummaries } = require('../out/summaryStore.js');
 
 const grammars = path.dirname(require.resolve('@vscode/tree-sitter-wasm'));
 
@@ -320,4 +321,56 @@ test('Calls follow changes, also of other files', async () => {
 	assert.deepStrictEqual(await change({ 'a.py': 'from b import f\n\ndef g(): f() + f()' }), ['a.py']);
 	model.update(new Map([['b.py', undefined]]));
 	assert.deepStrictEqual(calls.update(model, ['b.py']), ['b.py', 'a.py']);
+});
+
+test('Summaries: a class has the hash of its code without the methods', async () => {
+	const hashes = async (text: string) => (await parse({ 'a.py': text })).get('a.py').symbols.map((symbol: { hash: string }) => symbol.hash);
+	const [before, body, field] = await Promise.all([
+		hashes('\n\nclass A:\n    x = 1\n    def f(self):\n        return 1\n'),
+		hashes('class A:\n    x = 1\n    def f(self):\n        return 2\n'),
+		hashes('class A:\n    x = 2\n    def f(self):\n        return 1\n'),
+	]);
+	assert.deepStrictEqual({ body: body.map((hash: string, index: number) => hash === before[index]), field: field.map((hash: string, index: number) => hash === before[index]) }, { body: [true, false], field: [false, true] });
+});
+
+test('Summaries: kept, and outdated when enough of the code changed', () => {
+	const part = (hash: string, code: string, id = 'a.py#f') => ({ id, kind: 'function', hash, code });
+	const lines = (count: number, changed = 0) => Array.from({ length: count }, (_, index) => `x${index} = ${index < changed ? 'new' : 'old'}`).join('\n');
+	const first = new SummaryStore();
+	first.add(part('one', lines(10)), 'Does  this\nand that.');
+	first.keep(new Map([['a.py#f', 'one']]));
+	const store = new SummaryStore();
+	store.read(first.toText());
+	const broken = new SummaryStore();
+	broken.read('{"version":1,"summaries":{"a":[1,2]}');
+	assert.deepStrictEqual({
+		same: store.get('one', false),
+		little: [store.isOutdated(part('two', lines(10, 1)), 0.2), store.get('two', true), store.get('two', false)],
+		much: [store.isOutdated(part('three', lines(10, 2)), 0.2), store.get('three', true)],
+		unknown: store.isOutdated(part('four', lines(10), 'a.py#g'), 0.2),
+		broken: broken.size,
+	}, {
+		same: 'Does this and that.',
+		little: [false, 'Does this and that.', undefined],
+		much: [true, undefined],
+		unknown: true,
+		broken: 0,
+	});
+	assert.deepStrictEqual(readSummaries('Here:\n1: One.\n 3) Three: it is.\n4: Too many.', 3), ['One.', undefined, 'Three: it is.']);
+});
+
+test('Summaries in what the model gets', async () => {
+	const { files } = await mapOf({ 'a.py': 'def f(x):\n    pass\ndef g(): pass\n' });
+	const described = new Map([...files].map(([name, symbols]) => [name, symbols.map((symbol: { name: string }) => symbol.name === 'f' ? { ...symbol, summary: 'Splits the heads.' } : symbol)]));
+	assert.deepStrictEqual({
+		list: listText(described).split('\n').slice(1),
+		short: promptText(described, 45).includes('Splits'),
+		names: promptText(described, 45).includes('`f(x)` :1-2'),
+		found: findText(described, 'heads', undefined, 1000),
+	}, {
+		list: ['- `f(x)` :1-2 — Splits the heads.', '- `g()` :3'],
+		short: false,
+		names: true,
+		found: 'a.py:1-2 `f(x)` — Splits the heads.',
+	});
 });
