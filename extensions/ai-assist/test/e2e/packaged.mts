@@ -70,7 +70,7 @@ const show = isPowerShell ? 'Get-Content src/app.js -TotalCount 1; (Get-Location
 const pause = isPowerShell ? 'Start-Sleep 4' : 'sleep 4';
 const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
 const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 1 }' : 'for i in $(seq 600); do echo "epoch $i"; sleep 1; done';
-const lossAnswer = 'The loss is $L = -\\sum_i y_i \\log p_i$ and costs $5 or $6:\n\n$$\n\\frac{a}{b}\n$$\n\nThat is all of [the $L$ term](src/app.js).';
+const lossAnswer = 'The loss is $L = -\\sum_i y_i \\log p_i$, with [the $L$ term](src/app.js), and costs $5 or $6:\n\n$$\n\\frac{a}{b}\n$$\n\nThat is all.';
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
@@ -365,7 +365,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await assistant.answered('That is all.');
 		const chat = await assistant.chat();
 		const answer = chat.locator('.message.assistant').last();
-		check([await answer.locator('.katex').count(), await answer.locator('.katex-error').count(), (await answer.innerText()).match(/\$5 or \$6|the \$L\$ term/g)], [2, 0, ['$5 or $6', 'the $L$ term']], 'formulas are drawn, prices and the text of links are not');
+		check([await answer.locator('.katex').count(), await answer.locator('.katex-error').count(), (await answer.innerText()).match(/\$5 or \$6|the \$L\$ term/g)], [2, 0, ['the $L$ term', '$5 or $6']], 'formulas are drawn, prices and the text of links are not');
 		await assistant.picture('formulas');
 		await answer.locator('.markdown').evaluate(node => node.ownerDocument.getSelection()!.selectAllChildren(node));
 		await editor.page.keyboard.press('Control+KeyC');
