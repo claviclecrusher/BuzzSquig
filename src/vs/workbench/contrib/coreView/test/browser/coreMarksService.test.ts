@@ -125,6 +125,21 @@ suite('CoreMarksService', () => {
 		await close();
 	});
 
+	test('a mark gets its lines back when their removal is undone', async () => {
+		const { shown, open, close } = await setup([markOf('a.py', 6, 10, 'def two():', 'return 3')]);
+		const model = await open();
+		const states: string[][] = [];
+		for (const removed of [new Range(9, 1, 11, 1), new Range(4, 1, 7, 1)]) {
+			model.pushStackElement();
+			edit(model, removed, '');
+			states.push(shown());
+			await model.undo();
+			states.push(shown());
+		}
+		await close();
+		assert.deepStrictEqual(states, [['a.py 6-9'], ['a.py 6-10'], ['a.py 4-7'], ['a.py 6-10']]);
+	});
+
 	test('a mark finds its code after another version of the file was loaded', async () => {
 		const { open, write, reload, shown, close } = await setup([two]);
 		await open();
