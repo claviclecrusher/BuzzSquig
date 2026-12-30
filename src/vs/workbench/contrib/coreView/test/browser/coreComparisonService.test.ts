@@ -30,7 +30,7 @@ suite('CoreComparisonService', () => {
 	const code = ['import a', '', 'def one():', '    return 1', '', 'def two():', '    return 2', ''].join('\n');
 
 	/** `answer` is what the assistant finds for a rule. It reports that `times` times. */
-	async function setup(rules: string, answer: (rule: string) => IFoundBlock[] | undefined, times = 1) {
+	async function setup(rules: string, answer: (rule: string) => IFoundBlock[] | undefined | Promise<IFoundBlock[]>, times = 1) {
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider(root.scheme, store.add(new InMemoryFileSystemProvider())));
 		const write = (path: string, text: string) => fileService.writeFile(at(path), VSBuffer.fromString(text));
@@ -46,7 +46,7 @@ suite('CoreComparisonService', () => {
 				let missing = 0;
 				for (const rule of rules) {
 					requests.push(rule);
-					const found = answer(rule.rule);
+					const found = await answer(rule.rule);
 					if (found) {
 						for (let time = 0; time < times; time++) {
 							await service.take(rule.id, found);
@@ -62,7 +62,7 @@ suite('CoreComparisonService', () => {
 		await service.whenReady();
 		let reference: IReference<IResolvedTextEditorModel> | undefined;
 		return {
-			service, write, requests,
+			service, write, requests, fileService,
 			shown: async () => {
 				await settled();
 				return service.rules.get().map(({ text, isChecked, blocks }) => `${text}${isChecked ? '' : ' (new)'}: ${blocks.map(({ title, state, places }) => `${title} ${state} ${places.map(({ startLine, endLine, isLost }) => isLost ? 'lost' : `${startLine}-${endLine}`).join(' ')}`).join(', ')}`);
@@ -203,6 +203,36 @@ suite('CoreComparisonService', () => {
 		await timeout(250);
 		assert.deepStrictEqual([before, await shown()], [['One: is one kept 3-4'], ['One: is one check lost']]);
 		await close();
+	});
+
+	test('answers that are not saved yet stay when the file changes or cannot be written', async () => {
+		let meanwhile = async () => { };
+		const { service, write, shown, saved, fileService } = await setup('- One\n- Two', async rule => {
+			if (rule === 'Two') {
+				await meanwhile();
+			}
+			return [found(rule, 3, 4)];
+		});
+		meanwhile = async () => {
+			await write('.nazar/view/comparison.json', '{ "version": 1, "rules": [] }');
+			await service.refresh();
+		};
+		await service.check();
+		assert.deepStrictEqual([await shown(), (await saved()).length], [['One: One kept 3-4', 'Two: Two kept 3-4'], 2]);
+
+		const writeFile = fileService.writeFile.bind(fileService);
+		let linked: Promise<boolean> | undefined;
+		meanwhile = async () => {
+			fileService.writeFile = async () => {
+				await timeout(20);
+				fileService.writeFile = writeFile;
+				throw new Error('No connection');
+			};
+			linked = service.link(idOf(service, 'One'), at('a.py'), 6, 7);
+			await timeout(10);
+		};
+		await service.check();
+		assert.deepStrictEqual([await linked, await shown(), (await saved()).length], [false, ['One: One kept 3-4', 'Two: Two kept 3-4'], 2]);
 	});
 
 	test('a damaged file is not overwritten', async () => {

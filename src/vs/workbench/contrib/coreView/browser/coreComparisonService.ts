@@ -94,6 +94,8 @@ interface IFolderState {
 	text: string | undefined;
 	/** The file is there but cannot be understood. It is not overwritten then. */
 	isBroken: boolean;
+	/** The answers of a check that are not in the file yet. */
+	unsaved: ((state: IFolderState) => readonly IRuleRecord<IPlace>[])[];
 }
 
 /** A file with code of a rule that is loaded. */
@@ -226,17 +228,22 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		const key = folder.uri.toString();
 		let state = this._folders.get(key);
 		if (!state) {
-			state = { folder, rules: [], records: [], text: undefined, isBroken: false };
+			state = { folder, rules: [], records: [], text: undefined, isBroken: false, unsaved: [] };
 			this._folders.set(key, state);
 		}
 		state.rules = parseRules(rules ?? '');
 		if (state.text !== text) {
+			const before = placesOf(state);
 			state.text = text;
 			state.records = [];
 			state.isBroken = false;
 			if (text !== undefined) {
 				try {
-					const withId = (place: IRulePlace): IPlace => ({ ...place, id: generateUuid() });
+					// What is as before keeps its id, by which a check knows it.
+					const withId = (place: IRulePlace): IPlace => {
+						const index = before.findIndex(other => isEqualPlace(other, place));
+						return { ...place, id: index < 0 ? generateUuid() : before.splice(index, 1)[0].id };
+					};
 					state.records = parseComparison(text).map(record => ({
 						...record,
 						blocks: record.blocks.map(block => ({ ...block, places: block.places.map(withId) })),
@@ -246,6 +253,9 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 					state.isBroken = true;
 					this._logService.warn(`[coreView] ${comparisonPath} is not understood`, error);
 				}
+			}
+			for (const answer of state.isBroken ? [] : state.unsaved) {
+				state.records = answer(state);
 			}
 			this._track();
 		}
@@ -269,6 +279,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			throw new Error(brokenMessage);
 		}
 		this._takeOverPlaces(state);
+		const answers = state.unsaved.length;
 		const text = serializeComparison(state.records);
 		if (text !== state.text && (state.records.length || state.text !== undefined)) {
 			if (await hasLink(state.folder.uri, comparisonPath, this._fileService)) {
@@ -277,6 +288,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			await this._fileService.writeFile(joinPath(state.folder.uri, comparisonPath), VSBuffer.fromString(text));
 			state.text = text;
 		}
+		state.unsaved.splice(0, answers);
 	}
 
 	/** Saves what moved. When that fails it is saved with the next change. */
@@ -296,10 +308,12 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		return this._queue.queue(async () => {
 			let state: IFolderState | undefined;
 			let before: readonly IRuleRecord<IPlace>[] = [];
+			let answers = 0;
 			try {
 				state = await this._read(folder);
 				this._takeOverPlaces(state);
 				before = state.records;
+				answers = state.unsaved.length;
 				state.records = change(state);
 				this._track();
 				await this._write(state);
@@ -308,6 +322,9 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			} catch (error) {
 				if (state) {
 					state.records = before;
+					for (const answer of state.unsaved.slice(answers)) {
+						state.records = answer(state);
+					}
 					this._track();
 				}
 				this._notificationService.error(localize('notSaved', "The code of the rule could not be saved: {0}", error instanceof Error ? error.message : String(error)));
@@ -652,16 +669,18 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			...(reason ? { reason } : {}),
 			places: await this._placesOf(state.folder, places),
 		})));
-		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
 		const codeOf = ({ id }: IPlace) => {
-			const lines = tracked.get(id);
+			const lines = this._tracked.items.get().find(item => item.id === id);
 			const model = lines && !lines.isLost ? this._modelService.getModel(lines.uri) : undefined;
 			return lines && model ? hashOf(model, lines.startLine, lines.endLine) : undefined;
 		};
-		const isKept = request.isPartial ? ({ places }: IRuleBlock<IPlace>) => !places.some(({ id }) => this._checkedPlaces.has(id)) : undefined;
+		const checked = new Set(this._checkedPlaces);
+		const isKept = request.isPartial ? ({ places }: IRuleBlock<IPlace>) => !places.some(({ id }) => checked.has(id)) : undefined;
 		found.forEach(({ places }) => places.forEach(({ id }) => this._checkedPlaces.add(id)));
 		this._takeOverPlaces(state);
-		state.records = changeRecord(state, request.rule, record => withResult(record, request.rule, found, codeOf, isKept));
+		const answer = (state: IFolderState) => changeRecord(state, request.rule, record => withResult(record, request.rule, found, codeOf, isKept));
+		state.records = answer(state);
+		state.unsaved.push(answer);
 		this._track();
 		this._update();
 		if (!this._saveSoon.isScheduled()) {
