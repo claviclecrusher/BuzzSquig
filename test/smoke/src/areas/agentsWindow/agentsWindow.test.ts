@@ -1351,8 +1351,7 @@ export function setup(logger: Logger, quality: Quality) {
 				//     it resolves the SDK from the repo's `node_modules`
 				//     (`@openai/codex` is a devDependency).
 				//   - Publish builds: `product.agentSdks.codex` is stamped (only
-				//     when VSCODE_PUBLISH=true, see build/azure-pipelines/common/
-				//     agent-sdk-produce.yml) so the SDK is fetched from the CDN.
+				//     when VSCODE_PUBLISH=true) so the SDK is fetched from the CDN.
 				// In both cases an unavailable Codex is a regression — fail loudly.
 				// Otherwise (built non-publish CI, where the SDK is neither shipped
 				// nor stamped) Codex is legitimately absent, so skip gracefully.

@@ -6,7 +6,7 @@ The runtime side (`src/vs/platform/agentHost/`) verifies the archive before extr
 
 ## How the pipeline uses this
 
-The platform packaging jobs (Linux, macOS, Windows, Alpine) each include the shared template `build/azure-pipelines/common/agent-sdk-produce.yml` before the existing `gulp vscode-<platform>-<arch>-min-ci` step:
+The platform packaging jobs (Linux, macOS, Windows, Alpine) of Microsoft each included a shared template before the existing `gulp vscode-<platform>-<arch>-min-ci` step:
 
 ```yaml
 - template: ../../common/agent-sdk-produce.yml@self

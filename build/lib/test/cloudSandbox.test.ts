@@ -688,10 +688,9 @@ suite('Cloud Sandbox install setup', () => {
 		assert.equal(git.status, 0, git.stderr);
 		fs.mkdirSync(path.join(root, 'remote'));
 		fs.writeFileSync(path.join(root, 'remote', 'package.json'), '{}');
-		// The postinstall links .claude/CLAUDE.md and .claude/skills to these.
+		// The postinstall links .claude/CLAUDE.md to this.
 		fs.mkdirSync(path.join(root, '.github'));
 		fs.writeFileSync(path.join(root, '.github', 'copilot-instructions.md'), '');
-		fs.mkdirSync(path.join(root, '.agents', 'skills'), { recursive: true });
 		const results = [];
 		for (const args of [['install'], ['install', '--frozen-lockfile']]) {
 			const result = spawnSync(pnpm.command, [...pnpm.args, ...args], options);
