@@ -67,6 +67,7 @@ suite('CoreComparisonService', () => {
 				await settled();
 				return service.rules.get().map(({ text, isChecked, blocks }) => `${text}${isChecked ? '' : ' (new)'}: ${blocks.map(({ title, state, places }) => `${title} ${state} ${places.map(({ startLine, endLine, isLost }) => isLost ? 'lost' : `${startLine}-${endLine}`).join(' ')}`).join(', ')}`);
 			},
+			remove: (path: string) => fileService.del(at(path)),
 			saved: async () => JSON.parse((await fileService.readFile(at('.nazar/view/comparison.json'))).value.toString()).rules,
 			open: async (): Promise<ITextModel> => {
 				reference = await instantiationService.get(ITextModelService).createModelReference(at('a.py'));
@@ -193,11 +194,24 @@ suite('CoreComparisonService', () => {
 		assert.deepStrictEqual(await shown(), ['Never leave `<!--` in a page (new): ', 'Two (new): ']);
 	});
 
+	test('the code of a deleted file is not there any more', async () => {
+		const { service, shown, open, close, remove } = await setup('- One', () => [found('is one', 3, 4)]);
+		await service.check();
+		await open();
+		const before = await shown();
+		await remove('a.py');
+		await timeout(250);
+		assert.deepStrictEqual([before, await shown()], [['One: is one kept 3-4'], ['One: is one check lost']]);
+		await close();
+	});
+
 	test('a damaged file is not overwritten', async () => {
-		const { service, write, saved } = await setup('- One', () => [found('is one', 3, 4)]);
+		const { service, write, saved, requests } = await setup('- One', () => [found('is one', 3, 4)]);
 		await write('.nazar/view/comparison.json', '<<<<<<<');
 		await service.refresh();
 		assert.strictEqual(await service.link(idOf(service, 'One'), at('a.py'), 6, 7), false);
+		await service.check();
+		assert.deepStrictEqual(requests, []);
 		await assert.rejects(saved);
 	});
 });

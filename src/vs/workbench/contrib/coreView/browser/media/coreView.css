@@ -900,6 +900,8 @@
 	--comparison-kept: var(--vscode-testing-iconPassed);
 	--comparison-broken: var(--vscode-editorError-foreground);
 	--comparison-check: var(--vscode-editorWarning-foreground);
+	/* For the bar; what is scrolled asks for the width of its own part. */
+	container-type: inline-size;
 }
 
 .comparison-view .is-kept {
@@ -980,6 +982,7 @@
 .comparison-details {
 	align-items: center;
 	display: flex;
+	flex-wrap: wrap;
 	gap: 2px;
 	margin-top: 4px;
 }
@@ -1013,7 +1016,7 @@
 	border-color: color-mix(in srgb, var(--comparison-state) 60%, transparent);
 }
 
-.monaco-workbench .comparison-block:focus {
+.monaco-workbench :is(.comparison-block, .comparison-empty):focus {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: 0;
 }
@@ -1103,6 +1106,13 @@
 	white-space: nowrap;
 }
 
+/* The numbers are enough, the icons say what they count. */
+@container (max-width: 900px) {
+	.comparison-count .codicon + span {
+		display: none;
+	}
+}
+
 @container (max-width: 640px) {
 	.comparison-heads {
 		display: none;
@@ -1115,5 +1125,19 @@
 
 	.comparison-card {
 		position: static;
+	}
+}
+
+@container (max-width: 320px) {
+	.comparison-block-head {
+		flex-wrap: wrap;
+	}
+
+	.comparison-block-head .title {
+		flex-basis: 100%;
+	}
+
+	.comparison-block-head .state {
+		flex: 1;
 	}
 }
