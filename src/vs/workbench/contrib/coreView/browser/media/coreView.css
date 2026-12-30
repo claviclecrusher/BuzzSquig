@@ -998,6 +998,27 @@
 	white-space: pre-wrap;
 }
 
+.comparison-view .core-view-math {
+	position: relative;
+}
+
+/* Formulas reach a little out of their line, which would bring up the scroll bar. */
+.comparison-text:has(.core-view-math) {
+	margin: -4px 0;
+	padding: 4px 0;
+}
+
+.comparison-view .core-view-math .katex {
+	font-size: 1.1em;
+	white-space: normal;
+}
+
+.comparison-view .core-view-math .katex-display {
+	margin: 6px 0;
+	overflow: auto hidden;
+	padding: 2px 0;
+}
+
 .comparison-details {
 	align-items: center;
 	display: flex;

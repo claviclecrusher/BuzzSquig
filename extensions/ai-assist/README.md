@@ -161,9 +161,9 @@ The AI view shows what the assistant decided while it worked, and why: reasons a
 
 ### The comparison view
 
-The comparison view shows the rules of the project next to the code they are about, to keep an eye on what matters. Unlike the AI view it is no log: it follows the order of `.nazar/rules.md` and changes only when the rules or their code do. Each list item and each paragraph of that file is a rule. `Alt+Q` goes to the view after the AI view.
+The comparison view shows the rules of the project next to the code they are about, to keep an eye on what matters. Unlike the AI view it is no log: it follows the order of `.nazar/rules.md` and changes only when the rules or their code do. Each list item and each paragraph of that file is a rule. LaTeX in it (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) is drawn as formulas. `Alt+Q` goes to the view after the AI view.
 
-- **Find Code and Check** has the model of the chat look for the code of all rules. A broad rule gets several blocks, each for one thing it asks for. Each block says **Kept**, **Broken** or **Needs a check**, with the reason in one line. The arrow at a rule checks only that one again. Nothing is changed in the code.
+- **Find Code and Check** has the model of the chat look for the code of all rules. Up to three groups of six rules are checked at the same time; with a local model it is one after the other. A broad rule gets several blocks, each for one thing it asks for. Each block says **Kept**, **Broken** or **Needs a check**, with the reason in one line. The arrow at a rule checks only that one again. Nothing is changed in the code.
 - When a rule or the code of a block changes after a check, the block says **Needs a check**. With **Auto** (the setting `aiAssist.comparison.autoCheck`, off at first) these are checked again by themselves, ten seconds after the last change and not while the assistant works in the chat. Only what changed is sent, so new code elsewhere that breaks a rule is found with **Find Code and Check**.
 - **+** at a rule links a function or class to it. **Link to a Rule…** in the context menu of the editor links the selected lines. **×** takes code out. What you linked stays and what you took out stays out when the rule is checked again.
 - Rules that are not about code, such as the language of the answers, are listed at the end.

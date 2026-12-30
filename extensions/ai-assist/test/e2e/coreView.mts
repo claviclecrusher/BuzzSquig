@@ -627,6 +627,13 @@ const steps: Record<string, () => Promise<void>> = {
 		await comparison.getByRole('button', { name: /^Go to the next block: Broken/ }).click();
 		check(await blocks.nth(2).evaluate(node => node === node.ownerDocument.activeElement), true, 'goes to what is broken');
 
+		write('.nazar/rules.md', read('.nazar/rules.md')!.replace('- Experiments', '- Scores are divided by $\\sqrt{d_k}$, not \\(d_k\\), and cost $5\n- Experiments'));
+		await editor.until('formulas in a rule', async () => await comparison.locator('.comparison-text .katex').count() === 2 && await comparison.locator('.comparison-text .katex svg').count() === 1, soon);
+		check((await comparison.locator('.comparison-text').first().innerText()).endsWith('cost $5'), true, 'but none of a price');
+		await picture('13-formulas');
+		write('.nazar/rules.md', read('.nazar/rules.md')!.replace(/- Scores.*\n/, ''));
+		await editor.until('without that rule', async () => await comparison.locator('.katex').count() === 0, soon);
+
 		// By itself: only what changed.
 		scripts['Check these rules'] = [
 			[{ tool: 'read_file', input: { path: 'train.py' } }],
