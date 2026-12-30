@@ -279,11 +279,6 @@ For the following platforms only downloads are validated (and not install/runtim
 
 Debian 13 ARM32 is excluded because its time64 libraries do not satisfy the ARMHF DEB's legacy package dependencies. Debian 12 and Ubuntu 22.04 retain ARMHF desktop and package coverage pending removal of 32-bit ARM support.
 
-### Pipeline Files
-
-- [product-sanity-tests.yml](../../build/azure-pipelines/product-sanity-tests.yml) - Main pipeline definition
-- [sanity-tests.yml](../../build/azure-pipelines/common/sanity-tests.yml) - Reusable job template
-
 In the product build pipeline, the native Linux x64 sanity job excludes `desktop-linux-snap-x64` when `VSCODE_BUILD_LINUX_SNAP=false`, because no Snap artifact is built or published for that commit. Other native Linux sanity tests still run. With Snap building enabled, the job retains its full test selection.
 
 ### macOS Diagnostics
