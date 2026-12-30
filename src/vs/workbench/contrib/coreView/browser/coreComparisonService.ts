@@ -22,6 +22,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { codeHash, comparisonPath, IRuleBlock, IRuleItem, IRulePlace, IRuleRecord, isSamePlace, isVerdict, matchRecords, parseComparison, parseRules, placeAt, rulesPath, serializeComparison, withResult } from '../common/comparison.js';
 import { IComparedBlock, IComparedPlace, IComparedRule, IComparisonProgress, ICoreComparisonService, RuleState } from '../common/coreView.js';
+import { hasLink } from './agentFolder.js';
 import { ITrackedLines, TrackedLines } from './trackedLines.js';
 
 /** Registered by the AI Assist extension. */
@@ -113,12 +114,14 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	private _followers = 0;
 	private readonly _queue = new Sequencer();
 	private readonly _updateSoon = this._register(new RunOnceScheduler(() => this._update(), 0));
-	private readonly _checkSoon = this._register(new RunOnceScheduler(() => this._checkChanged(), quietTime));
+	private readonly _checkSoon = this._register(new RunOnceScheduler(() => this.checkChanged(), quietTime));
 	private _isAutomatic = false;
 	/** What was sent by itself. Without an answer it is not sent again until something changes. */
 	private readonly _tried = new Set<string>();
 	/** The rules that are being checked, by their id. */
 	private _requests = new Map<string, IRuleRequest>();
+	/** The places that the running check of some blocks answers for: those it was asked about, and those of its last answer. */
+	private readonly _checkedPlaces = new Set<string>();
 	private _ready: Promise<void>;
 
 	constructor(
@@ -261,6 +264,9 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		this._takeOverPlaces(state);
 		const text = serializeComparison(state.records);
 		if (text !== state.text && (state.records.length || state.text !== undefined)) {
+			if (await hasLink(state.folder.uri, comparisonPath, this._fileService)) {
+				throw new Error(localize('link', "{0} leads elsewhere through a symbolic link.", comparisonPath));
+			}
 			await this._fileService.writeFile(joinPath(state.folder.uri, comparisonPath), VSBuffer.fromString(text));
 			state.text = text;
 		}
@@ -444,8 +450,8 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		const { code: _code, ...own } = place;
 		return this._change(found.folder, state => changeRecord(state, found.rule.text, record => ({
 			...record,
-			blocks: record.blocks.some(({ places }) => places.some(other => isSamePlace(other, own)))
-				? record.blocks.map(block => ({ ...block, places: block.places.map(other => isSamePlace(other, own) ? { ...other, isByUser: true } : other) }))
+			blocks: record.blocks.some(({ places }) => places.some(other => isEqualPlace(other, own)))
+				? record.blocks.map(block => ({ ...block, places: block.places.map(other => isEqualPlace(other, own) ? { ...other, isByUser: true } : other) }))
 				: [...record.blocks, { title: '', places: [{ ...own, isByUser: true }] }],
 			excluded: record.excluded.filter(other => !isSamePlace(other, own)),
 		})));
@@ -518,7 +524,8 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		});
 	}
 
-	private async _checkChanged(): Promise<void> {
+	/** Checks what changed since the last check, as `checkChanges` does after some time. */
+	async checkChanged(): Promise<void> {
 		if (!CommandsRegistry.getCommand(checkRulesCommand) || this._progress.get()) {
 			// The extension starts after the window.
 			this._checkSoon.schedule();
@@ -542,17 +549,25 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			await Promise.all([...this._files].map(([, { loaded }]) => loaded));
 			this._update();
 			const requests = select(this._rules.get()).map(({ rule, isPartial }) => this._requestOf(rule, isPartial)).filter(request => {
-				const text = JSON.stringify(request);
-				return !isAutomatic || !this._tried.has(text) && this._tried.add(text);
+				const key = keyOf(request);
+				const isNew = !this._tried.has(key);
+				// Also those that the user asks for: a check that they stop does not start again by itself.
+				this._tried.add(key);
+				return isNew || !isAutomatic;
 			});
 			if (!requests.length) {
 				return;
 			}
 			this._requests = new Map(requests.map(request => [request.id, request]));
+			for (const { id, blocks } of this._rules.get()) {
+				if (this._requests.has(id)) {
+					blocks.filter(({ isOutdated }) => isOutdated).forEach(({ places }) => places.forEach(place => this._checkedPlaces.add(place.id)));
+				}
+			}
 			this._progress.set({ done: 0, total: requests.length }, undefined);
 			const outcome = await this._commandService.executeCommand<ICheckOutcome>(checkRulesCommand, requests, isAutomatic);
 			if (outcome?.isBusy) {
-				requests.forEach(request => this._tried.delete(JSON.stringify(request)));
+				requests.forEach(request => this._tried.delete(keyOf(request)));
 				this._checkSoon.schedule();
 			} else if (outcome?.missing) {
 				const message = outcome.missing === 1 ? localize('oneMissing', "1 rule was not checked. Check it again on its own.") : localize('missing', "{0} rules were not checked. Check them again.", outcome.missing);
@@ -573,6 +588,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			}
 		} finally {
 			this._requests = new Map();
+			this._checkedPlaces.clear();
 			this._progress.set(undefined, undefined);
 			following.dispose();
 		}
@@ -622,7 +638,8 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			const model = lines && !lines.isLost ? this._modelService.getModel(lines.uri) : undefined;
 			return lines && model ? hashOf(model, lines.startLine, lines.endLine) : undefined;
 		};
-		const isKept = request.isPartial ? (block: IRuleBlock<IPlace>) => !this._compare(block, false, tracked).isOutdated : undefined;
+		const isKept = request.isPartial ? ({ places }: IRuleBlock<IPlace>) => !places.some(({ id }) => this._checkedPlaces.has(id)) : undefined;
+		found.forEach(({ places }) => places.forEach(({ id }) => this._checkedPlaces.add(id)));
 		await this._change(folder, state => changeRecord(state, request.rule, record => withResult(record, request.rule, found, codeOf, isKept)));
 		const progress = this._progress.get();
 		if (progress && this._requests.has(id)) {
@@ -643,9 +660,17 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 }
 
+function keyOf(request: IRuleRequest): string {
+	return JSON.stringify({ ...request, isPartial: undefined });
+}
+
 function hashOf(model: ITextModel, startLine: number, endLine: number): string {
 	const last = Math.min(endLine, model.getLineCount());
 	return codeHash(Array.from({ length: Math.max(0, last - startLine + 1) }, (_, index) => model.getLineContent(startLine + index)));
+}
+
+function isEqualPlace(a: IRulePlace, b: IRulePlace): boolean {
+	return a.path === b.path && a.startLine === b.startLine && a.endLine === b.endLine;
 }
 
 function placesOf({ records }: IFolderState): IPlace[] {

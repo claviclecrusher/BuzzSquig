@@ -29,8 +29,8 @@ suite('CoreComparisonService', () => {
 	const at = (path: string) => URI.joinPath(root, path);
 	const code = ['import a', '', 'def one():', '    return 1', '', 'def two():', '    return 2', ''].join('\n');
 
-	/** `answer` is what the assistant finds for a rule. */
-	async function setup(rules: string, answer: (rule: string) => IFoundBlock[] | undefined) {
+	/** `answer` is what the assistant finds for a rule. It reports that `times` times. */
+	async function setup(rules: string, answer: (rule: string) => IFoundBlock[] | undefined, times = 1) {
 		const fileService = store.add(new FileService(new NullLogService()));
 		store.add(fileService.registerProvider(root.scheme, store.add(new InMemoryFileSystemProvider())));
 		const write = (path: string, text: string) => fileService.writeFile(at(path), VSBuffer.fromString(text));
@@ -48,7 +48,9 @@ suite('CoreComparisonService', () => {
 					requests.push(rule);
 					const found = answer(rule.rule);
 					if (found) {
-						await service.take(rule.id, found);
+						for (let time = 0; time < times; time++) {
+							await service.take(rule.id, found);
+						}
 					} else {
 						missing++;
 					}
@@ -59,9 +61,8 @@ suite('CoreComparisonService', () => {
 		const service: CoreComparisonService = store.add(instantiationService.createInstance(CoreComparisonService));
 		await service.whenReady();
 		let reference: IReference<IResolvedTextEditorModel> | undefined;
-		const settled = () => timeout(5);
 		return {
-			service, write, requests, settled,
+			service, write, requests,
 			shown: async () => {
 				await settled();
 				return service.rules.get().map(({ text, isChecked, blocks }) => `${text}${isChecked ? '' : ' (new)'}: ${blocks.map(({ title, state, places }) => `${title} ${state} ${places.map(({ startLine, endLine, isLost }) => isLost ? 'lost' : `${startLine}-${endLine}`).join(' ')}`).join(', ')}`);
@@ -79,6 +80,7 @@ suite('CoreComparisonService', () => {
 		};
 	}
 
+	const settled = () => timeout(5);
 	const found = (title: string, startLine: number, endLine: number, verdict = 'kept'): IFoundBlock => ({ title, verdict, reason: '', places: [{ uri: at('a.py'), startLine, endLine }] });
 	const edit = (model: ITextModel, range: Range, text: string) => model.pushEditOperations(null, [{ range, text }], () => null);
 	const idOf = (service: CoreComparisonService, text: string) => service.rules.get().find(rule => rule.text === text)!.id;
@@ -123,6 +125,72 @@ suite('CoreComparisonService', () => {
 		await service.check();
 		assert.deepStrictEqual([await shown(), service.rules.get()[0].blocks.map(({ isOutdated }) => isOutdated)], [['One:  check 6-7, is one kept 3-4, import kept 1-2'], [false, false, false]]);
 		assert.strictEqual(await service.link(idOf(service, 'One'), URI.from({ scheme: root.scheme, path: '/elsewhere.py' }), 1, 1), false);
+	});
+
+	test('linked code that belongs to two blocks can be taken out of each', async () => {
+		const { service, shown } = await setup('- One', () => [found('first', 3, 4), found('second', 3, 4)]);
+		await service.link(idOf(service, 'One'), at('a.py'), 3, 4);
+		await service.check();
+		const ids = service.rules.get()[0].blocks.flatMap(({ places }) => places.map(({ id }) => id));
+		assert.deepStrictEqual([await shown(), new Set(ids).size], [['One: first kept 3-4, second kept 3-4'], 2]);
+	});
+
+	test('code that changes during a check of other blocks stays', async () => {
+		let change = () => { };
+		const { service, shown, open, close, requests } = await setup('- One', () => {
+			change();
+			return requests.length === 1 ? [found('a', 3, 4), found('b', 6, 7)] : [found('a', 3, 4)];
+		});
+		await service.check();
+		const model = await open();
+		edit(model, new Range(4, 12, 4, 13), '3');
+		await settled();
+		change = () => edit(model, new Range(7, 12, 7, 13), '9');
+		await service.checkChanged();
+		assert.deepStrictEqual([await shown(), requests[1].isPartial], [['One: a kept 3-4, b check 6-7'], true]);
+		await close();
+	});
+
+	test('a second answer takes the place of the first', async () => {
+		const { service, shown, open, close, requests } = await setup('- One', () => requests.length === 1 ? [found('a', 3, 4), found('b', 6, 7)] : [found('new', 3, 4)], 2);
+		await service.check();
+		edit(await open(), new Range(4, 12, 4, 13), '3');
+		await settled();
+		await service.checkChanged();
+		assert.deepStrictEqual(await shown(), ['One: b kept 6-7, new kept 3-4']);
+		await close();
+	});
+
+	test('what got no answer is not asked again by itself', async () => {
+		const { service, write, requests } = await setup('- One\n- Two', rule => rule === 'One' ? [found('is one', 3, 4)] : undefined);
+		await service.check();
+		await service.checkChanged();
+		await write('.nazar/rules.md', '- One\n- Two, and more');
+		await service.refresh();
+		await service.checkChanged();
+		assert.deepStrictEqual(requests.map(({ rule }) => rule), ['One', 'Two', 'Two, and more']);
+	});
+
+	test('all lines that are linked by hand belong to the rule, also when the assistant found some of them', async () => {
+		const { service, shown } = await setup('- One', () => [found('is one', 4, 4)]);
+		await service.check();
+		await service.link(idOf(service, 'One'), at('a.py'), 3, 4);
+		assert.deepStrictEqual(await shown(), ['One: is one kept 4-4,  check 3-4']);
+		await service.check();
+		assert.deepStrictEqual(await shown(), ['One: is one kept 3-4']);
+	});
+
+	test('a line that was taken out does not hide the code around it', async () => {
+		const { service, shown, requests } = await setup('- One', () => requests.length > 1 ? [found('all', 1, 7, 'broken')] : [found('import', 1, 1)]);
+		await service.check();
+		await service.unlink([service.rules.get()[0].blocks[0].places[0].id]);
+		await service.check();
+		assert.deepStrictEqual(await shown(), ['One: all broken 1-7']);
+	});
+
+	test('the start of a comment without an end hides nothing', async () => {
+		const { shown } = await setup('- Never leave `<!--` in a page\n- Two', () => []);
+		assert.deepStrictEqual(await shown(), ['Never leave `<!--` in a page (new): ', 'Two (new): ']);
 	});
 
 	test('a damaged file is not overwritten', async () => {

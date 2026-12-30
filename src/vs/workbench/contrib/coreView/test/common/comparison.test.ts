@@ -51,7 +51,7 @@ suite('Comparison view', () => {
 			{ text: 'Do not change data/.', line: 18, section: 'For the data' },
 			{ text: 'Use this:\n```py\n- x = 1\n\n# no heading\n```', line: 21, section: 'Training' },
 		]);
-		assert.deepStrictEqual([parseRules(''), parseRules('<!-- open'), parseRules('# Title\r\n- a\r\n')], [[], [], [{ text: 'a', line: 2, section: 'Title' }]]);
+		assert.deepStrictEqual([parseRules(''), parseRules('# Title\r\n- a\r\n')], [[], [{ text: 'a', line: 2, section: 'Title' }]]);
 	});
 
 	test('a reworded rule keeps its record, another one does not', () => {

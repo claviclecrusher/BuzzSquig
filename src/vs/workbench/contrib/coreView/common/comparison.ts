@@ -36,7 +36,7 @@ export interface IRuleItem {
  */
 export function parseRules(text: string): IRuleItem[] {
 	// With as many lines as before.
-	const lines = text.replace(/<!--[\s\S]*?(?:-->|$)/g, comment => comment.replace(/[^\n]/g, '')).split(/\r?\n/);
+	const lines = text.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, '')).split(/\r?\n/);
 	const rules: { lines: string[]; readonly line: number; readonly isItem: boolean; readonly section: string | undefined }[] = [];
 	let heading: string | undefined;
 	let section: string | undefined;
@@ -243,8 +243,13 @@ export function placeAt(path: string, { startLine, endLine }: ILines, lines: rea
 
 /** Whether at least half of one of the two places is in the other. */
 export function isSamePlace(a: ILines & { readonly path: string }, b: ILines & { readonly path: string }): boolean {
+	return isMostlyIn(a, b) || isMostlyIn(b, a);
+}
+
+/** Whether at least half of the lines of `a` are in `b`. */
+function isMostlyIn(a: ILines & { readonly path: string }, b: ILines & { readonly path: string }): boolean {
 	const common = Math.min(a.endLine, b.endLine) - Math.max(a.startLine, b.startLine) + 1;
-	return a.path === b.path && common > 0 && 2 * common >= Math.min(a.endLine - a.startLine, b.endLine - b.startLine) + 1;
+	return a.path === b.path && common > 0 && 2 * common >= a.endLine - a.startLine + 1;
 }
 
 /**
@@ -259,12 +264,10 @@ export function withResult<T extends IRulePlace>(record: IRuleRecord<T>, rule: s
 		const places: T[] = [];
 		for (const place of block.places) {
 			const linked = own.find(other => isSamePlace(other, place));
-			if (linked) {
-				if (!places.some(other => isSamePlace(other, linked))) {
-					places.push({ ...linked, code: codeOf(linked) });
-				}
+			if (linked && !isUsed.has(linked)) {
+				places.push({ ...linked, code: codeOf(linked) });
 				isUsed.add(linked);
-			} else if (!record.excluded.some(other => isSamePlace(other, place))) {
+			} else if (linked ? !places.some(other => isSamePlace(other, linked)) : !record.excluded.some(other => isMostlyIn(place, other))) {
 				places.push(place);
 			}
 		}
