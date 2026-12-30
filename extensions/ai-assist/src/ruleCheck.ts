@@ -6,7 +6,7 @@
 import * as vscode from 'vscode';
 import { agentLoop, friendly, isCancellation, ToolInput, ToolOutcome } from './model';
 import { ruleCheckMessage, ruleCheckPrompt } from './prompts';
-import { Settings } from './settings';
+import { ModelPick, Settings } from './settings';
 import { SymbolMap } from './symbolMap';
 import { ruleCheckTools } from './toolDefinitions';
 import { WorkspaceTools } from './tools';
@@ -42,6 +42,8 @@ interface FoundBlock {
 
 /** More rules at once make the model skip some; with fewer it reads the same files again and again. */
 const rulesPerRequest = 6;
+/** How many requests run at the same time. The Connector keeps four sessions, so one is left for the chat. */
+const parallelRequests = 3;
 const verdicts = ['kept', 'broken', 'unclear'];
 
 /** The places in `text`, one on each line as path:first-last. Throws at one that is none. */
@@ -77,8 +79,31 @@ export class RuleChecker implements vscode.Disposable {
 		const reported = new Set<string>();
 		try {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: vscode.l10n.t("Checking the rules") }, async () => {
+				const pick = await this.settings.resolve('chat');
+				const [workspace, symbolMap] = await Promise.all([this.tools.describe(), this.symbols.forMessage()]);
+				const context = [workspace, ...(symbolMap ? [symbolMap] : [])].join('\n\n');
+				const groups: RuleRequest[][] = [];
 				for (let start = 0; start < rules.length; start += rulesPerRequest) {
-					await this.check(rules.slice(start, start + rulesPerRequest), id => reported.add(id), source.token);
+					groups.push(rules.slice(start, start + rulesPerRequest));
+				}
+				const queue = groups[Symbol.iterator]();
+				let failure: { readonly error: unknown } | undefined;
+				// A local model answers one request at a time anyway.
+				await Promise.all(Array.from({ length: pick.provider === 'local' ? 1 : parallelRequests }, async () => {
+					for (const group of queue) {
+						// Those that run already are finished, because they are paid for.
+						if (failure || source.token.isCancellationRequested) {
+							return;
+						}
+						try {
+							await this.check(pick, context, group, id => reported.add(id), source.token);
+						} catch (error) {
+							failure ??= { error };
+						}
+					}
+				}));
+				if (failure) {
+					throw (failure as { readonly error: unknown }).error;
 				}
 			});
 		} catch (error) {
@@ -101,16 +126,14 @@ export class RuleChecker implements vscode.Disposable {
 		this.stop();
 	}
 
-	private async check(rules: readonly RuleRequest[], onReport: (id: string) => void, token: vscode.CancellationToken): Promise<void> {
-		const pick = await this.settings.resolve('chat');
-		const [workspace, symbolMap] = await Promise.all([this.tools.describe(), this.symbols.forMessage()]);
+	private async check(pick: ModelPick, workspace: string, rules: readonly RuleRequest[], onReport: (id: string) => void, token: vscode.CancellationToken): Promise<void> {
 		const placeOf = ({ uri, startLine, endLine }: Lines) => `${this.tools.display(vscode.Uri.from(uri))}:${startLine}-${endLine}`;
 		/** What the files were when the model read them. */
 		const read = new Map<string, string>();
 		await agentLoop({
 			pick,
 			system: ruleCheckPrompt,
-			workspace: [workspace, ...(symbolMap ? [symbolMap] : [])].join('\n\n'),
+			workspace,
 			turns: [{
 				role: 'user',
 				content: ruleCheckMessage(rules.map(({ rule, section, isPartial, blocks, excluded }) => ({

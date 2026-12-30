@@ -20,6 +20,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -36,6 +37,7 @@ import { ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, iconButton, IRegionHost, maxEditorHeight, regionHeaderHeight, RegionView } from './coreViewBlocks.js';
 import { ComparisonViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, renderViewSwitch } from './coreViewToolbar.js';
+import { loadMath, renderMathText } from './mathText.js';
 import { ProjectViewPane } from './projectViewPane.js';
 
 /** Code this far outside of the visible part is there already. */
@@ -72,6 +74,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 	private readonly _focusable = new Map<string, HTMLElement>();
 	private _blocks: { readonly state: RuleState; readonly node: HTMLElement }[] = [];
 	private _shown = '';
+	private _mathLoading: Promise<void> | undefined;
 	private _isReady = false;
 	private _showsUnlinked = true;
 	private _scrollTop = 0;
@@ -96,6 +99,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		@ITextResourceConfigurationService private readonly _textConfigurationService: ITextResourceConfigurationService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super(ComparisonViewPane.ID, group, telemetryService, themeService, storageService, editorService);
 		const pane = this;
@@ -208,7 +212,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 			const isNewSection = !index || rule.section !== linked[index - 1].section || rule.uri.toString() !== linked[index - 1].uri.toString();
 			const names = [this._folderName(rule), rule.section].filter(name => name);
 			if (isNewSection && names.length) {
-				append(this._content, $('.comparison-section')).textContent = names.join(' · ');
+				this._addText(append(this._content, $('.comparison-section')), names.join(' · '));
 			}
 			this._addRule(rule, isBusy);
 		});
@@ -227,6 +231,22 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		}
 	}
 
+	/** Text with its LaTeX drawn as formulas, at once or as soon as that can be done. */
+	private _addText(parent: HTMLElement, text: string, isOneLine = false): void {
+		if (!renderMathText(parent, text, isOneLine)) {
+			this._loadMath();
+		}
+	}
+
+	private _loadMath(): void {
+		this._mathLoading ??= loadMath().then(() => {
+			if (!this._store.isDisposed) {
+				this._shown = '';
+				this._schedule();
+			}
+		}, error => this._logService.error('[coreView] formulas cannot be drawn', error));
+	}
+
 	private _sections(): HTMLElement[] {
 		return [...this._content.children].filter((node): node is HTMLElement => isHTMLElement(node) && !!node.dataset.rule);
 	}
@@ -240,7 +260,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		const section = append(this._content, $('.comparison-rule', { role: 'group', 'aria-label': rule.text }));
 		section.dataset.rule = rule.id;
 		const card = append(append(section, $('.comparison-side')), $(`.comparison-card.is-${state}`));
-		append(card, $('.comparison-text')).textContent = rule.text;
+		this._addText(append(card, $('.comparison-text')), rule.text);
 		const details = append(card, $('.comparison-details'));
 		this._addRuleLink(details, rule);
 		append(details, $('span.count')).textContent = rule.blocks.length === 1 ? localize('oneBlock', "1 block") : localize('blocks', "{0} blocks", rule.blocks.length);
@@ -266,13 +286,13 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		const node = append(parent, $(`.comparison-block.is-${state}`, { role: 'group', 'aria-label': `${label}: ${stateLabels[state]}`, tabindex: '-1' }));
 		this._blocks.push({ state, node });
 		const head = append(node, $('.comparison-block-head'));
-		append(head, $('.title')).textContent = label;
+		this._addText(append(head, $('.title')), label);
 		const tag = append(head, $('span.state'));
 		tag.append(renderIcon(stateIcons[state]));
 		append(tag, $('span')).textContent = stateLabels[state];
 		iconButton(head, Codicon.close, localize('unlinkBlock', "Take this block out of the rule"), () => this._comparisonService.unlink(places.map(({ id }) => id)), this._contentStore, this._hoverService);
 		if (note) {
-			append(node, $('.note')).textContent = note;
+			this._addText(append(node, $('.note')), note);
 		}
 		for (const place of places) {
 			if (place.isLost) {
@@ -295,7 +315,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		this._keepFocus(head, 'unlinked');
 		for (const rule of this._showsUnlinked ? rules : []) {
 			const row = append(section, $('.comparison-row'));
-			append(row, $('span.text')).textContent = rule.text;
+			this._addText(append(row, $('span.text')), rule.text, true);
 			this._addRuleLink(row, rule);
 			this._addLinkButton(row, rule);
 		}
