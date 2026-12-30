@@ -79,6 +79,9 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 		super.setEditorVisible(visible);
 		if (visible) {
 			this._schedule();
+		} else {
+			// Hidden code editors would still work with every key in the files they show.
+			this._views.clearAndDisposeAll();
 		}
 	}
 
