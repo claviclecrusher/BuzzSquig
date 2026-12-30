@@ -14,9 +14,9 @@ import { AiReviewCommandId } from '../../aiReview/common/aiReview.js';
 import { CoreViewCommandId } from '../common/coreView.js';
 import { addButton, iconButton } from './coreViewBlocks.js';
 
-// What the structure view and the algorithm view have in common.
+// What the structure view, the algorithm view and the AI view have in common.
 
-type ViewCommand = CoreViewCommandId.ShowClasses | CoreViewCommandId.ShowAlgorithms;
+type ViewCommand = CoreViewCommandId.ShowClasses | CoreViewCommandId.ShowAlgorithms | CoreViewCommandId.ShowAi;
 
 /** The buttons to go to another view. */
 export function renderViewSwitch(toolbar: HTMLElement, active: ViewCommand, commandService: ICommandService, store: DisposableStore, hoverService: IHoverService): void {
@@ -28,6 +28,7 @@ export function renderViewSwitch(toolbar: HTMLElement, active: ViewCommand, comm
 	add(CoreViewCommandId.ShowEditor, localize('editorView', "Editor"), localize('toEditorView', "Go to the editor view"));
 	add(CoreViewCommandId.ShowClasses, localize('structure', "Structure"), localize('toStructureView', "Go to the structure view"));
 	add(CoreViewCommandId.ShowAlgorithms, localize('algorithm', "Algorithm"), localize('toAlgorithmView', "Go to the algorithm view"));
+	add(CoreViewCommandId.ShowAi, localize('ai', "AI"), localize('toAiView', "Go to the AI view: what the AI decided, and why"));
 }
 
 /** How many AI changes there are, and the buttons to go through them and to decide about all. */

@@ -32,7 +32,7 @@ import { getNotebookEditorFromEditorPane, INotebookEditor } from '../../notebook
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, IAiReviewEdit, IAiReviewFile, IAiReviewNewCell, IAiReviewService, IAiReviewSnapshot, resourceOf } from '../common/aiReview.js';
-import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
+import { aiViewEditorId, CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
 import './aiReviewNotebook.contribution.js';
 import { AiReviewController } from './aiReviewController.js';
 import { AiReviewService } from './aiReviewService.js';
@@ -57,7 +57,7 @@ CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponen
 	const service = accessor.get(IAiReviewService);
 	const file = service.pendingFiles.get().find(file => isEqual(file.resource, URI.revive(uri))) ?? service.getFile(URI.revive(uri));
 	// Nobody asked to leave the structure view, which shows the change as well, or the place where the user types: the next keys would be lost.
-	const stays = preserveFocus && (isCoreViewActive(accessor) || isUserTyping(accessor));
+	const stays = preserveFocus && (isCoreViewActive(accessor) || accessor.get(IEditorService).activeEditorPane?.getId() === aiViewEditorId || isUserTyping(accessor));
 	return file && !stays ? openFile(accessor, file, preserveFocus) : undefined;
 });
 
