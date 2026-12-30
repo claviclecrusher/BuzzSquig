@@ -102,11 +102,17 @@ export async function openProjectRules(): Promise<void> {
 		return;
 	}
 	const uri = vscode.Uri.joinPath(folder.uri, ownFile);
-	if (!await exists(uri)) {
+	const isNew = !await exists(uri);
+	if (isNew) {
 		if (await hasLink(folder.uri, ownFile)) {
 			throw new Error(vscode.l10n.t("{0} cannot be made: it leads elsewhere through a symbolic link.", ownFile));
 		}
 		await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(newFile));
 	}
-	await vscode.window.showTextDocument(uri);
+	const editor = await vscode.window.showTextDocument(uri, { preview: false });
+	if (isNew) {
+		// Below the comment, where the rules go.
+		const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+		editor.selection = new vscode.Selection(end, end);
+	}
 }
