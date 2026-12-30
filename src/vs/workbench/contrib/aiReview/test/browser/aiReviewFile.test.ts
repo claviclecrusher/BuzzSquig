@@ -610,5 +610,15 @@ suite('AiReviewFile', () => {
 			await write(file, model.getValue().replace('x=3', 'x = 3').replace('one', '1'));
 			assert.deepStrictEqual(changes(file), ['three -> x = 3']);
 		});
+
+		test('a change goes on waiting when another program writes in the middle of it or takes a part of it out', async () => {
+			const { file, model } = create();
+			await aiEdit(file, 'three', 'three\nfirst\nsecond');
+			await write(file, model.getValue().replace('first\n', 'first\n\n'));
+			const inside = changes(file);
+			await aiEdit(file, 'three', 'THREE');
+			await write(file, model.getValue().replace('THREE', 'three'));
+			assert.deepStrictEqual({ inside, part: changes(file) }, { inside: [' -> first||second'], part: [' -> first||second'] });
+		});
 	});
 });

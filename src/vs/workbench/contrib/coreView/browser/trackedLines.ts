@@ -66,7 +66,12 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 		this._find(model);
 		if (!this._models.has(key)) {
 			const store = new DisposableStore();
-			store.add(model.onDidChangeContent(event => this._onDidChangeContent(model, event)));
+			const cuts: Cuts = new Map();
+			let version = model.getAlternativeVersionId();
+			store.add(model.onDidChangeContent(event => {
+				this._onDidChangeContent(model, event, version, cuts);
+				version = model.getAlternativeVersionId();
+			}));
 			store.add(toDisposable(() => {
 				for (const [id, decoration] of [...this._decorations]) {
 					if (decoration.model === model) {
@@ -103,9 +108,20 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 		this._decorations.set(id, { model, id: decoration });
 	}
 
-	private _onDidChangeContent(model: ITextModel, { changes }: IModelContentChangedEvent): void {
+	/** `version` is the version of the text before the change. */
+	private _onDidChangeContent(model: ITextModel, { changes, isUndoing, isRedoing }: IModelContentChangedEvent, version: number, cuts: Cuts): void {
+		const cutLines = isUndoing || isRedoing ? cuts.get(model.getAlternativeVersionId()) : undefined;
+		const placed = this._items.get().filter(({ id }) => this._decorations.get(id)?.model === model);
+		if (placed.some(item => changes.some(({ range }) => isAcrossEnd(range, item)))) {
+			cuts.set(version, new Map(placed.map(item => [item.id, item])));
+		}
 		for (const item of this._items.get()) {
 			const decoration = this._decorations.get(item.id);
+			const lines = cutLines?.get(item.id);
+			if (decoration?.model === model && lines) {
+				this._place(model, item.id, lines);
+				continue;
+			}
 			const change = decoration?.model === model ? changes.find(({ range }) => isAround(range, item)) : undefined;
 			if (!decoration || !change) {
 				continue;
@@ -147,6 +163,14 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 			this._items.set(items, undefined);
 		}
 	}
+}
+
+/** Where items were before a change took away their first or last lines, by the version of the text. Undo brings the lines back, but not into the decoration. */
+type Cuts = Map<number, ReadonlyMap<string, ILines>>;
+
+/** Whether a change goes over the start or the end of an item. */
+function isAcrossEnd(range: IRange, { startLine, endLine }: ILines): boolean {
+	return range.startLineNumber !== range.endLineNumber && (range.startLineNumber <= startLine && range.endLineNumber >= startLine || range.startLineNumber <= endLine && range.endLineNumber >= endLine);
 }
 
 /** Whether a change took away all lines of an item and more. */

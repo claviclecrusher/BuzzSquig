@@ -141,7 +141,7 @@ export function divide(reviewed: IReviewedText, text: string): { readonly found:
 		if (candidate && isDifferent) {
 			found.set(replacement, candidate);
 			kept.push(replacement);
-		} else if (isDifferent && isPartOf(replacement, original, fromText.filter(({ replaceRange }) => overlaps(replaceRange, ranges[index])))) {
+		} else if (fromOriginal.some(({ replaceRange }) => replaceRange.intersectsOrTouches(replacement.replaceRange)) && isPartOf(replacement, original, ranges[index], fromText.filter(({ replaceRange }) => overlaps(replaceRange, ranges[index])))) {
 			kept.push(replacement);
 		}
 	});
@@ -158,11 +158,18 @@ function size(changes: readonly StringReplacement[]): number {
 	return changes.reduce((sum, { replaceRange, newText }) => sum + replaceRange.length + newText.length, 0);
 }
 
-/** Whether something that is only in the new text of `change` is in what others made of it, as when a program formats the file. */
-function isPartOf(change: StringReplacement, original: string, others: readonly StringReplacement[]): boolean {
+/**
+ * Whether something that is only in the new text of `change` is in what others made of it, as when a program formats the
+ * file or somebody writes a line in the middle of it. `range` is where the new text was before `others`.
+ */
+function isPartOf(change: StringReplacement, original: string, range: OffsetRange, others: readonly StringReplacement[]): boolean {
 	const wordsOf = (text: string) => text.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) ?? [];
 	const before = new Set(wordsOf(change.replaceRange.substring(original)));
-	const after = new Set(others.flatMap(({ newText }) => wordsOf(newText)));
+	const untouched = others.reduce((parts, { replaceRange }) => parts.flatMap(part => [
+		OffsetRange.tryCreate(part.start, Math.min(part.endExclusive, replaceRange.start)),
+		OffsetRange.tryCreate(Math.max(part.start, replaceRange.endExclusive), part.endExclusive),
+	].filter(part => part !== undefined)), [range]);
+	const after = new Set([...others.map(({ newText }) => newText), ...untouched.map(part => part.delta(-range.start).substring(change.newText))].flatMap(wordsOf));
 	return wordsOf(change.newText).some(word => !before.has(word) && after.has(word));
 }
 
