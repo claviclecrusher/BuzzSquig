@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/aiReview.css';
-import { $, append } from '../../../../base/browser/dom.js';
+import { $, append, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { themeColorFromId } from '../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
 import { ObservableCodeEditor, observableCodeEditor } from '../../../../editor/browser/observableCodeEditor.js';
@@ -21,6 +21,7 @@ import { Range } from '../../../../editor/common/core/range.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { IEditorContribution, ScrollType } from '../../../../editor/common/editorCommon.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
+import { TokenizationRegistry } from '../../../../editor/common/languages.js';
 import { IModelDeltaDecoration, ITextModel, MinimapPosition, OverviewRulerLane, TrackedRangeStickiness } from '../../../../editor/common/model.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../editor/common/viewModel/inlineDecorations.js';
@@ -80,6 +81,9 @@ export function renderRemovedLines(editor: ICodeEditor, original: ITextModel, hu
 	return renderLines(source, RenderOptions.fromEditor(editor), inline, domNode, true).heightInLines;
 }
 
+/** The theme gave the code other colors, and the texts have them. Removed lines are drawn only once, so they have to be drawn again. */
+export const onDidChangeTokenColors = Event.debounce(Event.filter(TokenizationRegistry.onDidChange, event => event.changedColorMap), () => undefined, 0);
+
 /** How long after a key the user still counts as typing. */
 const typingPause = 10_000;
 
@@ -121,9 +125,11 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		this._register(toDisposable(() => filePending.reset()));
 		this._register(autorun(reader => filePending.set(!!this.file.read(reader)?.pending.read(reader))));
 
+		const tokenColors = observableSignalFromEvent(this, onDidChangeTokenColors);
 		this._register(autorun(reader => {
 			const file = this.file.read(reader);
 			if (file?.pending.read(reader)) {
+				tokenColors.read(reader);
 				this._editorObs.getOption(EditorOption.fontInfo).read(reader);
 				this._editorObs.getOption(EditorOption.lineHeight).read(reader);
 				this._renderHunks(file, file.hunks.read(reader), reader.store);
@@ -362,6 +368,9 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		this._editor.addOverlayWidget(widget);
 		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
 		store.add(Event.any<unknown>(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => this._editor.layoutOverlayWidget(widget)));
+		// Made in a hidden editor, as when the AI edits behind another tab, they have no size until it is shown.
+		const sizeObserver = store.add(new DisposableResizeObserver('AiReviewController.hunkButtons', () => this._editor.layoutOverlayWidget(widget), getWindow(this._editor.getContainerDomNode())));
+		store.add(sizeObserver.observe(domNode));
 		this._editor.layoutOverlayWidget(widget);
 	}
 

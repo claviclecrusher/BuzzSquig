@@ -21,7 +21,7 @@ import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { lineAddDecoration, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
+import { lineAddDecoration, onDidChangeTokenColors, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
 import { IContainer } from '../common/structure.js';
 import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
@@ -229,6 +229,12 @@ export class BlockView extends Disposable {
 			view.update(region);
 		}
 		this._updateSelection();
+	}
+
+	redraw(): void {
+		for (const [, view] of this._regions) {
+			view.redraw();
+		}
 	}
 
 	/** Without making the buttons again, between the two clicks of a double click. */
@@ -445,6 +451,11 @@ export class RegionView extends Disposable {
 			}
 		}));
 		this._register(this.editor.onDidBlurEditorWidget(() => this._host.release()));
+		this._register(onDidChangeTokenColors(() => {
+			if (this._region) {
+				this._renderChanges(this._region);
+			}
+		}));
 		const updateDirty = (uri: URI) => {
 			if (uri.toString() === this._region?.uri.toString()) {
 				this.domNode.classList.toggle('is-dirty', this._textFileService.isDirty(uri));
@@ -517,6 +528,10 @@ export class RegionView extends Disposable {
 			this.editor.layout({ width: this._host.editorWidth, height });
 			this._host.setEditorHeight(this._region.id, height);
 		}
+	}
+
+	redraw(): void {
+		this.editor.render();
 	}
 
 	/** Shows what the user changed; the AI changes come with the editor. */

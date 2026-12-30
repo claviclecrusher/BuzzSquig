@@ -9,7 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../base/common/date.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
@@ -52,7 +52,7 @@ interface IGraph {
 }
 
 /** The decisions of the assistant and the reasons they rest on, joined by arrows, the newest at the top. */
-export class AiViewPane extends ProjectViewPane<IDisposable> {
+export class AiViewPane extends ProjectViewPane {
 
 	static readonly ID = aiViewEditorId;
 

@@ -110,6 +110,12 @@
 	cursor: default;
 }
 
+/* In high contrast the background is the same as that of the others. */
+.core-view .core-button[aria-pressed="true"]:is(.toggle, .core-view-switch *):not(:focus-visible) {
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
 .core-view-toolbar .count {
 	font-variant-numeric: tabular-nums;
 	min-width: 56px;

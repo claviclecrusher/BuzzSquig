@@ -18,8 +18,13 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { AiReviewController } from '../../aiReview/browser/aiReviewController.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 
+interface IProjectViewPart extends IDisposable {
+	/** Draws what changed while the view was hidden, since a code editor outside of the page draws nothing. */
+	redraw(): void;
+}
+
 /** What the views of the whole project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
-export abstract class ProjectViewPane<TView extends IDisposable> extends EditorPane {
+export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectViewPart> extends EditorPane {
 
 	protected _root!: HTMLElement;
 	protected _toolbar!: HTMLElement;
@@ -78,6 +83,9 @@ export abstract class ProjectViewPane<TView extends IDisposable> extends EditorP
 	protected override setEditorVisible(visible: boolean): void {
 		super.setEditorVisible(visible);
 		if (visible) {
+			for (const [, view] of this._views) {
+				view.redraw();
+			}
 			this._schedule();
 		}
 	}
