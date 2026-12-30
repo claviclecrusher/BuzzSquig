@@ -393,7 +393,8 @@ export class WorkspaceTools {
 		if (reason && !await call.approve({ kind: 'change', reason, text })) {
 			return { ok: false, text: 'The user did not let this file be changed. Go on without it, or say what you need it for.' };
 		}
-		const isUnsaved = vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.toString() === uri.toString());
+		const isDirty = () => vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.toString() === uri.toString());
+		const isUnsaved = isDirty();
 		const didNotChange = await call.willChange(uri);
 		let result: EditResult | undefined;
 		try {
@@ -416,7 +417,9 @@ export class WorkspaceTools {
 			// The others are listed in the chat; opening each would take the user from file to file.
 			await this.pending.reveal(uri, true);
 		}
-		return { ok: true, text: describe(result) + (isUnsaved ? ' The user has unsaved changes in this file, so it is not saved: commands do not see the change until the user saves it.' : '') };
+		const note = isUnsaved ? ' The user has unsaved changes in this file, so it is not saved: commands do not see the change until the user saves it.'
+			: isDirty() ? ' It could not be saved, for example because the file is read-only: commands do not see the change. Tell the user.' : '';
+		return { ok: true, text: describe(result) + note };
 	}
 
 	private async proposeEdit(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
