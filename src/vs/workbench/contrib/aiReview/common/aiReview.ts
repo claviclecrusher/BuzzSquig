@@ -12,6 +12,7 @@ import { ITextModel } from '../../../../editor/common/model.js';
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 
 // Review of the changes an AI made to files. The changed text is in the files at once; the text
@@ -39,6 +40,9 @@ export const enum AiReviewCommandId {
 
 export const ctxAiReviewPending = new RawContextKey<boolean>('aiReviewPending', false, localize('aiReviewPending', "Whether AI changes in any file wait for review"));
 export const ctxAiReviewFilePending = new RawContextKey<boolean>('aiReviewFilePending', false, localize('aiReviewFilePending', "Whether AI changes in the file of the editor wait for review"));
+
+/** The focus is in the chat of the AI Assist extension. */
+export const ctxInAiChat = FocusedViewContext.isEqualTo('aiAssist.chat');
 
 /** The file on the disk that `uri` belongs to: for a cell its notebook. */
 export function resourceOf(uri: URI): URI {

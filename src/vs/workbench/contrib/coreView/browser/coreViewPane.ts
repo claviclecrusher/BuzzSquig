@@ -25,7 +25,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { AiReviewController, hunkLines } from '../../aiReview/browser/aiReviewController.js';
+import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
 import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
@@ -41,14 +41,18 @@ import { ProjectViewPane } from './projectViewPane.js';
 import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
+/** The buttons and the wheel stop here, unless the diagram only fits into the window when it is smaller. */
 const minZoom = 0.2;
 /** Below it code cannot be read. */
 const minReadableZoom = 0.7;
 const maxZoom = 2;
 /** Blocks this far outside of the visible part are there already. */
 const overscan = 400;
+/** What is smaller on the screen is left out: nobody sees more than a dot, and a big project has tens of thousands of blocks. */
+const minVisibleSize = 8;
 const relationsKey = 'coreView.showsRelations';
 const directionKey = 'coreView.direction';
+const openKey = 'coreView.open';
 /** The height that a closed block has for each line at its side. */
 const lineHeight = 18;
 
@@ -69,6 +73,10 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _open = new Set<string>();
 	/** The user chose what is open; a map that comes later does not change it. */
 	private _isChosen = false;
+	/** What was open when the window was closed is open again, until the user comes from some code. */
+	private _isRestored = false;
+	/** The file to open in addition, once the structure is known. */
+	private _alsoOpen: string | undefined;
 	private _from: { readonly file: string; readonly line: number } | undefined;
 	/** The class or function whose calls are shown one by one. */
 	private _selected: { readonly node: string; readonly member?: string } | undefined;
@@ -83,7 +91,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _layout: ILayout = { nodes: new Map(), width: 0, height: 0 };
 	private readonly _containerViews = this._register(new DisposableMap<string, ContainerView>());
 	/** The block to bring into view with the next update. */
-	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping } } | undefined;
+	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping; readonly keepsFocus: boolean } } | undefined;
 	/** The block that was brought into view, until the user moves on. Blocks grow when their code arrives, and it stays in view. */
 	private _revealed: string | undefined;
 	/** The block that stays where it is on the screen when the others move. */
@@ -109,6 +117,11 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
 		this._direction = _storageService.get(directionKey, StorageScope.PROFILE) === 'down' ? 'down' : 'right';
+		const open = _storageService.getObject<string[]>(openKey, StorageScope.WORKSPACE);
+		if (Array.isArray(open)) {
+			this._open = new Set(open);
+			this._isChosen = this._isRestored = true;
+		}
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
@@ -210,13 +223,26 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const from = options?.from;
 		if (from) {
 			const file = from.uri.toString();
-			if (file !== this._from?.file) {
+			if (this._isRestored) {
+				this._isRestored = false;
+				this._alsoOpen = file;
+			} else if (file !== this._from?.file) {
 				this._isChosen = false;
 			}
 			this._from = { file, line: from.line };
 			this._reveal = this._blockOfOrigin();
 		}
 		this._schedule();
+	}
+
+	protected override saveState(): void {
+		if (this._isChosen) {
+			const { containers } = this._structure;
+			this._storageService.store(openKey, JSON.stringify([...this._open].filter(id => !containers.size || containers.has(id))), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this._storageService.remove(openKey, StorageScope.WORKSPACE);
+		}
+		super.saveState();
 	}
 
 	private _start(): void {
@@ -227,6 +253,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
 			this._symbolMapService.state.read(reader);
+			this._symbolMapService.progress.read(reader);
 			this._changes?.structure.read(reader);
 			this._changes?.edited.read(reader);
 			this._reviewService.pendingFiles.read(reader);
@@ -268,8 +295,8 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		}
 	}
 
-	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. */
-	goToChange(direction: 'next' | 'previous'): void {
+	/** Goes to the next or previous AI change, by file: where a block is depends on what is open. With `keepsFocus` the user can go on typing where they are. */
+	goToChange(direction: 'next' | 'previous', keepsFocus = false): void {
 		const changes = (this._regions?.regions ?? []).filter(region => this._graph.nodes.has(this._nodeOf(region))).flatMap(region => region.hunks.map(hunk => {
 			const { first, last } = hunkLines(hunk, region.model);
 			return { file: region.uri.toString(), startLine: first, endLine: last, region, hunk };
@@ -285,7 +312,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		if (this._zoom.get() < minReadableZoom) {
 			this._setZoom(1);
 		}
-		this._reveal = { id, change: next };
+		this._reveal = { id, change: { ...next, keepsFocus } };
 		this._schedule();
 	}
 
@@ -314,6 +341,10 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		if (!this._isChosen) {
 			// A single folder alone would say nothing.
 			this._open = new Set([...structure.tops.length === 1 ? structure.tops : [], ...this._from ? structure.pathTo(this._from.file) : []]);
+		}
+		if (this._alsoOpen && structure.containers.size) {
+			this._open = new Set([...this._open, ...structure.pathTo(this._alsoOpen)]);
+			this._alsoOpen = undefined;
 		}
 		if (this._selected && !graph.nodes.has(this._selected.node)) {
 			this._selected = undefined;
@@ -504,7 +535,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 				const view = this._views.get(reveal.id)?.region(reveal.change.region.id);
 				if (view) {
 					view.domNode.scrollIntoView({ block: 'nearest' });
-					AiReviewController.get(view.editor)?.reveal(reveal.change.hunk);
+					this._revealChange(view.editor, reveal.change.hunk, reveal.change.keepsFocus);
 				}
 			}
 			return;
@@ -545,7 +576,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const top = this._scroller.scrollTop / zoom - margin - overscan;
 		const right = left + this._scroller.clientWidth / zoom + 2 * overscan;
 		const bottom = top + this._scroller.clientHeight / zoom + 2 * overscan;
-		const isVisible = (box: IBox) => box.x < right && box.x + box.width > left && box.y < bottom && box.y + box.height > top;
+		const isVisible = (box: IBox) => Math.max(box.width, box.height) * zoom >= minVisibleSize && box.x < right && box.x + box.width > left && box.y < bottom && box.y + box.height > top;
 
 		for (const [id, view] of [...this._views]) {
 			const place = this._layout.nodes.get(id);
@@ -612,7 +643,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 
 	private _setZoom(zoom: number, at?: { clientX: number; clientY: number }): void {
 		const before = this._zoom.get();
-		const next = clamp(Math.abs(zoom - 1) < 0.04 ? 1 : zoom, minZoom, maxZoom);
+		const next = clamp(Math.abs(zoom - 1) < 0.04 ? 1 : zoom, Math.min(minZoom, this._fittingZoom), maxZoom);
 		if (next === before) {
 			return;
 		}
@@ -627,9 +658,9 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		this._scroller.scrollTop = top;
 	}
 
-	private _fit(): void {
-		const zoom = Math.min(1, this._scroller.clientWidth / (this._layout.width + 2 * margin), this._scroller.clientHeight / (this._layout.height + 2 * margin));
-		this._setZoom(zoom);
+	/** With it the whole diagram is in the window. */
+	private get _fittingZoom(): number {
+		return Math.min(1, this._scroller.clientWidth / (this._layout.width + 2 * margin), this._scroller.clientHeight / (this._layout.height + 2 * margin));
 	}
 
 	// --- the bar at the top
@@ -668,9 +699,9 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 
 		const zoom = append(tools, $('.core-view-group'));
 		iconButton(zoom, Codicon.zoomOut, localize('zoomOut', "Zoom Out"), () => this._setZoom(this._zoom.get() / 1.2), store, this._hoverService);
-		addButton(zoom, 'text', `${Math.round(this._zoom.get() * 100)}%`, localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
+		addButton(zoom, 'text', percent(this._zoom.get()), localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
 		iconButton(zoom, Codicon.zoomIn, localize('zoomIn', "Zoom In"), () => this._setZoom(this._zoom.get() * 1.2), store, this._hoverService);
-		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._fit(), store, this._hoverService);
+		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._setZoom(this._fittingZoom), store, this._hoverService);
 		if (this._regions?.notShown) {
 			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
@@ -680,7 +711,10 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 
 	private _renderMessage(): void {
 		const state = this._symbolMapService.state.get();
-		const text = state === SymbolMapState.Loading ? localize('loading', "Reading the code of the project…")
+		const progress = this._symbolMapService.progress.get();
+		const text = state === SymbolMapState.Loading ? progress
+			? localize('loadingFiles', "Reading the code of the project… {0} of {1} files", progress.done.toLocaleString(), progress.total.toLocaleString())
+			: localize('loading', "Reading the code of the project…")
 			: state === SymbolMapState.Missing ? localize('missing', "The structure is not known yet. AI Assist reads the code once it runs in a folder you trust.")
 				: state === SymbolMapState.Failed ? localize('failed', "The code of the project could not be read.")
 					: state === SymbolMapState.Ready && !this._containers.size ? localize('nothing', "No classes or functions were found in this project.") : '';
@@ -688,4 +722,9 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		this._message.classList.toggle('empty', !text);
 		this._message.classList.toggle('over', !this._containers.size);
 	}
+}
+
+/** A zoom in whole percent, or more exact where that would say too little. */
+function percent(zoom: number): string {
+	return `${(zoom * 100).toFixed(zoom < 0.05 ? 1 : 0)}%`;
 }

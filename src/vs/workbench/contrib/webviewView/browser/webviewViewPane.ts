@@ -99,6 +99,13 @@ export class WebviewViewPane extends ViewPane {
 			}
 		}));
 
+		// The focus can move from the pane into its webview. The pane then reports a blur of its own.
+		this._register(this.onDidBlur(() => {
+			if (this._webview.value?.isFocused) {
+				this._onDidFocus.fire();
+			}
+		}));
+
 		this.updateTreeVisibility();
 	}
 
@@ -191,6 +198,10 @@ export class WebviewViewPane extends ViewPane {
 		this._webviewDisposables.add(webview.onDidUpdateState(() => {
 			this.viewState[storageKeys.webviewState] = webview.state;
 		}));
+
+		// The webview is not inside the element of the pane, so the pane does not see its focus
+		this._webviewDisposables.add(webview.onDidFocus(() => this._onDidFocus.fire()));
+		this._webviewDisposables.add(webview.onDidBlur(() => this._onDidBlur.fire()));
 
 		// Re-dispatch all drag events back to the drop target to support view drag drop
 		for (const event of [EventType.DRAG, EventType.DRAG_END, EventType.DRAG_ENTER, EventType.DRAG_LEAVE, EventType.DRAG_START]) {

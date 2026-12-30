@@ -156,7 +156,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	}
 
 	/** Goes to the next or previous change. Returns false when there is none in that direction. */
-	go(direction: 'next' | 'previous', wrap: boolean): boolean {
+	go(direction: 'next' | 'previous', wrap: boolean, keepsFocus = false): boolean {
 		const file = this.file.get();
 		const line = this._editor.getPosition()?.lineNumber;
 		const hunks = file?.hunks.get() ?? [];
@@ -169,7 +169,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		if (!target) {
 			return false;
 		}
-		this.reveal(target);
+		this.reveal(target, keepsFocus);
 		return true;
 	}
 
@@ -177,7 +177,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		return Date.now() - this._lastKeyTime < typingPause;
 	}
 
-	reveal(hunk: DetailedLineRangeMapping): void {
+	/** Puts the cursor on `hunk`. With `keepsFocus` the user can go on typing where they are, such as in the chat. */
+	reveal(hunk: DetailedLineRangeMapping, keepsFocus = false): void {
 		const { first, last } = hunkLines(hunk, this._editor.getModel()!);
 		this._editor.setPosition(new Position(first, 1));
 		// The reason and the removed lines are above the first line of the change, and lines that stick to the top may cover them.
@@ -189,11 +190,13 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		if (top < scrollTop + margin || top + height > scrollTop + viewHeight) {
 			this._editor.setScrollPosition({ scrollTop: top - Math.max(margin, (viewHeight - height) / 2), scrollLeft: 0 }, ScrollType.Smooth);
 		}
-		this._editor.focus();
+		if (!keepsFocus) {
+			this._editor.focus();
+		}
 	}
 
 	/** Decides about `hunk` and goes to the next one. */
-	async decide(decision: 'accept' | 'reject', hunk: DetailedLineRangeMapping): Promise<void> {
+	async decide(decision: 'accept' | 'reject', hunk: DetailedLineRangeMapping, keepsFocus = false): Promise<void> {
 		const file = this.file.get();
 		if (!file) {
 			return;
@@ -204,7 +207,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 				return;
 			}
 			const next = file.hunks.get().find(other => hunkLines(other, file.modified).last >= first) ?? file.hunks.get()[0];
-			this.reveal(next);
+			this.reveal(next, keepsFocus);
 		};
 		if (decision === 'reject') {
 			await this._reviewService.rejectHunk(file, hunk, goOn);

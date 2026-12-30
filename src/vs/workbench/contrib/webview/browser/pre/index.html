@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-zF/4Petz5KOqNoKwzhNOcYCVksE1kUEQm7q3y14NaE0=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-uLEpsrRiUtellaT+iLFy/YFwSyguuVVN1axnlr5D2xw=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -57,11 +57,12 @@
 		 * @param {Object} handlers
 		 * @param {() => void} handlers.onFocus
 		 * @param {() => void} handlers.onBlur
+		 * @return {() => void} Reports a change at once instead of with the next poll
 		 */
 		const trackFocus = ({ onFocus, onBlur }) => {
 			const interval = 250;
 			let isFocused = document.hasFocus();
-			setInterval(() => {
+			const check = () => {
 				const target = getActiveFrame();
 				const isCurrentlyFocused = document.hasFocus() || !!(target && target.contentDocument && target.contentDocument.body.classList.contains('vscode-context-menu-visible'));
 				if (isCurrentlyFocused === isFocused) {
@@ -73,8 +74,13 @@
 				} else {
 					onBlur();
 				}
-			}, interval);
+			};
+			setInterval(check, interval);
+			return check;
 		};
+
+		/** @type {() => void} */
+		let reportFocus = () => { };
 
 		const getActiveFrame = () => {
 			return /** @type {HTMLIFrameElement | undefined} */ (document.getElementById('active-frame'));
@@ -627,6 +633,8 @@
 				e.preventDefault();
 			}
 
+			// A keybinding can depend on the focus, which may have come just before the key
+			reportFocus();
 			forwardKeyEvent('did-keydown', e);
 		};
 		/**
@@ -1423,7 +1431,7 @@
 				}
 			});
 
-			trackFocus({
+			reportFocus = trackFocus({
 				onFocus: () => hostMessaging.postMessage('did-focus', undefined),
 				onBlur: () => hostMessaging.postMessage('did-blur', undefined)
 			});

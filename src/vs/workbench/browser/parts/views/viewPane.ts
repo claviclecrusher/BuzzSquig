@@ -313,10 +313,10 @@ export abstract class ViewPane extends Pane implements IView {
 
 	private static readonly AlwaysShowActionsConfig = 'workbench.view.alwaysShowHeaderActions';
 
-	private _onDidFocus = this._register(new Emitter<void>());
+	protected readonly _onDidFocus = this._register(new Emitter<void>());
 	readonly onDidFocus: Event<void> = this._onDidFocus.event;
 
-	private _onDidBlur = this._register(new Emitter<void>());
+	protected readonly _onDidBlur = this._register(new Emitter<void>());
 	readonly onDidBlur: Event<void> = this._onDidBlur.event;
 
 	private _onDidChangeBodyVisibility = this._register(new Emitter<boolean>());

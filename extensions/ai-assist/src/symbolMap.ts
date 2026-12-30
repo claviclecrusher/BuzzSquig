@@ -31,6 +31,8 @@ const parallel = 16;
 const busy = 4;
 const maxWorkers = Math.max(1, Math.min(3, os.availableParallelism() - 1));
 const updateDelay = 500;
+/** How often the structure view hears how far the first reading is. */
+const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
@@ -279,6 +281,12 @@ export class SymbolMap implements vscode.Disposable {
 	private async take(uris: readonly vscode.Uri[], cache?: ReadonlyMap<string, CachedFile>): Promise<void> {
 		const changes = new Map<string, RawFile | undefined>();
 		const queue = uris[Symbol.iterator]();
+		let done = 0;
+		const tell = () => {
+			// Not there in an editor without the structure view.
+			vscode.commands.executeCommand('_coreView.symbolMapProgress', { done, total: uris.length }).then(undefined, () => { });
+		};
+		const timer = cache && setInterval(tell, progressDelay);
 		await Promise.all(Array.from({ length: parallel }, async () => {
 			for (const uri of queue) {
 				const name = this.workspace.display(uri);
@@ -288,8 +296,9 @@ export class SymbolMap implements vscode.Disposable {
 				if (file !== known?.file || !this.model.files.has(name)) {
 					changes.set(name, file);
 				}
+				done++;
 			}
-		}));
+		})).finally(() => clearInterval(timer));
 		this.apply(changes);
 	}
 

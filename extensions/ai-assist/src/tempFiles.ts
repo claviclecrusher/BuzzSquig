@@ -6,8 +6,8 @@
 import * as vscode from 'vscode';
 import { hasLink, protectedReason } from './protectedFiles';
 
-// `.nazar/tmp`: the plans, and the scripts written in Run mode. `.nazar/view/ai`: the log of decisions. These
-// files are not part of the project, so they do not wait for review, and git leaves them out.
+// `.nazar/tmp`: the plans, and the scripts written in the modes Run and Auto. `.nazar/view/ai`: the log of decisions.
+// These files are not part of the project, so they do not wait for review, and git leaves them out.
 
 export const tempFolder = '.nazar/tmp';
 const logFolder = '.nazar/view/ai';

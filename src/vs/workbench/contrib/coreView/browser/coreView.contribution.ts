@@ -33,9 +33,9 @@ import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializ
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { AiReviewCommandId, ctxAiReviewPending } from '../../aiReview/common/aiReview.js';
+import { AiReviewCommandId, ctxAiReviewPending, ctxInAiChat } from '../../aiReview/common/aiReview.js';
 import { neighbourMark } from '../common/coreMarks.js';
-import { CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
+import { CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, ISymbolMapProgress, SymbolMapState } from '../common/coreView.js';
 import { ISymbolFile } from '../common/symbolMap.js';
 import { AiViewPane } from './aiViewPane.js';
 import { AlgorithmViewPane } from './algorithmViewPane.js';
@@ -90,6 +90,7 @@ Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEdit
 
 // --- for the AI Assist extension
 
+CommandsRegistry.registerCommand('_coreView.symbolMapProgress', (accessor, progress: ISymbolMapProgress) => (accessor.get(ICoreSymbolMapService) as CoreSymbolMapService).setProgress(progress));
 CommandsRegistry.registerCommand('_coreView.symbolMapChanged', (accessor, files: ISymbolFile[]) => (accessor.get(ICoreSymbolMapService) as CoreSymbolMapService).update(files));
 CommandsRegistry.registerCommand('_coreView.addMark', (accessor, uri: UriComponents, startLine: number, endLine: number, note?: string) => accessor.get(ICoreMarksService).add(URI.revive(uri), startLine, endLine, note));
 
@@ -221,7 +222,7 @@ function registerGoToChange(id: CoreViewCommandId, title: ReturnType<typeof loca
 		override run(accessor: ServicesAccessor): void {
 			const pane = accessor.get(IEditorService).activeEditorPane;
 			if (pane instanceof CoreViewPane || pane instanceof AlgorithmViewPane) {
-				pane.goToChange(direction);
+				pane.goToChange(direction, accessor.get(IContextKeyService).contextMatchesRules(ctxInAiChat));
 			} else {
 				// The AI view shows no code: the change is shown in the editor.
 				accessor.get(ICommandService).executeCommand(direction === 'next' ? AiReviewCommandId.NextHunk : AiReviewCommandId.PreviousHunk);

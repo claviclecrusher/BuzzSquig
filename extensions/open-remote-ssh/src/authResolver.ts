@@ -251,7 +251,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const preferredAuthentications = sshHostConfig['PreferredAuthentications'] ? sshHostConfig['PreferredAuthentications'].split(',').map(s => s.trim()) : ['publickey', 'password', 'keyboard-interactive'];
 
         // To the host itself, or to one on the way to it, through what was opened before it
-        const createConnection = async ({ hostname, port, user }: ConnectionTarget, config: HostConfiguration) => {
+        const createConnection = async (name: string, { hostname, port, user }: ConnectionTarget, config: HostConfiguration) => {
             const identityFiles = config['IdentityFile']?.map(file => untildify(interpolatePath(file))) ?? [];
             const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
             const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
@@ -268,7 +268,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 strictVendor: false,
                 agentForward: !!agent,
                 agent,
-                hostVerifier: this.createHostVerifier(hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
+                hostVerifier: this.createHostVerifier(name, hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
                 authHandler: (methodsLeft, partialSuccess, callback) => (authHandler(methodsLeft, partialSuccess, callback), undefined)
             });
         };
@@ -285,7 +285,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const proxyUser = proxyHostConfig['User'] || proxy.user || sshUser;
                 const proxyPort = getProxyJumpPort(proxy, proxyHostConfig);
 
-                const proxyConnection = await createConnection({ hostname: proxyHostName, port: proxyPort, user: proxyUser }, proxyHostConfig);
+                const proxyConnection = await createConnection(proxy.hostname, { hostname: proxyHostName, port: proxyPort, user: proxyUser }, proxyHostConfig);
                 this.proxyConnections.push(proxyConnection);
 
                 const nextProxyJump = i < proxyJumps.length - 1 ? proxyJumps[i + 1] : undefined;
@@ -305,7 +305,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             this.proxyCommandProcess = child;
         }
 
-        this.sshConnection = await createConnection(this.target, sshHostConfig);
+        this.sshConnection = await createConnection(destination.hostname, this.target, sshHostConfig);
 
         onProgress('Connecting...');
         await this.sshConnection.connect();
@@ -449,9 +449,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     // @types/ssh2 predates the current runtime and types the key as a string;
     // without `hostHash` set, ssh2 actually passes the raw key blob and
     // supports an async verify callback.
-    private createHostVerifier(hostname: string, port: number, hostConfig: KnownHostsFilesConfig, unknownPolicy: HostVerificationPolicy, knownPolicy: HostVerificationPolicy) {
+    private createHostVerifier(name: string, hostname: string, port: number, hostConfig: KnownHostsFilesConfig, unknownPolicy: HostVerificationPolicy, knownPolicy: HostVerificationPolicy) {
         return ((rawKey: Buffer, verify: (valid: boolean) => void) => {
-            this.checkHostKey(hostname, port, rawKey, hostConfig, unknownPolicy, knownPolicy)
+            this.checkHostKey(name, hostname, port, rawKey, hostConfig, unknownPolicy, knownPolicy)
                 .then(valid => {
                     if (!valid) {
                         this.rejection ??= new HostKeyError(`The host key of ${hostname} was not accepted. See the log for details.`);
@@ -464,7 +464,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         }) as unknown as ssh2.ConnectConfig['hostVerifier'];
     }
 
-    private async checkHostKey(hostname: string, port: number, rawKey: Buffer, hostConfig: KnownHostsFilesConfig, unknownPolicy: HostVerificationPolicy, knownPolicy: HostVerificationPolicy): Promise<boolean> {
+    /** `name` is what the user calls the server: its name in the SSH config, or the address. */
+    private async checkHostKey(name: string, hostname: string, port: number, rawKey: Buffer, hostConfig: KnownHostsFilesConfig, unknownPolicy: HostVerificationPolicy, knownPolicy: HostVerificationPolicy): Promise<boolean> {
         const keyType = keyTypeOf(rawKey);
         const keyBase64 = rawKey.toString('base64');
         const fingerprint = keyFingerprint(rawKey);
@@ -507,8 +508,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                     : '';
                 const connect = 'Connect';
                 const answer = await this.waitForUser(() => vscode.window.showWarningMessage(
-                    otherTypesNote || trustStoreIncomplete ? `The key of "${hostname}" is not known.` : `This is the first connection to "${hostname}" from this computer.`,
-                    { modal: true, detail: `Fingerprint of its ${keyType} key:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect if this is your server. The key is remembered, and you are warned if it changes.' : 'Connect if this is your server. UserKnownHostsFile is \'none\', so the key is not remembered.'}${otherTypesNote}${readFailureNote}` },
+                    otherTypesNote || trustStoreIncomplete ? `The key of "${name}" is not known.` : `This is the first connection to "${name}" from this computer.`,
+                    { modal: true, detail: `${name === hostname ? '' : `Address: ${hostname}\n\n`}Fingerprint of its ${keyType} key:\n${fingerprint}\n\n${knownHosts.userFile ? 'Connect if this is your server. The key is remembered, and you are warned if it changes.' : 'Connect if this is your server. UserKnownHostsFile is \'none\', so the key is not remembered.'}${otherTypesNote}${readFailureNote}` },
                     connect
                 ));
                 if (answer === connect) {
