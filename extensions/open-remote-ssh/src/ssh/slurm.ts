@@ -63,6 +63,30 @@ function parseSlurmNodes(output: string, isHost: (address: string) => boolean): 
     return nodes;
 }
 
+/** How the host logs in to a node, by the SSH configuration there. */
+export interface NodeLogin {
+    readonly name: string;
+    /** What `ssh` on the host is given. */
+    readonly address: string;
+    readonly hostname: string;
+    /** Missing when the host did not say: the user of the host. */
+    readonly user?: string;
+    readonly port: number;
+}
+
+/** Asks `ssh` on the host for the user, address and port of a node. An entry in its configuration can be for the name or for the address that Slurm uses. */
+export async function readNodeLogin(conn: Pick<SSHClient, 'exec'>, { name, address }: Pick<SlurmNode, 'name' | 'address'>): Promise<NodeLogin> {
+    const { stdout } = await conn.exec(`bash -c 'for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done' bash ${quote(name)} ${quote(address)}`);
+    const [byName, byAddress] = stdout.split(/^nazar==node\r?$/m).slice(1).map(settings => {
+        const setting = (key: string) => new RegExp(`^${key} (?<value>.+?)\\r?$`, 'm').exec(settings)?.groups?.value;
+        return { hostname: setting('hostname'), user: setting('user'), port: Number(setting('port')) || 22 };
+    });
+    // Without an entry the name stays as it is, and may mean nothing to the host
+    const isKnownByName = !!byName?.hostname && byName.hostname !== name.toLowerCase();
+    const login = isKnownByName ? byName : byAddress;
+    return { name, address: isKnownByName ? name : address, hostname: login?.hostname ?? address, user: login?.user, port: login?.port ?? 22 };
+}
+
 // In a login shell, because many clusters only add Slurm to the PATH there
 
 /** Whether the host has the commands of Slurm. */

@@ -33,7 +33,7 @@ import { NativeSshRegistry } from './native/nativeSshRegistry';
 import { SecretHandover } from './secretHandover';
 import { RecentHosts } from './remoteLocationHistory';
 import { openRemoteSSHWindow, pickFolderAfterConnecting } from './commands';
-import type { SlurmNode } from './ssh/slurm';
+import type { NodeLogin } from './ssh/slurm';
 
 const PASSWORD_RETRY_COUNT = 3;
 const PASSPHRASE_RETRY_COUNT = 3;
@@ -54,21 +54,19 @@ export function getRemoteAuthority(host: string) {
 }
 
 /**
- * How to log in to a node of a Slurm cluster: like to the host `via`, through it. Settings for the name of the node
+ * How to log in to a node of a Slurm cluster: like to the host `via`, through it, but with the user and port that the SSH configuration
+ * on the host has for the node. Settings on this computer for the name of the node
  * are not used, because another cluster can have a node of the same name. For the same reason its key is known by both names.
  */
-function nodeConfiguration(sshconfig: SSHConfiguration, via: SSHDestination, node: string, address = node): HostConfiguration {
-    const { Port: _port, ProxyCommand: _proxyCommand, ...config } = sshconfig.getHostConfiguration(via.hostname);
-    return { ...config, HostName: address, ProxyJump: via.toString(), HostKeyAlias: `${via.hostname}/${node}` } as unknown as HostConfiguration;
+function nodeConfiguration(sshconfig: SSHConfiguration, via: SSHDestination, { name, hostname, user, port }: Omit<NodeLogin, 'address'>): HostConfiguration {
+    const { ProxyCommand: _proxyCommand, ...config } = sshconfig.getHostConfiguration(via.hostname);
+    return { ...config, ...(user ? { User: user } : {}), HostName: hostname, Port: String(port), ProxyJump: via.toString(), HostKeyAlias: `${via.hostname}/${name}` } as unknown as HostConfiguration;
 }
 
 /** The name a password is kept by. */
 function passwordKey(user: string, hostname: string, port: number): string {
     return `${user}@${hostname}:${port}`;
 }
-
-/** A node of a Slurm cluster, and where its host reaches it. */
-export type NodeAddress = Pick<SlurmNode, 'name' | 'address'>;
 
 /**
  * How to notice a dead connection: `ServerAliveInterval` and `ServerAliveCountMax` of the SSH configuration.
@@ -91,7 +89,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     private proxyCommandProcess: cp.ChildProcessWithoutNullStreams | undefined;
     private agentForwardSession: SSHExecChannel | undefined;
     /** Opens a connection to a node of the Slurm cluster through the host. */
-    private connectToNode: ((node: NodeAddress) => Promise<SSHConnection>) | undefined;
+    private connectToNode: ((node: NodeLogin) => Promise<SSHConnection>) | undefined;
 
     private readonly _onDidConnect = new vscode.EventEmitter<SSHDestination>();
     /** After the first connection of this window. */
@@ -181,7 +179,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     }
 
     /** Connects to a node of the host. The connection ends with the one to the host. */
-    async openNode(node: NodeAddress): Promise<SSHConnection> {
+    async openNode(node: NodeLogin): Promise<SSHConnection> {
         if (!this.connectToNode) {
             throw new Error('There is no connection to the host.');
         }
@@ -197,9 +195,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     }
 
     /** Opens a window on a node of the host of this window. */
-    async openNodeWindow(host: SSHDestination, { name, address }: NodeAddress, reuseWindow: boolean): Promise<void> {
+    async openNodeWindow(host: SSHDestination, { name, hostname, user, port }: NodeLogin, reuseWindow: boolean): Promise<void> {
         await this.handOver();
-        openRemoteSSHWindow(new SSHDestination(name, host.user, host.port, host.hostname, address === name ? undefined : address).toEncodedString(), reuseWindow);
+        openRemoteSSHWindow(new SSHDestination(name, host.user, host.port, host.hostname, hostname === name ? undefined : hostname, user, port === 22 ? undefined : port).toEncodedString(), reuseWindow);
     }
 
     /** After the first connection of this window. Nothing here may keep it from being used. */
@@ -254,10 +252,12 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const connectTimeout = isReconnecting ? Math.min(configuredTimeout, RECONNECT_TIMEOUT) : configuredTimeout;
         const verifyUnknownHosts = settings.get<HostVerificationPolicy>('verifyUnknownHosts', 'ask')!;
         const verifyKnownHosts = settings.get<HostVerificationPolicy>('verifyKnownHosts', 'reject')!;
-        const sshHostConfig = destination.via ? nodeConfiguration(sshconfig, new SSHDestination(destination.via, destination.user, destination.port), destination.hostname, destination.address) : sshconfig.getHostConfiguration(destination.hostname);
+        const sshHostConfig = destination.via ? nodeConfiguration(sshconfig, new SSHDestination(destination.via, destination.user, destination.port), {
+            name: destination.hostname, hostname: destination.address ?? destination.hostname, user: destination.nodeUser, port: destination.nodePort ?? 22
+        }) : sshconfig.getHostConfiguration(destination.hostname);
         const sshHostName = sshHostConfig['HostName'] ? SSHConfiguration.interpolate(sshHostConfig['HostName'], { '%': '%', 'h': destination.hostname }) : destination.hostname;
         const sshUser = sshHostConfig['User'] || destination.user || os.userInfo().username || ''; // https://github.com/openssh/openssh-portable/blob/5ec5504f1d328d5bfa64280cd617c3efec4f78f3/sshconnect.c#L1561-L1562
-        const sshPort = sshHostConfig['Port'] ? parseInt(sshHostConfig['Port'], 10) : (!destination.via && destination.port || 22);
+        const sshPort = sshHostConfig['Port'] ? parseInt(sshHostConfig['Port'], 10) : (destination.port || 22);
         this.target = { hostname: sshHostName, port: sshPort, user: sshUser };
 
         const inputs: ServerInstallInputs = {
@@ -305,17 +305,17 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         const preferredAuthentications = sshHostConfig['PreferredAuthentications'] ? sshHostConfig['PreferredAuthentications'].split(',').map(s => s.trim()) : ['publickey', 'password', 'keyboard-interactive'];
 
-        // A node has the users of its host, so the password of the host is tried there before asking
-        let hostPassword: string | undefined;
+        // A node mostly has the users of its host, so the password of the host is tried there for the same user before asking
+        let hostLogin: { readonly user: string; readonly password: string } | undefined;
 
         // To the host itself, or to one on the way to it, through what was opened before it. Or to one of its nodes.
         const createConnection = async (name: string, { hostname, port, user }: ConnectionTarget, config: HostConfiguration, isNode = false, sock = proxyStream) => {
             const identityFiles = config['IdentityFile']?.map(file => untildify(interpolatePath(file))) ?? [];
             const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
             const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
-            const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, preferredAuthentications, isNode ? hostPassword : undefined);
+            const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, preferredAuthentications, isNode && hostLogin?.user === user ? hostLogin.password : undefined);
             if (!isNode) {
-                hostPassword = passwordKey(user, hostname, port);
+                hostLogin = { user, password: passwordKey(user, hostname, port) };
             }
             const agent = agentToForward(config);
             return new SSHConnection({
@@ -343,7 +343,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             for (let i = 0; i < proxyJumps.length; i++) {
                 const [proxy, proxyHostConfig] = proxyJumps[i];
                 const proxyHostName = proxyHostConfig['HostName'] ? SSHConfiguration.interpolate(proxyHostConfig['HostName'], { '%': '%', 'h': proxy.hostname }) : proxy.hostname;
-                const proxyUser = proxyHostConfig['User'] || proxy.user || sshUser;
+                const proxyUser = proxyHostConfig['User'] || proxy.user || (destination.via ? os.userInfo().username : sshUser);
                 const proxyPort = getProxyJumpPort(proxy, proxyHostConfig);
 
                 const proxyConnection = await createConnection(proxy.hostname, { hostname: proxyHostName, port: proxyPort, user: proxyUser }, proxyHostConfig);
@@ -371,12 +371,13 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         onProgress('Connecting...');
         await connection.connect();
         if (!destination.via) {
-            this.connectToNode = async ({ name, address }) => {
-                const target = { hostname: address, port: 22, user: sshUser };
+            this.connectToNode = async login => {
+                const { name } = login;
+                const target = { hostname: login.hostname, port: login.port, user: login.user ?? sshUser };
                 this.rejection = undefined;
                 try {
                     const channel = await connection.forwardOut('127.0.0.1', 0, target.hostname, target.port);
-                    const node = await createConnection(name, target, nodeConfiguration(sshconfig, destination, name, address), true, channel);
+                    const node = await createConnection(name, target, nodeConfiguration(sshconfig, destination, login), true, channel);
                     return await node.connect();
                 } catch (e) {
                     this.logger.error(`Couldn't connect to the node ${name}`, e);

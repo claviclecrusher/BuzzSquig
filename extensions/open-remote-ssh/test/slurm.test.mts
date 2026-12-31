@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, startFolders } = require('../out/ssh/slurm.js');
+const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, readNodeLogin, startFolders } = require('../out/ssh/slurm.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 
 const answers = (stdout: string, stderr = '') => ({ exec: async () => ({ stdout, stderr }) });
@@ -43,6 +43,21 @@ test('the host that is a node itself', async () => {
 	], [['a'], ['login'], ['login2.lab'], [], []]);
 });
 
+test('the user, address and port of a node, by the SSH configuration of the host', async () => {
+	const login = (address: string, ...settings: string[]) => readNodeLogin(answers(['Welcome', ...settings.flatMap(text => ['nazar==node', text])].join('\n')), { name: 'WS', address });
+	assert.deepStrictEqual([
+		await login('10.0.0.2', 'host WS\nuser kim\nhostname ws\nport 22', 'host 10.0.0.2\nuser user\nhostname 10.0.0.2\nport 22'),
+		await login('10.0.0.2', 'host WS\nuser user\nhostname 10.0.0.2\nport 2222\nuserknownhostsfile a', 'user kim\nhostname 10.0.0.2\nport 22'),
+		await login('10.0.0.2', '', ''),
+		await login('10.0.0.2'),
+	], [
+		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: 'user', port: 22 },
+		{ name: 'WS', address: 'WS', hostname: '10.0.0.2', user: 'user', port: 2222 },
+		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: undefined, port: 22 },
+		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: undefined, port: 22 },
+	]);
+});
+
 test('hosts without Slurm, and Slurm that does not answer', async () => {
 	assert.deepStrictEqual([
 		await hasSlurm(answers('Welcome\nnazar==/usr/bin/scontrol==nazar\n')),
@@ -71,8 +86,8 @@ test('the folders to start with: home, disks and network folders, not the system
 });
 
 test('the address of a window on a node', () => {
-	const node = new SSHDestination('node01', undefined, undefined, 'cluster', '10.0.0.1');
+	const node = new SSHDestination('node01', undefined, undefined, 'cluster', '10.0.0.1', 'user', 2222);
 	const again = SSHDestination.parseEncoded(node.toEncodedString());
-	assert.deepStrictEqual([again.hostname, again.via, again.address, again.label], ['node01', 'cluster', '10.0.0.1', 'cluster / node01']);
+	assert.deepStrictEqual([again.hostname, again.via, again.address, again.label, again.nodeUser, again.nodePort], ['node01', 'cluster', '10.0.0.1', 'cluster / node01', 'user', 2222]);
 	assert.strictEqual(new SSHDestination('cluster', 'kim').toEncodedString(), Buffer.from('{"hostName":"cluster","user":"kim"}').toString('hex'), 'other addresses stay as they were');
 });

@@ -1,13 +1,13 @@
 import type { SFTPWrapper } from 'ssh2';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import type { NodeAddress, RemoteSSHResolver } from './authResolver';
+import type { RemoteSSHResolver } from './authResolver';
 import { Disposable } from './common/disposable';
 import { ILogger } from './common/logger';
 import { NODE_SCHEME, NodeFiles } from './nodeFiles';
 import type SSHConnection from './ssh/sshConnection';
 import type SSHDestination from './ssh/sshDestination';
-import { findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, SlurmNode, startFolders } from './ssh/slurm';
+import { findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, readNodeLogin, SlurmNode, startFolders } from './ssh/slurm';
 
 /** A file or folder of a node. The address is one of the host when the host has the same file. */
 interface NodeEntry {
@@ -18,6 +18,9 @@ interface NodeEntry {
     readonly label: string;
     readonly description?: string;
 }
+
+/** A node, and what `ssh` on the host is given to reach it. */
+type NodeAddress = Pick<SlurmNode, 'name' | 'address'>;
 
 type Item = SlurmNode | NodeEntry;
 
@@ -128,8 +131,8 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         const command = (name: string, run: (item: Item) => unknown) => this._register(vscode.commands.registerCommand(`openremotessh.nodes.${name}`, run));
         command('refresh', () => this.refresh());
         command('openTerminal', item => this.openTerminal(item));
-        command('openWindow', item => this.resolver.openNodeWindow(this.destination!, nodeOf(item), false));
-        command('runHere', item => this.setRunLocation(nodeOf(item).isHost ? undefined : nodeOf(item)));
+        command('openWindow', async item => this.resolver.openNodeWindow(this.destination!, await this.login(item), false));
+        command('runHere', async item => this.setRunLocation(nodeOf(item).isHost ? undefined : await this.login(item)));
         command('chooseRunLocation', () => this.chooseRunLocation());
         // For AI Assist, which can start before or after this
         this._register(vscode.commands.registerCommand('_openremotessh.getRunLocation', () => this.host ? { host: this.host, node: this.runLocation } : undefined));
@@ -163,6 +166,11 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         return node;
     }
 
+    /** Asked each time, because the user can change the SSH configuration of the host meanwhile. */
+    private login(item: Item) {
+        return readNodeLogin(this.resolver.host, nodeOf(item));
+    }
+
     private async connect(node: SlurmNode): Promise<NodeConnection> {
         const known = this.connections.get(node.name);
         if (known && !(await known).ssh.isClosed) {
@@ -172,7 +180,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
             // Someone else has opened it again meanwhile
             return this.connect(node);
         }
-        const connection = this.resolver.openNode(node).then(async ssh => new NodeConnection(ssh, await ssh.sftp()));
+        const connection = this.login(node).then(login => this.resolver.openNode(login)).then(async ssh => new NodeConnection(ssh, await ssh.sftp()));
         this.connections.set(node.name, connection);
         connection.catch(() => {
             if (this.connections.get(node.name) === connection) {
@@ -304,14 +312,14 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
 
     // #region Where things run
 
-    private openTerminal(item: Item): void {
+    private async openTerminal(item: Item): Promise<void> {
         const folder = isEntry(item) ? item.isFolder ? item.path : path.posix.dirname(item.path) : undefined;
         if (nodeOf(item).isHost) {
             const cwd = folder ? vscode.Uri.from({ scheme: 'vscode-remote', authority: vscode.env.remoteAuthority, path: folder }) : undefined;
             vscode.window.createTerminal({ cwd }).show();
             return;
         }
-        const { name, shellPath, shellArgs } = nodeTerminal(nodeOf(item));
+        const { name, shellPath, shellArgs } = nodeTerminal(await this.login(item));
         // The folder may only be on the node, so it cannot be the one the terminal starts in on the host
         const terminal = vscode.window.createTerminal({ name, shellPath, shellArgs: folder ? [shellArgs[0], `PWD=${quote(folder)}; ${shellArgs[1]}`, shellArgs[2]] : shellArgs, iconPath: new vscode.ThemeIcon('server') });
         terminal.show();
@@ -359,7 +367,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         try {
             const picked = await vscode.window.showQuickPick(items, { title: 'Where New Terminals and Commands of AI Assist Run', matchOnDescription: true });
             if (picked) {
-                await this.setRunLocation(picked.node);
+                await this.setRunLocation(picked.node && await this.login(picked.node));
             }
         } catch (e) {
             void vscode.window.showErrorMessage(`Slurm did not list the nodes: ${e instanceof Error ? e.message : e}`);
