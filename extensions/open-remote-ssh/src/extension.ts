@@ -2,11 +2,12 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import { Log } from './common/logger';
 import { RemoteSSHResolver, REMOTE_SSH_AUTHORITY } from './authResolver';
-import { connectToConfiguredHost, openSSHConfigFile, promptOpenRemoteSSHWindow } from './commands';
+import { connectToNode, connectToConfiguredHost, openSSHConfigFile, promptOpenRemoteSSHWindow } from './commands';
 import { HostTreeDataProvider } from './hostTreeView';
 import { getRemoteWorkspaceLocationData, RecentHosts, RemoteLocationHistory } from './remoteLocationHistory';
-import { SlurmNodes } from './slurmNodes';
+import { KnownNodes, SlurmNodes } from './slurmNodes';
 import SSHConfiguration from './ssh/sshConfig';
+import SSHDestination from './ssh/sshDestination';
 
 export async function activate(context: vscode.ExtensionContext) {
     const extensionId = context.extension.id;
@@ -22,7 +23,8 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.workspace.registerRemoteAuthorityResolver(REMOTE_SSH_AUTHORITY, remoteSSHResolver));
     context.subscriptions.push(remoteSSHResolver);
 
-    context.subscriptions.push(new SlurmNodes(context, remoteSSHResolver, logger));
+    const knownNodes = new KnownNodes(context);
+    context.subscriptions.push(new SlurmNodes(context, remoteSSHResolver, logger, knownNodes));
 
     const locationHistory = new RemoteLocationHistory(context);
     const locationData = getRemoteWorkspaceLocationData();
@@ -40,8 +42,15 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('openremotessh.showLog', () => logger.show()));
 
     // For the Welcome page
-    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServers', async () => (await SSHConfiguration.loadFromFS()).getServers()));
+    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServers', async () => (await SSHConfiguration.loadFromFS()).getServers().map(server => {
+        const nodes = knownNodes.get(server.name).map(({ login, gpus, cpus, isHost }) => ({ name: login.name, gpus, cpus, isHost }));
+        return nodes.length ? { ...server, nodes } : server;
+    })));
     context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.connect', (host: string, newWindow: boolean) => connectToConfiguredHost(recentHosts, host, !newWindow)));
+    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.connectToNode', (host: string, name: string, newWindow: boolean) => {
+        const node = knownNodes.get(host).find(({ login }) => login.name === name);
+        return !node || node.isHost ? connectToConfiguredHost(recentHosts, host, !newWindow) : connectToNode(new SSHDestination(host), node.login, !newWindow);
+    }));
 }
 
 export function deactivate() {

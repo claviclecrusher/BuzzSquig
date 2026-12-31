@@ -1569,3 +1569,39 @@
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-bodyFontSize-small);
 }
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers li:has(.server-nodes) {
+	position: relative;
+}
+
+/* Room for the button on the right */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers .server.has-nodes {
+	padding-right: 100px;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers .server-nodes {
+	position: absolute;
+	top: 50%;
+	right: var(--vscode-spacing-size120);
+	transform: translateY(-50%);
+	width: auto;
+	margin: 0;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	font-size: var(--vscode-bodyFontSize-small);
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers .server-nodes:hover,
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers .server-nodes[aria-expanded="true"] {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers .nodes h3 {
+	margin: var(--vscode-spacing-size160) 0 var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-bodyFontSize-small);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}

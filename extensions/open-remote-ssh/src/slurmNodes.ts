@@ -7,7 +7,7 @@ import { ILogger } from './common/logger';
 import { NODE_SCHEME, NodeFiles } from './nodeFiles';
 import type SSHConnection from './ssh/sshConnection';
 import type SSHDestination from './ssh/sshDestination';
-import { findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, readNodeLogin, SlurmNode, startFolders } from './ssh/slurm';
+import { findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, NodeLogin, readNodeLogins, SlurmNode, startFolders } from './ssh/slurm';
 
 /** A file or folder of a node. The address is one of the host when the host has the same file. */
 interface NodeEntry {
@@ -17,6 +17,34 @@ interface NodeEntry {
     readonly isFolder: boolean;
     readonly label: string;
     readonly description?: string;
+}
+
+/** A node as it was at the last connection to its host. */
+export interface KnownNode {
+    readonly login: NodeLogin;
+    readonly gpus: number;
+    readonly cpus: number;
+    readonly isHost: boolean;
+}
+
+/** The nodes of the hosts that had Slurm at the last connection, to show them without a connection. */
+export class KnownNodes {
+    private static readonly KEY = 'slurmNodes';
+
+    constructor(private readonly context: vscode.ExtensionContext) {
+    }
+
+    get(host: string): readonly KnownNode[] {
+        return this.context.globalState.get<Record<string, KnownNode[]>>(KnownNodes.KEY, {})[host] ?? [];
+    }
+
+    /** None: the host has no Slurm. */
+    async set(host: string, nodes: readonly KnownNode[]): Promise<void> {
+        const { [host]: known, ...others } = this.context.globalState.get<Record<string, readonly KnownNode[]>>(KnownNodes.KEY, {});
+        if (known || nodes.length) {
+            await this.context.globalState.update(KnownNodes.KEY, nodes.length ? { ...others, [host]: nodes } : others);
+        }
+    }
 }
 
 /** A node, and what `ssh` on the host is given to reach it. */
@@ -102,17 +130,23 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         private readonly context: vscode.ExtensionContext,
         private readonly resolver: RemoteSSHResolver,
         private readonly logger: ILogger,
+        private readonly knownNodes: KnownNodes,
     ) {
         super();
 
         this.ready = new Promise(resolve => this._register(resolver.onDidConnect(async destination => {
             try {
-                if (!destination.via && await hasSlurm(resolver.host)) {
-                    this.host = destination.hostname;
-                    this.destination = destination;
-                    this.start();
-                    resolve();
+                if (destination.via) {
+                    return;
                 }
+                if (!await hasSlurm(resolver.host)) {
+                    await this.knownNodes.set(destination.toString(), []);
+                    return;
+                }
+                this.host = destination.hostname;
+                this.destination = destination;
+                this.start();
+                resolve();
             } catch (e) {
                 this.logger.error(`Couldn't look for Slurm on ${destination.hostname}`, e);
             }
@@ -143,9 +177,21 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         void vscode.commands.executeCommand('setContext', HAS_NODES_CONTEXT, true);
         void this.setRunLocation(this.context.workspaceState.get<NodeAddress>(RUN_LOCATION_KEY), false);
         this._onDidChangeTreeData.fire();
+        void this.remember();
     }
 
     // #region The nodes and the connections to them
+
+    /** For the start page of later windows. */
+    private async remember(): Promise<void> {
+        try {
+            const nodes = await this.list();
+            const logins = await readNodeLogins(this.resolver.host, nodes);
+            await this.knownNodes.set(this.destination!.toString(), nodes.map(({ gpus, cpus, isHost }, index) => ({ login: logins[index], gpus: gpus.total, cpus: cpus.total, isHost })));
+        } catch (e) {
+            this.logger.error(`Couldn't remember the nodes of ${this.host}`, e);
+        }
+    }
 
     private list(): Promise<SlurmNode[]> {
         const nodes = this.nodes ??= listSlurmNodes(this.resolver.host);
@@ -167,8 +213,8 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     }
 
     /** Asked each time, because the user can change the SSH configuration of the host meanwhile. */
-    private login(item: Item) {
-        return readNodeLogin(this.resolver.host, nodeOf(item));
+    private async login(item: Item): Promise<NodeLogin> {
+        return (await readNodeLogins(this.resolver.host, [nodeOf(item)]))[0];
     }
 
     private async connect(node: SlurmNode): Promise<NodeConnection> {
@@ -194,6 +240,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         this.nodes = undefined;
         this.folders.clear();
         this._onDidChangeTreeData.fire();
+        void this.remember();
     }
 
     // #endregion

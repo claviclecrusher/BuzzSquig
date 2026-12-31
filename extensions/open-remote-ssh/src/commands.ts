@@ -4,6 +4,7 @@ import * as path from 'path';
 import { getRemoteAuthority } from './authResolver';
 import SSHConfiguration, { getSSHConfigPath } from './ssh/sshConfig';
 import { exists as fileExists } from './common/files';
+import type { NodeLogin } from './ssh/slurm';
 import SSHDestination from './ssh/sshDestination';
 import { RecentHosts } from './remoteLocationHistory';
 
@@ -25,6 +26,11 @@ export async function connectToConfiguredHost(recentHosts: RecentHosts, host: st
     // An earlier attempt with "Connect to Server..." may still be waiting to offer the folders.
     await recentHosts.takePickFolder(sshDest.toString());
     openRemoteSSHWindow(sshDest.toEncodedString(), reuseWindow);
+}
+
+/** Opens a window on a node of the Slurm cluster of `host`. */
+export function connectToNode(host: SSHDestination, { name, hostname, user, port }: NodeLogin, reuseWindow: boolean) {
+    openRemoteSSHWindow(new SSHDestination(name, host.user, host.port, host.hostname, hostname === name ? undefined : hostname, user, port === 22 ? undefined : port).toEncodedString(), reuseWindow);
 }
 
 /**
