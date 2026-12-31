@@ -20,6 +20,7 @@ import { PendingEdits } from './pendingEdits';
 import { choosePlace, runsOnServer } from './place';
 import { chatPrompt } from './prompts';
 import { readRules, Rules } from './rules';
+import { followRunLocation, runLocation } from './runLocation';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { SymbolMap } from './symbolMap';
@@ -81,6 +82,7 @@ type FromView =
 	| { readonly type: 'background'; readonly action: 'show' | 'stop' | 'remove'; readonly id: number }
 	| { readonly type: 'setKey'; readonly provider: Provider }
 	| { readonly type: 'choosePlace' }
+	| { readonly type: 'chooseRunLocation' }
 	| { readonly type: 'command'; readonly command: ViewCommand };
 
 /** Where the one conversation was kept before there were several. */
@@ -137,6 +139,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.mode = toMode(context.workspaceState.get(modeKey));
 		this.subscription = vscode.Disposable.from(
 			pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() })),
+			followRunLocation(() => this.post({ type: 'runsOn', name: this.runsOn() })),
 			background.onDidChange(() => this.post({ type: 'background', commands: this.backgroundCommands() })),
 			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
 			vscode.window.onDidChangeActiveNotebookEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
@@ -220,6 +223,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			model,
 			missingKey,
 			onServer: runsOnServer(),
+			runsOn: this.runsOn(),
 			mode: this.mode,
 			busy: !!this.running,
 			pending: this.pendingFiles(),
@@ -227,6 +231,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			hasFolder: !!vscode.workspace.workspaceFolders?.length,
 			autoSummaries: this.settings.summaryAutoUpdate,
 		});
+	}
+
+	/** The machine that commands run on, where there is a choice. */
+	private runsOn(): string | undefined {
+		const location = canRunCommands(this.context) ? runLocation() : undefined;
+		return location && (location.node?.name ?? location.host);
 	}
 
 	/** The files that wait for review, as the webview shows them. */
@@ -242,9 +252,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	/** The background commands, as the webview shows them. */
 	private backgroundCommands() {
-		return this.background.list().map(({ id, command, folder, state, exitCode, startedAt, endedAt }) => ({
+		return this.background.list().map(({ id, command, folder, node, state, exitCode, startedAt, endedAt }) => ({
 			// How long and not since when: the clock of a server can differ.
-			id, command, folder, state, exitCode, elapsed: (endedAt ?? Date.now()) - startedAt,
+			id, command, folder, node, state, exitCode, elapsed: (endedAt ?? Date.now()) - startedAt,
 		}));
 	}
 
@@ -485,6 +495,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 						await this.continue();
 					}
 				}
+				break;
+			case 'chooseRunLocation':
+				await vscode.commands.executeCommand('openremotessh.nodes.chooseRunLocation');
 				break;
 			case 'choosePlace':
 				await choosePlace();
@@ -867,10 +880,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			log: run.log,
 			token: run.source.token,
 			willChange: uri => this.keepSnapshot(run, uri),
-			approve: async ({ kind, command, folder, reason, text }) => {
+			approve: async ({ kind, command, folder, node, reason, text }) => {
 				step.command = command;
 				step.kind = kind;
 				step.folder = folder;
+				step.node = node;
 				step.reason = reason;
 				step.text = text;
 				const allowed = await this.approve(run, step, update);
@@ -956,7 +970,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (this.mode === 'auto' && canAlwaysRun(step) && !isRiskyCommand(step.command ?? '')) {
 			return true;
 		}
-		// The folder counts too: the same command does something else elsewhere.
+		// The folder and the node count too: the same command does something else elsewhere.
 		if (canAlwaysRun(step) && this.context.workspaceState.get<string[]>(allowedCommandsKey, []).includes(commandKey(step))) {
 			return true;
 		}
@@ -1087,6 +1101,6 @@ function canAlwaysRun({ kind }: Step): boolean {
 
 /** What Always Run allows. In the background a command has no time limit, so that is allowed on its own. */
 function commandKey(step: Step): string {
-	return JSON.stringify([step.command, step.folder ?? '', ...(step.kind === 'background' ? ['background'] : [])]);
+	return JSON.stringify([step.command, step.folder ?? '', ...(step.kind === 'background' ? ['background'] : []), ...(step.node ? [{ node: step.node }] : [])]);
 }
 

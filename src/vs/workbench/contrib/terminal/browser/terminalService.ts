@@ -34,6 +34,7 @@ import { getCwdForSplit } from './terminalActions.js';
 import { TerminalEditorInput } from './terminalEditorInput.js';
 import { getColorStyleContent, getUriClasses } from './terminalIcon.js';
 import { TerminalProfileQuickpick } from './terminalProfileQuickpick.js';
+import { applyRunLocation } from './terminalRunLocation.js';
 import { getInstanceFromResource, getTerminalUri, parseTerminalUri } from './terminalUri.js';
 import { IRemoteTerminalAttachTarget, IStartExtensionTerminalRequest, ITerminalProcessExtHostProxy, ITerminalProfileService } from '../common/terminal.js';
 import { TerminalContextKeys } from '../common/terminalContextKey.js';
@@ -1021,12 +1022,15 @@ export class TerminalService extends Disposable implements ITerminalService {
 		}
 
 		if (!config) {
-			config = this._terminalProfileService.getDefaultProfile();
+			const atRunLocation = applyRunLocation({});
+			config = atRunLocation.executable ? atRunLocation : this._terminalProfileService.getDefaultProfile();
+		} else if (!isLocalInRemoteTerminal && !hasKey(config, { extensionIdentifier: true }) && !hasKey(config, { profileName: true })) {
+			config = applyRunLocation(config);
 		}
 		const shellLaunchConfig = config && hasKey(config, { extensionIdentifier: true }) ? {} : this._terminalInstanceService.convertProfileToShellLaunchConfig(config || {});
 
 		// Get the contributed profile if it was provided
-		const contributedProfile = options?.skipContributedProfileCheck ? undefined : await this._getContributedProfile(shellLaunchConfig, options);
+		const contributedProfile = options?.skipContributedProfileCheck || shellLaunchConfig.executable ? undefined : await this._getContributedProfile(shellLaunchConfig, options);
 
 		const splitActiveTerminal = typeof options?.location === 'object' && hasKey(options.location, { splitActiveTerminal: true })
 			? options.location.splitActiveTerminal

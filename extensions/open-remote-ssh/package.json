@@ -28,7 +28,8 @@
     "onCommand:_openremotessh.getServers",
     "onCommand:_openremotessh.connect",
     "onResolveRemoteAuthority:ssh-remote",
-    "onView:sshHosts"
+    "onView:sshHosts",
+    "onFileSystem:slurm-node"
   ],
   "contributes": {
     "configuration": {
@@ -199,6 +200,15 @@
       }
     },
     "views": {
+      "explorer": [
+        {
+          "id": "slurmNodes",
+          "name": "Nodes",
+          "icon": "$(server)",
+          "when": "openremotessh.hasNodes",
+          "visibility": "visible"
+        }
+      ],
       "remote": [
         {
           "id": "sshHosts",
@@ -209,6 +219,30 @@
       ]
     },
     "commands": [
+      {
+        "command": "openremotessh.nodes.refresh",
+        "title": "Refresh Nodes",
+        "category": "Remote-SSH",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "openremotessh.nodes.chooseRunLocation",
+        "title": "Choose Where Terminals and AI Commands Run...",
+        "category": "Remote-SSH"
+      },
+      {
+        "command": "openremotessh.nodes.openTerminal",
+        "title": "Open Terminal on This Node",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "openremotessh.nodes.openWindow",
+        "title": "Open Window on This Node"
+      },
+      {
+        "command": "openremotessh.nodes.runHere",
+        "title": "Run Terminals and AI Commands Here"
+      },
       {
         "command": "openremotessh.openEmptyWindow",
         "title": "Connect to Server in New Window...",
@@ -337,6 +371,26 @@
       ],
       "commandPalette": [
         {
+          "command": "openremotessh.nodes.refresh",
+          "when": "openremotessh.hasNodes"
+        },
+        {
+          "command": "openremotessh.nodes.chooseRunLocation",
+          "when": "openremotessh.hasNodes"
+        },
+        {
+          "command": "openremotessh.nodes.openTerminal",
+          "when": "false"
+        },
+        {
+          "command": "openremotessh.nodes.openWindow",
+          "when": "false"
+        },
+        {
+          "command": "openremotessh.nodes.runHere",
+          "when": "false"
+        },
+        {
           "command": "openremotessh.explorer.refresh",
           "when": "false"
         },
@@ -371,6 +425,11 @@
       ],
       "view/title": [
         {
+          "command": "openremotessh.nodes.refresh",
+          "when": "view == slurmNodes",
+          "group": "navigation"
+        },
+        {
           "command": "openremotessh.explorer.add",
           "when": "view == sshHosts",
           "group": "navigation"
@@ -387,6 +446,26 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "openremotessh.nodes.openTerminal",
+          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "group": "inline@1"
+        },
+        {
+          "command": "openremotessh.nodes.openTerminal",
+          "when": "view == slurmNodes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "openremotessh.nodes.openWindow",
+          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "group": "navigation@2"
+        },
+        {
+          "command": "openremotessh.nodes.runHere",
+          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "group": "navigation@3"
+        },
         {
           "command": "openremotessh.explorer.emptyWindowInCurrentWindow",
           "when": "viewItem =~ /^openremotessh.explorer.host$/",

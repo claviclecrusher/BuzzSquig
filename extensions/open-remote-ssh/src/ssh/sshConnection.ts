@@ -2,7 +2,7 @@
 
 import * as net from 'net';
 import * as fs from 'fs';
-import { Client, ClientChannel, ClientErrorExtensions, ExecOptions, ConnectConfig } from 'ssh2';
+import { Client, ClientChannel, ClientErrorExtensions, ExecOptions, ConnectConfig, SFTPWrapper } from 'ssh2';
 import { Server } from 'net';
 import socks from 'simple-socks';
 // eslint-disable-next-line no-duplicate-imports
@@ -34,6 +34,13 @@ export default class SSHConnection {
     private __$connectPromise: Promise<SSHConnection> | null = null;
     private __err: Error & ClientErrorExtensions & { code?: string } | null = null;
     private sshConnection: Client | null = null;
+    private banner = '';
+    private _isClosed = false;
+
+    /** Whether the connection ended, or could not be opened. */
+    get isClosed(): boolean {
+        return this._isClosed;
+    }
 
     constructor(private readonly config: SSHConnectConfig) { }
 
@@ -136,6 +143,11 @@ export default class SSHConnection {
         });
     }
 
+    /** Opens the files of the server. */
+    sftp(): Promise<SFTPWrapper> {
+        return this.connect().then(() => new Promise((resolve, reject) => this.sshConnection!.sftp((err, sftp) => err ? reject(err) : resolve(sftp))));
+    }
+
     /**
      * Forward out
      */
@@ -193,9 +205,13 @@ export default class SSHConnection {
                 if (this.__err?.level !== 'client-timeout') {
                     this.__err = err;
                 }
+            }).on('banner', message => {
+                this.banner += message;
             }).on('close', () => {
                 stopReadyTimer();
-                reject(this.__err ?? new Error('The connection was closed by the SSH server'));
+                this._isClosed = true;
+                // What the server said before it refused the login, such as Slurm on a node without a job of the user
+                reject(Object.assign(this.__err ?? new Error('The connection was closed by the SSH server'), { banner: this.banner.trim() }));
             }).connect({ ...this.config, readyTimeout: 0 });
         });
         return this.__$connectPromise;

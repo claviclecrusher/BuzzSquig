@@ -1,0 +1,61 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+// Run after compiling the extension: `node --test test/*.test.mts`.
+import assert from 'node:assert';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+
+const require = createRequire(import.meta.url);
+const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, startFolders } = require('../out/ssh/slurm.js');
+const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
+
+const answers = (stdout: string, stderr = '') => ({ exec: async () => ({ stdout, stderr }) });
+
+test('the nodes of a cluster, without what login files print', async () => {
+	assert.deepStrictEqual(await listSlurmNodes(answers([
+		'Welcome to the cluster',
+		'NodeName=gpu10 Arch=x86_64 CPUAlloc=16 CPUEfctv=64 CPUTot=64 Gres=gpu:a100:4(S:0-1),shard:8 GresUsed=gpu:a100:3(IDX:0-1,3),shard:0 NodeAddr=10.0.0.10 NodeHostName=gpu10 RealMemory=512000 AllocMem=1000 State=MIXED+DRAIN Partitions=gpu,long  BootTime=None',
+		'NodeName=gpu9 CPUAlloc=0 CPUTot=8 Gres=gpu:a100:2,gpu:t4:1 GresUsed=gpu:0 NodeAddr=gpu9 RealMemory=1000 AllocMem=0 State=IDLE~ Partitions=gpu ',
+		'NodeName=cpu1 CPUAlloc=0 CPUTot=8 Gres=(null) GresUsed= RealMemory=1000 AllocMem=0 State=DOWN* ',
+	].join('\n'))), [
+		{ name: 'cpu1', address: 'cpu1', states: ['DOWN', 'NOT_RESPONDING'], partitions: [], gpus: { used: 0, total: 0 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
+		{ name: 'gpu9', address: 'gpu9', states: ['IDLE'], partitions: ['gpu'], gpus: { used: 0, total: 3 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
+		{ name: 'gpu10', address: '10.0.0.10', states: ['MIXED', 'DRAIN'], partitions: ['gpu', 'long'], gpus: { used: 3, total: 4 }, cpus: { used: 16, total: 64 }, memory: { used: 1000, total: 512000 } },
+	]);
+});
+
+test('hosts without Slurm, and Slurm that does not answer', async () => {
+	assert.deepStrictEqual([
+		await hasSlurm(answers('Welcome\nnazar==/usr/bin/scontrol==nazar\n')),
+		await hasSlurm(answers('Welcome\nnazar====nazar\n')),
+	], [true, false]);
+	await assert.rejects(listSlurmNodes(answers('', 'slurm_load_node error: Unable to contact slurm controller\n')), /Unable to contact/);
+});
+
+test('the folders to start with: home, disks and network folders, not the system', () => {
+	const mounts = parseMounts([
+		'/dev/sda1 / ext4 rw 0 0',
+		'proc /proc proc rw 0 0',
+		'/dev/sda2 /boot ext4 rw 0 0',
+		'/dev/loop1 /snap/core squashfs ro 0 0',
+		'nas:/home /home nfs4 rw 0 0',
+		'nas:/data /data\\040sets nfs rw 0 0',
+		'/dev/nvme0n1 /scratch xfs rw 0 0',
+	].join('\n'));
+	assert.deepStrictEqual({
+		folders: startFolders(mounts, '/home/kim'),
+		shared: ['/home/kim', '/data sets/a', '/scratch/run', '/scratches'].map(path => [path, isNetworkMount(findMount(mounts, path))]),
+	}, {
+		folders: ['/home/kim', '/data sets', '/scratch', '/'],
+		shared: [['/home/kim', true], ['/data sets/a', true], ['/scratch/run', false], ['/scratches', false]],
+	});
+});
+
+test('the address of a window on a node', () => {
+	const node = new SSHDestination('node01', undefined, undefined, 'cluster', '10.0.0.1');
+	const again = SSHDestination.parseEncoded(node.toEncodedString());
+	assert.deepStrictEqual([again.hostname, again.via, again.address, again.label], ['node01', 'cluster', '10.0.0.1', 'cluster / node01']);
+	assert.strictEqual(new SSHDestination('cluster', 'kim').toEncodedString(), Buffer.from('{"hostName":"cluster","user":"kim"}').toString('hex'), 'other addresses stay as they were');
+});

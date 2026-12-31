@@ -2,8 +2,17 @@ export default class SSHDestination {
     constructor(
         public readonly hostname: string,
         public readonly user?: string,
-        public readonly port?: number
+        public readonly port?: number,
+        /** The host that this one is reached through, for a node of its Slurm cluster. User and port are then those of the host. */
+        public readonly via?: string,
+        /** Where `via` reaches the node, when that is not its name. */
+        public readonly address?: string
     ) {
+    }
+
+    /** What to call the server for the user. */
+    get label(): string {
+        return this.via ? `${this.via} / ${this.hostname}` : this.hostname;
     }
 
     static parse(dest: string): SSHDestination {
@@ -60,7 +69,7 @@ export default class SSHDestination {
     static parseEncoded(dest: string): SSHDestination {
         try {
             const data = JSON.parse(Buffer.from(dest, 'hex').toString());
-            return new SSHDestination(data.hostName, data.user, data.port);
+            return new SSHDestination(data.hostName, data.user, data.port, data.via, data.address);
         } catch {
             // ignore
         }
@@ -69,7 +78,7 @@ export default class SSHDestination {
     }
 
     toEncodedString(): string {
-        const data = { hostName: this.hostname, user: this.user, port: this.port };
+        const data = { hostName: this.hostname, user: this.user, port: this.port, via: this.via, address: this.address };
         const json = JSON.stringify(data);
         return Buffer.from(json).toString('hex');
     }

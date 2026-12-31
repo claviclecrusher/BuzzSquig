@@ -29,12 +29,15 @@ export interface ConnectionTarget {
  * or from this extension.
  */
 export function describeConnectionError(error: unknown, target: ConnectionTarget | undefined): ConnectionProblem {
-    const { code, level, message } = (error ?? {}) as { code?: string; level?: string; message?: string };
+    const { code, level, message, banner } = (error ?? {}) as { code?: string; level?: string; message?: string; banner?: string };
     const text = message || String(error);
     const host = target ? `${target.hostname}:${target.port}` : 'the host';
 
     if (error instanceof ServerInstallError || error instanceof ConnectionCancelledError || error instanceof HostKeyError) {
         return { message: text, retry: false };
+    }
+    if (banner && /slurm|no active job/i.test(banner)) {
+        return { message: `${host} only lets in who has a running job there. It said: ${banner}`, retry: false };
     }
     if (level === 'client-authentication') {
         return { message: `${host} did not accept the login${target ? ` of user "${target.user}"` : ''}. Check the user name, and the password or the key (IdentityFile) in the SSH configuration.`, retry: false };
