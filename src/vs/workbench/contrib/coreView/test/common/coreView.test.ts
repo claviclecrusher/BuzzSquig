@@ -6,7 +6,9 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { columnCount, fillColumns, inShownOrder, neighbourChange, placeBefore, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
-import { layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
+import { layoutFlow } from '../../common/coreViewFlow.js';
+import { ILayoutEdge, IPlacedNode, layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
+import { findWays, routeFlow } from '../../common/coreViewWays.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
 import { editedSymbols, withChanges } from '../../common/structureChanges.js';
 import { buildCoreGraph, CoreGraph, ISymbolCall, ISymbolEntry } from '../../common/symbolMap.js';
@@ -241,6 +243,94 @@ suite('Structure view', () => {
 
 		test('nothing to show', () => {
 			assert.deepStrictEqual(layoutBlocks([], [], 100), { nodes: new Map(), width: 0, height: 0 });
+		});
+	});
+
+	suite('fills the window', () => {
+		const children: Record<string, string[]> = { folder: ['a', 'b', 'c', 'file'], file: ['d', 'e', 'f', 'g'], other: ['h', 'i', 'j', 'k', 'l'] };
+		const tops = ['main', 'folder', 'other', 'utils', 'alone'];
+		const calls: ILayoutEdge[] = [['main', 'folder'], ['main', 'other'], ['folder', 'utils'], ['other', 'utils'], ['a', 'b'], ['a', 'file'], ['b', 'c'], ['c', 'a'], ['d', 'e'], ['d', 'f'], ['e', 'g'], ['f', 'g'], ['h', 'i'], ['h', 'j'], ['i', 'k']].map(([from, to]) => ({ from, to }));
+		const window = { width: 1400, height: 800 };
+		const setUp = (...open: string[]) => {
+			const childrenOf = (id: string) => open.includes(id) ? children[id] : undefined;
+			const isShown = (id: string): boolean => tops.includes(id) || open.some(around => children[around].includes(id) && isShown(around));
+			const edges = calls.filter(({ from, to }) => isShown(from) && isShown(to));
+			return { childrenOf, edges, layout: (size = window, before?: ReadonlyMap<string, IPlacedNode>) => layoutFlow(tops, childrenOf, id => ({ width: 260, height: 60 + 20 * (id.length % 4) }), edges, size, before) };
+		};
+		const overlap = (a: IPlacedNode, b: IPlacedNode) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+		const check = ({ childrenOf }: ReturnType<typeof setUp>, nodes: ReadonlyMap<string, IPlacedNode>) => {
+			const inside = (ids: readonly string[], around?: IPlacedNode) => ids.forEach((id, index) => {
+				const node = nodes.get(id)!;
+				assert.ok(!ids.slice(index + 1).some(other => overlap(node, nodes.get(other)!)), `${id} is free`);
+				assert.ok(!around || node.x > around.x && node.y > around.y && node.x + node.width < around.x + around.width && node.y + node.height < around.y + around.height, `${id} is inside`);
+				inside(childrenOf(id) ?? [], node);
+			});
+			inside(tops);
+		};
+
+		test('in every width, without overlaps', () => {
+			const all = setUp('folder', 'file', 'other');
+			for (const width of [700, 1000, 1400, 2400]) {
+				const layout = all.layout({ width, height: 800 });
+				check(all, layout.nodes);
+				assert.ok(layout.width <= width + 1, `${layout.width} in ${width}`);
+			}
+		});
+
+		test('in layers where there is space enough', () => {
+			const { layout, edges } = setUp();
+			const { nodes } = layout({ width: 2000, height: 800 });
+			assert.deepStrictEqual(edges.map(({ from, to }) => nodes.get(from)!.x + 260 < nodes.get(to)!.x), edges.map(() => true));
+		});
+
+		test('blocks stay when one is opened, and are where they were when it is closed again', () => {
+			const [closed, open] = [setUp('folder'), setUp('folder', 'other')];
+			const first = closed.layout().nodes;
+			assert.deepStrictEqual(closed.layout(window, first).nodes, first);
+			const second = open.layout(window, first).nodes;
+			check(open, second);
+			assert.deepStrictEqual(['main', 'a', 'b', 'c'].map(id => [second.get(id)!.x, second.get(id)!.y]), ['main', 'a', 'b', 'c'].map(id => [first.get(id)!.x, first.get(id)!.y]));
+			const third = closed.layout(window, second).nodes;
+			assert.deepStrictEqual([...third.values()].filter(({ id, x, y }) => first.get(id)!.x !== x || first.get(id)!.y !== y), []);
+		});
+
+		test('blocks give way in a smaller window, and are placed anew when too much stays empty', () => {
+			const all = setUp('folder', 'other');
+			const first = all.layout({ width: 2400, height: 800 }).nodes;
+			const small = all.layout({ width: 1000, height: 800 }, first);
+			check(all, small.nodes);
+			assert.ok(small.width <= 1001);
+			const narrow = all.layout({ width: 700, height: 400 }).nodes;
+			assert.deepStrictEqual(all.layout({ width: 2400, height: 400 }, narrow).nodes, all.layout({ width: 2400, height: 400 }).nodes);
+		});
+
+		test('lines go around the blocks', () => {
+			const all = setUp('folder', 'file', 'other');
+			for (const width of [700, 1400]) {
+				const { nodes } = all.layout({ width, height: 800 });
+				const routes = routeFlow(all.edges, nodes, tops, all.childrenOf);
+				routes.forEach(({ points }, index) => {
+					const { from, to } = all.edges[index];
+					const siblings = [tops, ...Object.values(children)].find(ids => ids.includes(from) && ids.includes(to))!;
+					points.slice(1).forEach(([x2, y2], at) => {
+						const [x1, y1] = points[at];
+						assert.ok(x1 === x2 || y1 === y2, 'only across and down');
+						const part = { id: '', x: Math.min(x1, x2) - 0.5, y: Math.min(y1, y2) - 0.5, width: Math.abs(x1 - x2) + 1, height: Math.abs(y1 - y2) + 1 };
+						assert.deepStrictEqual(siblings.filter(id => id !== from && id !== to && overlap(part, nodes.get(id)!)), [], `${from} ${to}`);
+					});
+				});
+			}
+		});
+
+		test('lines in the same gap are next to each other', () => {
+			const place = (id: string, x: number, y: number, height = 100): IPlacedNode => ({ id, x, y, width: 100, height });
+			const [a, b, c, d] = [place('a', 0, 0), place('b', 0, 200), place('c', 156, 0), place('d', 156, 200)];
+			const ways = findWays([[{ place: a, side: 'right', at: 50 }, { place: d, side: 'left', at: 250 }], [{ place: b, side: 'right', at: 250 }, { place: c, side: 'left', at: 50 }]], [a, b, c, d], { left: -20, top: -20, right: 300, bottom: 320 });
+			assert.deepStrictEqual(ways.map(points => points[1][0]).sort(), [124, 132]);
+		});
+
+		test('nothing to show', () => {
+			assert.deepStrictEqual(layoutFlow([], () => undefined, () => ({ width: 1, height: 1 }), [], window), { nodes: new Map(), width: 0, height: 0 });
 		});
 	});
 

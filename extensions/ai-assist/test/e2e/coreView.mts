@@ -319,11 +319,39 @@ const steps: Record<string, () => Promise<void>> = {
 			const [caller, called] = [(await container('train.py').boundingBox())!, (await container('model.py').boundingBox())!];
 			return called[axis] > caller[axis] + caller[axis === 'x' ? 'width' : 'height'];
 		};
-		check([await isAfter('x'), await isAfter('y')], [true, false], 'what is called is at the right');
+		await button('Arrange from Left to Right').click();
+		await editor.until('what is called is at the right', async () => await isAfter('x') && !await isAfter('y'), soon);
 		await button('Arrange from Top to Bottom').click();
 		await editor.until('or below', async () => await isAfter('y') && !await isAfter('x'), soon);
-		await button('Arrange from Left to Right').click();
-		await editor.until('and back', async () => await isAfter('x'), soon);
+		await button('Arrange to Fill the Window').click();
+		await button('Arrange from Left to Right').waitFor();
+	},
+	async 'fill the window'() {
+		await button('Unfold All').click();
+		await functionsOf('train.py').waitFor();
+		check(await core.locator('.core-view-scroller').evaluate(node => node.scrollWidth <= node.clientWidth), true, 'nothing is outside at the right');
+		const places = async () => {
+			const boxes = await Promise.all(['utils/text', 'data.py', 'model.py', 'train.py'].map(async name => (await container(name).boundingBox())!));
+			return boxes.map(({ x, y }) => [Math.round(x - boxes[0].x), Math.round(y - boxes[0].y)]);
+		};
+		await button('Fold All').click();
+		await shows([]);
+		const before = await places();
+		await button('Unfold data.py').click();
+		await shows(['Dataset', 'TextDataset']);
+		await button('Fold data.py').click();
+		await shows([]);
+		check(await places(), before, 'the blocks are where they were');
+		const width = async () => (await container('data.py').boundingBox())!.width;
+		const wide = await width();
+		await button('Reset Zoom').click();
+		await editor.until('blocks are larger', async () => await width() > wide || wide >= 259, soon);
+		await button('Zoom In').click();
+		await editor.until('and larger again', async () => await width() > 260, soon);
+		check(await core.locator('.core-view-scroller').evaluate(node => node.scrollWidth <= node.clientWidth), true, 'they fill the window at every size');
+		await button('Reset Zoom').click();
+		await button('Fill the Window Anew').click();
+		await shows([]);
 	},
 	async 'calls of a function and relations of classes'() {
 		await button('Unfold only model.py').click();
