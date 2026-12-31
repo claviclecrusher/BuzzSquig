@@ -9,7 +9,6 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, waitForState } from '../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { isEqual } from '../../../../base/common/resources.js';
-import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { getCodeEditor, ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
@@ -33,7 +32,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { ResourceContextKey } from '../../../common/contextkeys.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
+import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -49,8 +48,9 @@ import { CoreComparisonService, IFoundBlock } from './coreComparisonService.js';
 import { CoreMarkController, orderedMarks, selectedLines } from './coreMarkController.js';
 import { CoreMarksService } from './coreMarksService.js';
 import { CoreSymbolMapService } from './coreSymbolMapService.js';
-import { AiViewInput, aiViewIcon, AlgorithmViewInput, algorithmViewIcon, ComparisonViewInput, comparisonViewIcon, CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
+import { AiViewInput, AlgorithmViewInput, ComparisonViewInput, CoreViewInput } from './coreViewInput.js';
 import { CoreViewPane } from './coreViewPane.js';
+import { CoreViewSwitch, showView, shownView, View, viewOrder } from './viewSwitch.js';
 
 registerSingleton(ICoreSymbolMapService, CoreSymbolMapService, InstantiationType.Delayed);
 registerSingleton(ICoreMarksService, CoreMarksService, InstantiationType.Delayed);
@@ -114,43 +114,6 @@ CommandsRegistry.registerCommand('_coreView.ruleChecked', (accessor, id: string,
 
 // --- switching between the views
 
-type View = 'editor' | 'classes' | 'algorithms' | 'ai' | 'comparison';
-
-const viewInputs = { classes: CoreViewInput, algorithms: AlgorithmViewInput, ai: AiViewInput, comparison: ComparisonViewInput };
-/** The order in which one key goes through them. */
-const viewOrder: readonly View[] = ['editor', 'classes', 'algorithms', 'ai', 'comparison'];
-
-function viewOf(editor: EditorInput | null | undefined): View {
-	return viewOrder.find(view => view !== 'editor' && editor instanceof viewInputs[view]) ?? 'editor';
-}
-
-function isView(editor: EditorInput | null | undefined): boolean {
-	return viewOf(editor) !== 'editor';
-}
-
-/** The code the user was at before they left the editor view. */
-let origin: ICoreViewOptions['from'];
-
-async function showView(accessor: ServicesAccessor, view: View): Promise<void> {
-	const group = accessor.get(IEditorGroupsService).activeGroup;
-	if (view === 'editor') {
-		const before = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => !isView(editor));
-		if (before) {
-			await group.openEditor(before);
-		} else {
-			await group.closeEditors(group.editors.filter(isView));
-		}
-		return;
-	}
-	if (!isView(group.activeEditor)) {
-		const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl);
-		const uri = editor?.getModel()?.uri;
-		origin = uri && { uri, line: editor?.getPosition()?.lineNumber ?? 1 };
-	}
-	const options: ICoreViewOptions = { pinned: true, ...(origin ? { from: origin } : {}) };
-	await group.openEditor(viewInputs[view].instance, options);
-}
-
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
@@ -166,75 +129,30 @@ registerAction2(class extends Action2 {
 		});
 	}
 	override run(accessor: ServicesAccessor): Promise<void> {
-		const { activeEditor } = accessor.get(IEditorGroupsService).activeGroup;
-		return showView(accessor, viewOrder[(viewOrder.indexOf(viewOf(activeEditor)) + 1) % viewOrder.length]);
+		const shown = shownView(accessor.get(IEditorGroupsService));
+		return showView(accessor, viewOrder[(viewOrder.indexOf(shown) + 1) % viewOrder.length]);
 	}
 });
 
-function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof localize2>, view: View, icon?: ThemeIcon, order = 0, menus: Extract<IAction2Options['menu'], readonly object[]> = []): void {
+function registerShowView(id: CoreViewCommandId, title: ReturnType<typeof localize2>, view: View, menu?: IAction2Options['menu']): void {
 	registerAction2(class extends Action2 {
 		constructor() {
-			super({
-				id,
-				title,
-				icon,
-				f1: true,
-				menu: icon ? [{ id: MenuId.EditorTitle, group: 'navigation', order, when: ctxCoreViewActive.negate() }, ...menus] : [],
-			});
+			super({ id, title, f1: true, menu });
 		}
 		override run(accessor: ServicesAccessor): Promise<void> {
 			return showView(accessor, view);
 		}
 	});
 }
+const inChatMenu = { id: MenuId.ViewTitle, group: '1_aiView', when: ContextKeyExpr.equals('view', 'aiAssist.chat') };
 registerShowView(CoreViewCommandId.ShowEditor, localize2('showEditor', "Go to Editor View"), 'editor');
-registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Structure View"), 'classes', coreViewIcon, -10);
-registerShowView(CoreViewCommandId.ShowAlgorithms, localize2('showAlgorithms', "Go to Algorithm View"), 'algorithms', algorithmViewIcon, -9);
-registerShowView(CoreViewCommandId.ShowAi, localize2('showAi', "Go to AI View"), 'ai', aiViewIcon, -8.5, [{ id: MenuId.ViewTitle, group: '1_aiView', when: ContextKeyExpr.equals('view', 'aiAssist.chat') }]);
-registerShowView(CoreViewCommandId.ShowComparison, localize2('showComparison', "Go to Comparison View"), 'comparison', comparisonViewIcon, -8.2, [{ id: MenuId.ViewTitle, group: '1_aiView', order: 1, when: ContextKeyExpr.equals('view', 'aiAssist.chat') }]);
+registerShowView(CoreViewCommandId.ShowClasses, localize2('showClasses', "Go to Structure View"), 'classes');
+registerShowView(CoreViewCommandId.ShowAlgorithms, localize2('showAlgorithms', "Go to Algorithm View"), 'algorithms');
+registerShowView(CoreViewCommandId.ShowAi, localize2('showAi', "Go to AI View"), 'ai', inChatMenu);
+registerShowView(CoreViewCommandId.ShowComparison, localize2('showComparison', "Go to Comparison View"), 'comparison', { ...inChatMenu, order: 1 });
 
-/** The views of the whole project take the place of all editors: with several groups their own is maximized as long as they are shown. */
-class CoreViewSwitch extends Disposable {
-
-	static readonly ID = 'workbench.contrib.coreViewSwitch';
-
-	private _isMaximized = false;
-
-	constructor(
-		@IEditorService editorService: IEditorService,
-		@IEditorGroupsService private readonly _groups: IEditorGroupsService,
-		@IContextKeyService contextKeyService: IContextKeyService,
-		// Listens to the decisions from the start.
-		@ICoreAcceptedService _acceptedService: ICoreAcceptedService,
-		@ICoreMarksService marksService: ICoreMarksService,
-	) {
-		super();
-		const active = ctxCoreViewActive.bindTo(contextKeyService);
-		const update = () => {
-			const isActive = isView(editorService.activeEditor);
-			active.set(isActive);
-			this._maximize(isActive);
-		};
-		this._register(editorService.onDidActiveEditorChange(update));
-		const marksShown = ctxCoreMarksShown.bindTo(contextKeyService);
-		this._register(autorun(reader => marksShown.set(marksService.isShown.read(reader))));
-		update();
-	}
-
-	private _maximize(isActive: boolean): void {
-		const { mainPart } = this._groups;
-		if (isActive && !this._isMaximized && mainPart.count > 1 && !mainPart.hasMaximizedGroup() && mainPart.groups.includes(this._groups.activeGroup)) {
-			this._isMaximized = true;
-			mainPart.toggleMaximizeGroup(this._groups.activeGroup);
-		} else if (!isActive && this._isMaximized) {
-			this._isMaximized = false;
-			if (mainPart.hasMaximizedGroup()) {
-				mainPart.toggleMaximizeGroup();
-			}
-		}
-	}
-}
-registerWorkbenchContribution2(CoreViewSwitch.ID, CoreViewSwitch, WorkbenchPhase.AfterRestored);
+// Early, so that a window that was closed in one of the views starts as it was.
+registerWorkbenchContribution2(CoreViewSwitch.ID, CoreViewSwitch, WorkbenchPhase.BlockRestore);
 
 /** Checks the rules by itself while the user wants that. */
 class RuleAutoCheck extends Disposable {

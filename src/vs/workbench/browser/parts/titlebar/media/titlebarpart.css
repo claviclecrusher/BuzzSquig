@@ -439,6 +439,22 @@
 	color: white;
 }
 
+/* The switch between the views of the project, next to the command center, which makes room for it */
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-center > .views-toolbar-container {
+	flex: none;
+	z-index: 2500;
+	-webkit-app-region: no-drag;
+}
+
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-center > .views-toolbar-container.has-no-actions {
+	display: none;
+}
+
+.monaco-workbench .part.titlebar > .titlebar-container > .titlebar-center > .views-toolbar-container:not(.has-no-actions) + .window-title > .command-center .action-item.command-center-center {
+	max-width: 400px;
+	width: 22vw;
+}
+
 /* Optional title bar toolbars */
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-right > .center-adjacent-toolbar-container,
 .monaco-workbench .part.titlebar > .titlebar-container > .titlebar-right > .update-toolbar-container {

@@ -25,6 +25,7 @@ import { CommandCenterLabel } from './commandCenterLabel.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 
 const AGENT_STATUS_ENABLED_SETTING = 'chat.agentsControl.enabled';
@@ -106,6 +107,7 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 		@IInstantiationService private _instaService: IInstantiationService,
 		@IEditorGroupsService private _editorGroupService: IEditorGroupsService,
 		@IConfigurationService private _configurationService: IConfigurationService,
+		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 	) {
 		super(undefined, _submenu.actions.find(action => action.id === 'workbench.action.quickOpenWithModes') ?? _submenu.actions[0], options);
 		this._hoverDelegate = options.hoverDelegate ?? getDefaultHoverDelegate('mouse');
@@ -221,7 +223,8 @@ class CommandCenterCenterViewItem extends BaseActionViewItem {
 						}
 
 						private _getLabel(): string {
-							return that._windowTitle.getCommandCenterLabel({ showFileName: that._editorGroupService.partOptions.showTabs === 'none' });
+							// A view of the project hides the tabs too, but it is about the whole folder.
+							return that._windowTitle.getCommandCenterLabel({ showFileName: that._editorGroupService.partOptions.showTabs === 'none' && !that._contextKeyService.getContextKeyValue('coreViewActive') });
 						}
 					});
 				}

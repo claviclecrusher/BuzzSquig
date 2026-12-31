@@ -776,6 +776,12 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	getMaximumEditorDimensions(container: HTMLElement): IDimension;
 
 	/**
+	 * Hides the activity bar for as long as something else takes its place. Unlike `setPartHidden`
+	 * this does not change the setting of the user, which decides again afterwards.
+	 */
+	setActivityBarSuppressed(suppressed: boolean): void;
+
+	/**
 	 * Toggles the workbench in and out of zen mode - parts get hidden and window goes fullscreen.
 	 */
 	toggleZenMode(): void;

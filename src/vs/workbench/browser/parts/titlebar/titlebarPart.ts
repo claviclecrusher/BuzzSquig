@@ -531,6 +531,16 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 		// Menubar: install a custom menu bar depending on configuration
 		this.updateMenubarInstallation();
 
+		// The switch between the views of the project, which is about the whole window
+		if (!this.isAuxiliary && hasCustomTitlebar(this.configurationService, this.titleBarStyle)) {
+			this._register(this.instantiationService.createInstance(MenuWorkbenchToolBar, append(this.centerContent, $('div.views-toolbar-container')), MenuId.TitleBarViews, {
+				contextMenu: MenuId.TitleBarContext,
+				hiddenItemStrategy: HiddenItemStrategy.NoHide,
+				toolbarOptions: { primaryGroup: () => true },
+				hoverDelegate: this.hoverDelegate
+			}));
+		}
+
 		// Title
 		this.title = append(this.centerContent, $('div.window-title'));
 		this.createTitle();

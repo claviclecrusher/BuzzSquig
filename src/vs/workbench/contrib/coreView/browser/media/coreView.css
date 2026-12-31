@@ -64,6 +64,74 @@
 	background-color: var(--vscode-button-hoverBackground);
 }
 
+/* --- switch in the title bar */
+
+.core-view-switch {
+	align-items: center;
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-radius: var(--vscode-cornerRadius-medium, 6px);
+	display: flex;
+	gap: 2px;
+	padding: 2px;
+}
+
+.core-view-switch button {
+	align-items: center;
+	background: none;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	color: inherit;
+	cursor: pointer;
+	display: flex;
+	font: inherit;
+	font-size: var(--vscode-bodyFontSize-small, 12px);
+	height: 20px;
+	padding: 0 9px;
+	white-space: nowrap;
+}
+
+.core-view-switch button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.core-view-switch button[aria-pressed="true"] {
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	cursor: default;
+}
+
+.core-view-switch button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* In high contrast the background is the same as that of the others. */
+.core-view-switch button[aria-pressed="true"]:not(:focus-visible) {
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
+.core-view-switch button .codicon.codicon {
+	display: none;
+	font-size: 14px;
+}
+
+/* A narrow window has room for the icons only. */
+@media (max-width: 1150px) {
+
+	.core-view-switch button .codicon.codicon {
+		display: block;
+	}
+
+	.core-view-switch .codicon + span {
+		display: none;
+	}
+
+	.core-view-switch button {
+		padding: 0 6px;
+	}
+}
+
 /* --- bar */
 
 .core-view-toolbar {
@@ -86,32 +154,14 @@
 	min-width: 0;
 }
 
-.core-view-toolbar .core-view-group,
-.core-view-switch {
+.core-view-toolbar .core-view-group {
 	align-items: center;
 	display: flex;
 	gap: 2px;
 }
 
-.core-view-switch {
-	background-color: var(--vscode-toolbar-hoverBackground);
-	border-radius: var(--vscode-cornerRadius-small, 4px);
-	padding: 2px;
-}
-
-.core-view-switch .core-button {
-	height: 20px;
-	padding: 0 7px;
-}
-
-.core-view-switch .core-button[aria-pressed="true"] {
-	background-color: var(--vscode-button-background);
-	color: var(--vscode-button-foreground);
-	cursor: default;
-}
-
 /* In high contrast the background is the same as that of the others. */
-.core-view .core-button[aria-pressed="true"]:is(.toggle, .core-view-switch *):not(:focus-visible) {
+.core-view .core-button[aria-pressed="true"].toggle:not(:focus-visible) {
 	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
 	outline-offset: -1px;
 }

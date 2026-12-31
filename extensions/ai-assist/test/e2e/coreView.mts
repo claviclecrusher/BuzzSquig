@@ -229,6 +229,8 @@ const functionsOf = (file: string) => core.locator(`.core-block[aria-label="Func
 const container = (name: string) => core.locator(`.core-container[aria-label="${name}"]`);
 const button = (name: string) => core.getByRole('button', { name, exact: true });
 const names = async () => (await core.locator('.core-block-header .name').allInnerTexts()).sort();
+/** With the switch in the title bar. */
+const goTo = (view: string) => page.locator('.part.titlebar .core-view-switch').getByRole('button', { name: `Go to the ${view} view` }).click();
 /** Blocks far outside of the visible part are not there. */
 const fit = async () => {
 	await button('Fit Into the Window').click();
@@ -277,7 +279,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'switch to the structure view and back'() {
 		await open('model.py', lineOf('model.py', 'class Block'));
-		await page.locator('.editor-actions .codicon-core-view-icon').click();
+		await goTo('structure');
 		await shows(everything);
 		await picture('1-start');
 		await page.keyboard.press('Alt+KeyQ');
@@ -343,7 +345,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await shows(everything);
 	},
 	async 'mark code by hand'() {
-		await core.getByRole('button', { name: 'Go to the editor view' }).click();
+		await goTo('editor');
 		await open('model.py', attention);
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Shift+ArrowDown');
@@ -445,7 +447,9 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'a new file is shown once git has it'() {
 		write('scratch.py', 'class Scratch:\n    pass\n');
+		await goTo('editor');
 		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
+		await goTo('structure');
 		await fit();
 		await button('Unfold scratch.py').click();
 		await fit();
@@ -506,7 +510,7 @@ const steps: Record<string, () => Promise<void>> = {
 		const boxes = await Promise.all((await page.locator('.ai-review-bar').all()).map(bar => bar.boundingBox()));
 		check(Math.abs(boxes[0]!.y - boxes[1]!.y) >= boxes[0]!.height, true, 'one above the other');
 		await picture('7-both-bars');
-		await page.locator('.editor-actions .codicon-algorithm-view-icon').click();
+		await goTo('algorithm');
 		const regions = algorithms.locator('.core-region');
 		await editor.until('three marks and one change', async () => await regions.count() === 4, 2 * soon);
 		check(await algorithms.locator('.algorithm-view-file').allInnerTexts(), ['model.py', 'train.py'], 'by file');
@@ -581,7 +585,7 @@ const steps: Record<string, () => Promise<void>> = {
 		write('.nazar/rules.md', '<!-- not a rule -->\n# Training\n\n- Experiments can be repeated\n- The warmup has 100 steps\n\n# Answers\n\n- Answer in Korean\n');
 		await page.keyboard.press('Alt+KeyQ');
 		await comparison.or(core).waitFor();
-		await page.locator('.core-view-switch').getByRole('button', { name: 'Go to the comparison view' }).click();
+		await goTo('comparison');
 		const cards = comparison.locator('.comparison-card');
 		await editor.until('the rules', async () => JSON.stringify(await comparison.locator('.comparison-text').allInnerTexts()) === JSON.stringify(['Experiments can be repeated', 'The warmup has 100 steps', 'Answer in Korean']), 2 * soon);
 		const [att, act, warmup] = [lineOf('model.py', 'att = (q @'), lineOf('model.py', 'self.act = '), lineOf('train.py', 'warmup = ')];
@@ -643,7 +647,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await comparison.getByRole('button', { name: 'Check rules and blocks again by itself' }).click();
 		await editor.until('checked by itself', async () => await states() === 'Kept,Kept,Broken,Kept', 2 * soon + 10_000);
 		await comparison.getByRole('button', { name: 'Check rules and blocks again by itself' }).click();
-		await page.locator('.core-view-switch').getByRole('button', { name: 'Go to the editor view' }).click();
+		await goTo('editor');
 		await page.locator('.part.editor .monaco-editor').first().waitFor();
 	},
 	async 'takes the place of all editor groups'() {
@@ -662,6 +666,36 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Alt+KeyQ');
 		await editor.until('all are back', async () => await page.locator('.editor-group-container:visible').count() === 2 && await width('.editor-group-container') > 100, soon);
 	},
+	async 'the files belong to the editor view'() {
+		const tabs = page.locator('.part.editor .tab');
+		const isFull = async () => await page.locator('.part.sidebar, .part.activitybar').filter({ visible: true }).count() === 0 && await tabs.count() === 0;
+		const isEditorView = async () => await page.locator('.part.activitybar').isVisible() && await page.locator('.part.sidebar').isVisible() && await tabs.count() > 0 && !(await tabs.allInnerTexts()).join().includes('View');
+		await editor.until('files, activity bar and tabs', isEditorView, soon);
+		for (const view of ['structure', 'algorithm', 'AI', 'comparison']) {
+			await goTo(view);
+			await editor.until(`none in the ${view} view`, isFull, soon);
+		}
+		await page.keyboard.press('Control+Shift+KeyF');
+		await editor.until('the search is in the editor view', async () => await isEditorView() && await page.locator('.search-view').isVisible(), soon);
+		await page.keyboard.press('Control+Shift+KeyE');
+		await goTo('structure');
+		await editor.until('again without', isFull, soon);
+		await container('model.py').hover();
+		await button('Open model.py in the editor view').click();
+		await editor.until('opened code is in the editor view', isEditorView, soon);
+		await runCommand(page, 'Go Back');
+		await editor.until('and back', isFull, soon);
+		await page.keyboard.press('Control+KeyB');
+		await editor.until('the side bar is in the editor view', isEditorView, soon);
+		await page.keyboard.press('Control+KeyB');
+		await editor.until('closed by hand', async () => !await page.locator('.part.sidebar').isVisible(), soon);
+		await goTo('structure');
+		await editor.until('full', isFull, soon);
+		await goTo('editor');
+		await editor.until('it stays closed', async () => await tabs.count() > 0 && await page.locator('.part.activitybar').isVisible() && !await page.locator('.part.sidebar').isVisible(), soon);
+		await page.keyboard.press('Control+KeyB');
+		await editor.until('open again', isEditorView, soon);
+	},
 	async 'open blocks stay open over a restart'() {
 		await page.keyboard.press('Alt+KeyQ');
 		await core.waitFor();
@@ -676,6 +710,11 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the window is new', async () => await page.locator('.core-container.is-open').count() === 0, 4 * soon);
 		await editor.until('the same ones are open', async () => JSON.stringify(await headers()) === JSON.stringify(opened), 60_000);
 		await picture('restarted');
+		const visible = (part: string) => page.locator(`.part.${part}`).isVisible();
+		check([await visible('sidebar'), await visible('activitybar'), await page.locator('.part.editor .tab').count()], [false, false, 0], 'still without the files');
+		await goTo('editor');
+		await editor.until('which come back', async () => await visible('sidebar') && await visible('activitybar') && await page.locator('.part.editor .tab').count() > 0, soon);
+		await picture('restarted-editor');
 	},
 };
 
