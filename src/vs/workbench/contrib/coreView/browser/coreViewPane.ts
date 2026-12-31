@@ -28,13 +28,13 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
-import { coreViewEditorId, CoreViewCommandId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
+import { coreViewEditorId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { Direction, ILayout, IPlacedNode, layoutNested, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
 import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
+import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
 import { CoreChanges } from './coreChanges.js';
 import { blockLayer, CoreViewLines, IBox, ILine, ISelectedLine, relationDepth } from './coreViewLines.js';
 import { ProjectViewPane } from './projectViewPane.js';
@@ -667,8 +667,6 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _fillStructureToolbar(store: DisposableStore): void {
 		// These wrap on their own, so that the buttons for the review stay under the pointer.
 		const tools = append(this._toolbar, $('.core-view-tools'));
-		renderViewSwitch(tools, CoreViewCommandId.ShowClasses, this._commandService, store, this._hoverService);
-
 		if (this._structure.containers.size) {
 			const depth = append(tools, $('.core-view-group'));
 			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._choose(undefined, new Set()), store, this._hoverService).disabled = !this._open.size;

@@ -43,7 +43,7 @@ The assistant writes its changes into your files at once, so you can build and r
 
 ## Five views of your code
 
-`Alt+Q` goes from one view to the next.
+The buttons in the title bar switch the whole window to a view, and `Alt+Q` goes from one to the next. The file explorer, the search, git and the tabs belong to the editor view, so the other views have the window for themselves. The assistant and the terminal stay open in all of them.
 
 ### Structure: where a change lands
 

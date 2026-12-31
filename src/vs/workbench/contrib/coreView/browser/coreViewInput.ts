@@ -35,6 +35,10 @@ abstract class ProjectViewInput extends EditorInput {
 	override matches(other: EditorInput | IUntypedEditorInput): boolean {
 		return super.matches(other) || other instanceof this.constructor;
 	}
+
+	/** Leaving a view closes it, and Go Back returns to it: it is there as long as the window. */
+	// eslint-disable-next-line local/code-must-use-super-dispose
+	override dispose(): void { }
 }
 
 /** The view with the classes of the project. */
@@ -45,10 +49,7 @@ export class CoreViewInput extends ProjectViewInput {
 
 	private static _instance: CoreViewInput | undefined;
 	static get instance(): CoreViewInput {
-		if (!CoreViewInput._instance || CoreViewInput._instance.isDisposed()) {
-			CoreViewInput._instance = new CoreViewInput();
-		}
-		return CoreViewInput._instance;
+		return CoreViewInput._instance ??= new CoreViewInput();
 	}
 
 	readonly resource = CoreViewInput.resource;
@@ -78,10 +79,7 @@ export class AlgorithmViewInput extends ProjectViewInput {
 
 	private static _instance: AlgorithmViewInput | undefined;
 	static get instance(): AlgorithmViewInput {
-		if (!AlgorithmViewInput._instance || AlgorithmViewInput._instance.isDisposed()) {
-			AlgorithmViewInput._instance = new AlgorithmViewInput();
-		}
-		return AlgorithmViewInput._instance;
+		return AlgorithmViewInput._instance ??= new AlgorithmViewInput();
 	}
 
 	readonly resource = AlgorithmViewInput.resource;
@@ -111,10 +109,7 @@ export class AiViewInput extends ProjectViewInput {
 
 	private static _instance: AiViewInput | undefined;
 	static get instance(): AiViewInput {
-		if (!AiViewInput._instance || AiViewInput._instance.isDisposed()) {
-			AiViewInput._instance = new AiViewInput();
-		}
-		return AiViewInput._instance;
+		return AiViewInput._instance ??= new AiViewInput();
 	}
 
 	readonly resource = AiViewInput.resource;
@@ -144,10 +139,7 @@ export class ComparisonViewInput extends ProjectViewInput {
 
 	private static _instance: ComparisonViewInput | undefined;
 	static get instance(): ComparisonViewInput {
-		if (!ComparisonViewInput._instance || ComparisonViewInput._instance.isDisposed()) {
-			ComparisonViewInput._instance = new ComparisonViewInput();
-		}
-		return ComparisonViewInput._instance;
+		return ComparisonViewInput._instance ??= new ComparisonViewInput();
 	}
 
 	readonly resource = ComparisonViewInput.resource;

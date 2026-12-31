@@ -3496,6 +3496,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// No-op: Zen mode not supported in this layout
 	}
 
+	setActivityBarSuppressed(_suppressed: boolean): void { }
 	isZenModeActive(): boolean {
 		return false;
 	}

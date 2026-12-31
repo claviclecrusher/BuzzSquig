@@ -23,12 +23,12 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
-import { algorithmViewEditorId, CoreViewCommandId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
+import { algorithmViewEditorId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderReviewGroup, renderViewSwitch } from './coreViewToolbar.js';
+import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
 
 const margin = 12;
 const gap = 12;
@@ -363,7 +363,6 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 	}
 
 	private _fillAlgorithmToolbar(regions: readonly ICoreRegion[], store: DisposableStore): void {
-		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowAlgorithms, this._commandService, store, this._hoverService);
 		const marks = regions.reduce((sum, region) => sum + region.marks.length, 0);
 		append(this._toolbar, $('span.core-view-hint.marks')).textContent = marks === 1 ? localize('oneMark', "1 piece of important code") : localize('marks', "{0} pieces of important code", marks);
 		if (regions.some(region => region.marks.some(({ order }) => order !== undefined))) {

@@ -28,7 +28,7 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
     Where they conflict, your message comes first, then `.nazar/rules.md`, the other files, and the global rules. The rules also hold for commit messages, but not for inline edits and the completion while typing. The conversation shows which ones went along under the first message, and again when that changes.
   - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-nazar-folder).
   - **Code summaries** add one sentence to each class and function of the map, written by a model. They are off until you choose that model. The assistant sees them in the map, and finds code by the words in them. See [Code summaries](#code-summaries).
-  - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or the button at the top right of the editor, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
+  - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or **Structure** in the title bar, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **Comparison view.** Shows each rule of `.nazar/rules.md` next to the code it is about, and whether the rule is kept. See [The comparison view](#the-comparison-view).
   - **While it works** the chat lists each step. A message sent meanwhile reaches the assistant at its next step; **Stop and Send Now** interrupts it. Stopping puts waiting messages back into the input box.
@@ -138,7 +138,9 @@ The structure view shows the project as blocks: folders, the files in them, and 
 
 ### The algorithm view and important code
 
-`Alt+Q` goes from the editor to the structure view, then to the algorithm view, the AI view and the comparison view, and back to the editor. The buttons at the top right of the editor and at the top of the views go straight to one.
+`Alt+Q` goes from the editor to the structure view, then to the algorithm view, the AI view and the comparison view, and back to the editor. The buttons in the title bar go straight to one.
+
+A view takes the whole window. The activity bar, the side bar with the explorer, and the tabs of the files belong to the editor view, and are there again when you go back to it. Opening code in a view, or asking for the explorer, the search or git, goes to the editor view. The AI Assist panel and the terminal stay as they are in every view.
 
 The algorithm view shows the code itself, as much of it as fits: all important code and all AI changes that wait for a decision, by file and in as many columns as the window has room for. It leaves out your own uncommitted changes. Code can be edited, accepted and rejected there as in the structure view.
 

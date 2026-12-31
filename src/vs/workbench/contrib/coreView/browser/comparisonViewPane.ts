@@ -31,12 +31,12 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
-import { autoCheckSetting, comparisonViewEditorId, CoreViewCommandId, IComparedBlock, IComparedPlace, IComparedRule, ICoreComparisonService, ICoreSymbolMapService, RuleState, SymbolMapState } from '../common/coreView.js';
+import { autoCheckSetting, comparisonViewEditorId, IComparedBlock, IComparedPlace, IComparedRule, ICoreComparisonService, ICoreSymbolMapService, RuleState, SymbolMapState } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
 import { ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, iconButton, IRegionHost, maxEditorHeight, regionHeaderHeight, RegionView } from './coreViewBlocks.js';
 import { ComparisonViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderViewSwitch } from './coreViewToolbar.js';
+import { codeLineHeight } from './coreViewToolbar.js';
 import { loadMath, renderMathText } from './mathText.js';
 import { ProjectViewPane } from './projectViewPane.js';
 
@@ -357,7 +357,6 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 	// --- the bar
 
 	private _fillComparisonToolbar(rules: readonly IComparedRule[], store: DisposableStore): void {
-		renderViewSwitch(this._toolbar, CoreViewCommandId.ShowComparison, this._commandService, store, this._hoverService);
 		const progress = this._comparisonService.progress.get();
 		append(this._toolbar, $('span.core-view-hint')).textContent = rules.length === 1 ? localize('oneRule', "1 rule") : localize('ruleCount', "{0} rules", rules.length);
 		// A rule without blocks is one thing to check itself, unless it was found to have no code.
