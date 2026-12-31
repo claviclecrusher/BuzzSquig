@@ -5,6 +5,8 @@ export interface SlurmNode {
     readonly name: string;
     /** Where the host reaches it. Most often the same as the name. */
     readonly address: string;
+    /** Whether the host itself is this node. */
+    readonly isHost: boolean;
     /** The states of Slurm, such as `IDLE` or `MIXED` and `DRAIN`. */
     readonly states: readonly string[];
     readonly partitions: readonly string[];
@@ -22,8 +24,21 @@ function countGpus(gres: string): number {
         .reduce((sum, resource) => sum + (Number(/:(?<count>\d+)$/.exec(resource)?.groups?.count) || 0), 0);
 }
 
+/** Tells whether an address is the one of the host, from what `uname -n` and `hostname -I` print there. */
+function parseOwnAddresses(output: string): (address: string) => boolean {
+    const [name = '', addresses = ''] = /nazar==(?<own>[^=]*)==nazar/.exec(output)?.groups?.own.split('|') ?? [];
+    const own = new Set([name.toLowerCase(), ...addresses.toLowerCase().split(/\s+/)].filter(text => text));
+    const isIp = (address: string) => /^[\d.]+$|:/.test(address);
+    const short = (address: string) => address.split('.')[0];
+    return address => {
+        const wanted = address.toLowerCase();
+        // The name of a machine can be given with its domain in one place and without it in the other
+        return own.has(wanted) || !isIp(wanted) && !!name && (wanted === short(name.toLowerCase()) || short(wanted) === name.toLowerCase());
+    };
+}
+
 /** Reads the answer of `scontrol show node --details --oneliner`. Lines that are no nodes, such as what login files print, are left out. */
-export function parseSlurmNodes(output: string): SlurmNode[] {
+function parseSlurmNodes(output: string, isHost: (address: string) => boolean): SlurmNode[] {
     const nodes: SlurmNode[] = [];
     for (const line of output.split(/\r?\n/)) {
         const name = /^NodeName=(?<name>\S+)/.exec(line)?.groups?.name;
@@ -32,9 +47,11 @@ export function parseSlurmNodes(output: string): SlurmNode[] {
         }
         const field = (key: string) => new RegExp(` ${key}=(?<value>\\S*)`).exec(line)?.groups?.value ?? '';
         const number = (key: string) => Number(field(key)) || 0;
+        const address = field('NodeAddr') || name;
         nodes.push({
             name,
-            address: field('NodeAddr') || name,
+            address,
+            isHost: isHost(address),
             // `*` stands for a node that does not answer, the other marks for one that is being started or stopped
             states: field('State').replace(/\*/g, '+NOT_RESPONDING').split('+').map(state => state.replace(/\W+$/, '')).filter(state => state),
             partitions: field('Partitions').split(',').filter(partition => partition),
@@ -56,8 +73,8 @@ export async function hasSlurm(conn: Pick<SSHClient, 'exec'>): Promise<boolean> 
 
 /** The nodes of the cluster, by name. Fails with what Slurm says when it does not answer. */
 export async function listSlurmNodes(conn: Pick<SSHClient, 'exec'>): Promise<SlurmNode[]> {
-    const { stdout, stderr } = await conn.exec(`bash -lc 'scontrol show node --details --oneliner'`);
-    const nodes = parseSlurmNodes(stdout);
+    const { stdout, stderr } = await conn.exec(`bash -lc 'echo "nazar==$(uname -n)|$(hostname -I 2>/dev/null)==nazar"; scontrol show node --details --oneliner'`);
+    const nodes = parseSlurmNodes(stdout, parseOwnAddresses(stdout));
     if (!nodes.length && stderr.trim()) {
         throw new Error(stderr.trim());
     }

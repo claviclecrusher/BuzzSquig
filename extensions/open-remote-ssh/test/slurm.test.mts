@@ -20,10 +20,27 @@ test('the nodes of a cluster, without what login files print', async () => {
 		'NodeName=gpu9 CPUAlloc=0 CPUTot=8 Gres=gpu:a100:2,gpu:t4:1 GresUsed=gpu:0 NodeAddr=gpu9 RealMemory=1000 AllocMem=0 State=IDLE~ Partitions=gpu ',
 		'NodeName=cpu1 CPUAlloc=0 CPUTot=8 Gres=(null) GresUsed= RealMemory=1000 AllocMem=0 State=DOWN* ',
 	].join('\n'))), [
-		{ name: 'cpu1', address: 'cpu1', states: ['DOWN', 'NOT_RESPONDING'], partitions: [], gpus: { used: 0, total: 0 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
-		{ name: 'gpu9', address: 'gpu9', states: ['IDLE'], partitions: ['gpu'], gpus: { used: 0, total: 3 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
-		{ name: 'gpu10', address: '10.0.0.10', states: ['MIXED', 'DRAIN'], partitions: ['gpu', 'long'], gpus: { used: 3, total: 4 }, cpus: { used: 16, total: 64 }, memory: { used: 1000, total: 512000 } },
+		{ name: 'cpu1', address: 'cpu1', isHost: false, states: ['DOWN', 'NOT_RESPONDING'], partitions: [], gpus: { used: 0, total: 0 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
+		{ name: 'gpu9', address: 'gpu9', isHost: false, states: ['IDLE'], partitions: ['gpu'], gpus: { used: 0, total: 3 }, cpus: { used: 0, total: 8 }, memory: { used: 0, total: 1000 } },
+		{ name: 'gpu10', address: '10.0.0.10', isHost: false, states: ['MIXED', 'DRAIN'], partitions: ['gpu', 'long'], gpus: { used: 3, total: 4 }, cpus: { used: 16, total: 64 }, memory: { used: 1000, total: 512000 } },
 	]);
+});
+
+test('the host that is a node itself', async () => {
+	const own = async (host: string) => (await listSlurmNodes(answers([
+		`nazar==${host}==nazar`,
+		'NodeName=a NodeAddr=10.10.10.1 State=IDLE',
+		'NodeName=b NodeAddr=10.10.10.11 State=IDLE',
+		'NodeName=login State=IDLE',
+		'NodeName=login2.lab State=IDLE',
+	].join('\n')))).filter((node: { isHost: boolean }) => node.isHost).map((node: { name: string }) => node.name);
+	assert.deepStrictEqual([
+		await own('nims|10.10.10.1 192.168.0.4 fe80::1 '),
+		await own('login.lab|172.16.0.1'),
+		await own('login2|'),
+		await own('other|172.16.0.1'),
+		await own('|'),
+	], [['a'], ['login'], ['login2.lab'], [], []]);
 });
 
 test('hosts without Slurm, and Slurm that does not answer', async () => {

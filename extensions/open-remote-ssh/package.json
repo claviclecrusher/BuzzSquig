@@ -448,7 +448,7 @@
       "view/item/context": [
         {
           "command": "openremotessh.nodes.openTerminal",
-          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "when": "view == slurmNodes && viewItem =~ /^openremotessh\\.nodes\\.(node|host)$/",
           "group": "inline@1"
         },
         {
@@ -463,7 +463,7 @@
         },
         {
           "command": "openremotessh.nodes.runHere",
-          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "when": "view == slurmNodes && viewItem =~ /^openremotessh\\.nodes\\.(node|host)$/",
           "group": "navigation@3"
         },
         {

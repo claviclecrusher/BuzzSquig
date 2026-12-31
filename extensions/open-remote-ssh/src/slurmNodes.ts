@@ -129,7 +129,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         command('refresh', () => this.refresh());
         command('openTerminal', item => this.openTerminal(item));
         command('openWindow', item => this.resolver.openNodeWindow(this.destination!, nodeOf(item), false));
-        command('runHere', item => this.setRunLocation(nodeOf(item)));
+        command('runHere', item => this.setRunLocation(nodeOf(item).isHost ? undefined : nodeOf(item)));
         command('chooseRunLocation', () => this.chooseRunLocation());
         // For AI Assist, which can start before or after this
         this._register(vscode.commands.registerCommand('_openremotessh.getRunLocation', () => this.host ? { host: this.host, node: this.runLocation } : undefined));
@@ -209,7 +209,8 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         const gigabytes = (megabytes: number) => Math.round(megabytes / 1024);
         const treeItem = new vscode.TreeItem(item.name, vscode.TreeItemCollapsibleState.Collapsed);
         treeItem.id = item.name;
-        treeItem.description = `${describeUse(item)}${item.name === this.runLocation?.name ? ', runs here' : ''}`;
+        const runsHere = item.isHost ? !this.runLocation : item.name === this.runLocation?.name;
+        treeItem.description = [describeUse(item), ...(item.isHost ? ['this server'] : []), ...(runsHere ? ['runs here'] : [])].join(', ');
         treeItem.tooltip = [
             `${item.name}: ${label}`,
             ...(item.gpus.total ? [`GPU: ${item.gpus.used} of ${item.gpus.total} in use`] : []),
@@ -218,7 +219,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
             `Partition: ${item.partitions.join(', ') || 'none'}`,
         ].join('\n');
         treeItem.iconPath = new vscode.ThemeIcon('server', color ? new vscode.ThemeColor(color) : undefined);
-        treeItem.contextValue = 'openremotessh.nodes.node';
+        treeItem.contextValue = item.isHost ? 'openremotessh.nodes.host' : 'openremotessh.nodes.node';
         return treeItem;
     }
 
@@ -266,7 +267,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     private entry(node: SlurmNode, { mounts, shared }: NodeFolders, file: string, isFolder: boolean): NodeEntry {
         const mount = findMount(mounts, file);
         // The file of the host, so that the same file is not open twice
-        const uri = mount && shared.has(mount.path)
+        const uri = node.isHost || mount && shared.has(mount.path)
             ? vscode.Uri.from({ scheme: 'vscode-remote', authority: vscode.env.remoteAuthority, path: file })
             : vscode.Uri.from({ scheme: NODE_SCHEME, authority: node.name, path: file });
         return { node, path: file, uri, isFolder, label: path.posix.basename(file) };
@@ -283,12 +284,12 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     }
 
     private async askMounts(node: SlurmNode): Promise<NodeFolders> {
-        const { ssh } = await this.connect(node);
+        const ssh = node.isHost ? this.resolver.host : (await this.connect(node)).ssh;
         const { stdout } = await ssh.exec('echo "nazar==$HOME==nazar"; cat /proc/self/mounts');
         const home = /nazar==(?<home>\/.*)==nazar/.exec(stdout)?.groups?.home;
         const mounts = parseMounts(stdout);
         const candidates = mounts.filter(isNetworkMount).map(mount => mount.path);
-        if (!candidates.length) {
+        if (!candidates.length || node.isHost) {
             return { mounts, shared: new Set(), home };
         }
         // Of the same file system, a folder has the same number on both. That also holds when the host is its server.
@@ -305,6 +306,11 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
 
     private openTerminal(item: Item): void {
         const folder = isEntry(item) ? item.isFolder ? item.path : path.posix.dirname(item.path) : undefined;
+        if (nodeOf(item).isHost) {
+            const cwd = folder ? vscode.Uri.from({ scheme: 'vscode-remote', authority: vscode.env.remoteAuthority, path: folder }) : undefined;
+            vscode.window.createTerminal({ cwd }).show();
+            return;
+        }
         const { name, shellPath, shellArgs } = nodeTerminal(nodeOf(item));
         // The folder may only be on the node, so it cannot be the one the terminal starts in on the host
         const terminal = vscode.window.createTerminal({ name, shellPath, shellArgs: folder ? [shellArgs[0], `PWD=${quote(folder)}; ${shellArgs[1]}`, shellArgs[2]] : shellArgs, iconPath: new vscode.ThemeIcon('server') });
@@ -347,8 +353,8 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     private async chooseRunLocation(): Promise<void> {
         const current = (name: string | undefined) => this.runLocation?.name === name ? 'current' : '';
         const items = this.list().then(nodes => [
-            { label: this.host, description: ['host', current(undefined)].filter(text => text).join(', '), node: undefined },
-            ...nodes.map(node => ({ label: node.name, description: [describeState(node).label, describeUse(node), current(node.name)].filter(text => text).join(', '), node })),
+            { label: this.host, description: ['host', ...nodes.filter(node => node.isHost).map(describeUse), current(undefined)].filter(text => text).join(', '), node: undefined },
+            ...nodes.filter(node => !node.isHost).map(node => ({ label: node.name, description: [describeState(node).label, describeUse(node), current(node.name)].filter(text => text).join(', '), node })),
         ]);
         try {
             const picked = await vscode.window.showQuickPick(items, { title: 'Where New Terminals and Commands of AI Assist Run', matchOnDescription: true });
