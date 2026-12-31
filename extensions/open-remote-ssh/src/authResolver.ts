@@ -32,7 +32,7 @@ import { AskPassServer } from './native/nativeSshAskpass';
 import { NativeSshRegistry } from './native/nativeSshRegistry';
 import { SecretHandover } from './secretHandover';
 import { RecentHosts } from './remoteLocationHistory';
-import { openRemoteSSHWindow, pickFolderAfterConnecting } from './commands';
+import { connectToNode, pickFolderAfterConnecting } from './commands';
 import type { NodeLogin } from './ssh/slurm';
 
 const PASSWORD_RETRY_COUNT = 3;
@@ -195,9 +195,9 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
     }
 
     /** Opens a window on a node of the host of this window. */
-    async openNodeWindow(host: SSHDestination, { name, hostname, user, port }: NodeLogin, reuseWindow: boolean): Promise<void> {
+    async openNodeWindow(host: SSHDestination, login: NodeLogin, reuseWindow: boolean): Promise<void> {
         await this.handOver();
-        openRemoteSSHWindow(new SSHDestination(name, host.user, host.port, host.hostname, hostname === name ? undefined : hostname, user, port === 22 ? undefined : port).toEncodedString(), reuseWindow);
+        connectToNode(host, login, reuseWindow);
     }
 
     /** After the first connection of this window. Nothing here may keep it from being used. */

@@ -54,4 +54,34 @@ suite('Getting started servers', () => {
 			withoutExtensionAtNextStart: undefined,
 		});
 	});
+
+	test('the nodes of a Slurm cluster open below the tiles, and connect', async () => {
+		const connected: unknown[][] = [];
+		const nodes = [{ name: 'login', gpus: 1, cpus: 8, isHost: true }, { name: 'ws', gpus: 0, cpus: 16, isHost: false }];
+		const servers = store.add(new GettingStartedServers(new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
+				if (id === '_openremotessh.getServers') {
+					return [{ name: 'plain', address: 'plain' }, { name: 'cluster', address: 'kim@10.0.0.1', nodes }] as R;
+				}
+				connected.push([id, ...args]);
+				return undefined;
+			}
+		}, NullHoverService, store.add(new InMemoryStorageService())));
+		await servers.refresh();
+		const buttons = () => Array.from(servers.element.getElementsByTagName('button'));
+		const texts = () => buttons().map(button => button.textContent);
+
+		const closed = texts();
+		buttons()[2].click();
+		const open = texts();
+		buttons()[4].click();
+		buttons()[2].click();
+
+		assert.deepStrictEqual({ closed, open, connected, closedAgain: texts() }, {
+			closed: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes'],
+			open: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes', 'loginGPU 1, this server', 'wsCPU 16'],
+			connected: [['_openremotessh.connectToNode', 'cluster', 'ws', false]],
+			closedAgain: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes'],
+		});
+	});
 });

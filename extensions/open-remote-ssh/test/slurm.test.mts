@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, readNodeLogin, startFolders } = require('../out/ssh/slurm.js');
+const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, readNodeLogins, startFolders } = require('../out/ssh/slurm.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 
 const answers = (stdout: string, stderr = '') => ({ exec: async () => ({ stdout, stderr }) });
@@ -44,18 +44,24 @@ test('the host that is a node itself', async () => {
 });
 
 test('the user, address and port of a node, by the SSH configuration of the host', async () => {
-	const login = (address: string, ...settings: string[]) => readNodeLogin(answers(['Welcome', ...settings.flatMap(text => ['nazar==node', text])].join('\n')), { name: 'WS', address });
+	const login = (address: string, ...settings: string[]) => readNodeLogins(answers(['Welcome', ...settings.flatMap(text => ['nazar==node', text])].join('\n')), [{ name: 'WS', address }]);
 	assert.deepStrictEqual([
 		await login('10.0.0.2', 'host WS\nuser kim\nhostname ws\nport 22', 'host 10.0.0.2\nuser user\nhostname 10.0.0.2\nport 22'),
 		await login('10.0.0.2', 'host WS\nuser user\nhostname 10.0.0.2\nport 2222\nuserknownhostsfile a', 'user kim\nhostname 10.0.0.2\nport 22'),
 		await login('10.0.0.2', '', ''),
 		await login('10.0.0.2'),
-	], [
+	].flat(), [
 		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: 'user', port: 22 },
 		{ name: 'WS', address: 'WS', hostname: '10.0.0.2', user: 'user', port: 2222 },
 		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: undefined, port: 22 },
 		{ name: 'WS', address: '10.0.0.2', hostname: '10.0.0.2', user: undefined, port: 22 },
 	]);
+});
+
+test('several nodes at once', async () => {
+	const settings = (hostname: string, user: string) => `nazar==node\nuser ${user}\nhostname ${hostname}\nport 22\n`;
+	const logins = await readNodeLogins(answers(settings('a', 'x') + settings('10.0.0.1', 'one') + settings('b', 'x') + settings('10.0.0.2', 'two')), [{ name: 'a', address: '10.0.0.1' }, { name: 'b', address: '10.0.0.2' }]);
+	assert.deepStrictEqual(logins.map(({ name, hostname, user }: { name: string; hostname: string; user: string }) => [name, hostname, user]), [['a', '10.0.0.1', 'one'], ['b', '10.0.0.2', 'two']]);
 });
 
 test('hosts without Slurm, and Slurm that does not answer', async () => {

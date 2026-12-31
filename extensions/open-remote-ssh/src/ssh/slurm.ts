@@ -74,17 +74,20 @@ export interface NodeLogin {
     readonly port: number;
 }
 
-/** Asks `ssh` on the host for the user, address and port of a node. An entry in its configuration can be for the name or for the address that Slurm uses. */
-export async function readNodeLogin(conn: Pick<SSHClient, 'exec'>, { name, address }: Pick<SlurmNode, 'name' | 'address'>): Promise<NodeLogin> {
-    const { stdout } = await conn.exec(`bash -c 'for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done' bash ${quote(name)} ${quote(address)}`);
-    const [byName, byAddress] = stdout.split(/^nazar==node\r?$/m).slice(1).map(settings => {
+/** Asks `ssh` on the host for the user, address and port of nodes. An entry in its configuration can be for the name or for the address that Slurm uses. */
+export async function readNodeLogins(conn: Pick<SSHClient, 'exec'>, nodes: readonly Pick<SlurmNode, 'name' | 'address'>[]): Promise<NodeLogin[]> {
+    const { stdout } = await conn.exec(`bash -c 'for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done' bash ${nodes.map(({ name, address }) => `${quote(name)} ${quote(address)}`).join(' ')}`);
+    const answers = stdout.split(/^nazar==node\r?$/m).slice(1).map(settings => {
         const setting = (key: string) => new RegExp(`^${key} (?<value>.+?)\\r?$`, 'm').exec(settings)?.groups?.value;
         return { hostname: setting('hostname'), user: setting('user'), port: Number(setting('port')) || 22 };
     });
-    // Without an entry the name stays as it is, and may mean nothing to the host
-    const isKnownByName = !!byName?.hostname && byName.hostname !== name.toLowerCase();
-    const login = isKnownByName ? byName : byAddress;
-    return { name, address: isKnownByName ? name : address, hostname: login?.hostname ?? address, user: login?.user, port: login?.port ?? 22 };
+    return nodes.map(({ name, address }, index) => {
+        const [byName, byAddress] = answers.slice(2 * index);
+        // Without an entry the name stays as it is, and may mean nothing to the host
+        const isKnownByName = !!byName?.hostname && byName.hostname !== name.toLowerCase();
+        const login = isKnownByName ? byName : byAddress;
+        return { name, address: isKnownByName ? name : address, hostname: login?.hostname ?? address, user: login?.user, port: login?.port ?? 22 };
+    });
 }
 
 // In a login shell, because many clusters only add Slurm to the PATH there
