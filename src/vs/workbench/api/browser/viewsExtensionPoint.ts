@@ -480,11 +480,13 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 						continue;
 					}
 
+					// The nodes of a cluster, from the built-in extension for SSH: open, and right below the files of the host
+					const isNodesView = item.id === 'slurmNodes' && extension.description.isBuiltin;
 					const order = ExtensionIdentifier.equals(extension.description.identifier, container.extensionId)
 						? index + 1
 						: container.viewOrderDelegate
 							? container.viewOrderDelegate.getOrder(item.group)
-							: undefined;
+							: isNodesView ? 1.5 : undefined;
 
 					let icon: ThemeIcon | URI | undefined;
 					if (typeof item.icon === 'string') {
@@ -499,7 +501,7 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 						continue;
 					}
 
-					let weight: number | undefined = undefined;
+					let weight: number | undefined = isNodesView ? 50 : undefined;
 					if (typeof item.initialSize === 'number') {
 						if (container.extensionId?.value === extension.description.identifier.value) {
 							weight = item.initialSize;
@@ -524,7 +526,7 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 						canToggleVisibility: true,
 						canMoveView: viewContainer?.id !== REMOTE,
 						treeView: type === ViewType.Tree ? this.instantiationService.createInstance(CustomTreeView, item.id, item.name, extension.description.identifier.value) : undefined,
-						collapsed: this.showCollapsed(container) || initialVisibility === InitialVisibility.Collapsed,
+						collapsed: this.showCollapsed(container) && !isNodesView || initialVisibility === InitialVisibility.Collapsed,
 						order: order,
 						extensionId: extension.description.identifier,
 						originalContainerId: key,
@@ -535,6 +537,7 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 						hideByDefault: initialVisibility === InitialVisibility.Hidden,
 						workspace: viewContainer?.id === REMOTE ? true : undefined,
 						weight,
+						lateHeight: isNodesView ? 0.5 : undefined,
 						accessibilityHelpContent
 					};
 

@@ -12,7 +12,7 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
 	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true, autoSummaries: false };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
@@ -603,6 +603,7 @@
 	]));
 	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
+	const runsOn = messageButton({ type: 'chooseRunLocation' }, { class: 'runs-on', title: 'Commands run here. Click to choose another place.' }, []);
 	const summaryBar = el('div', { class: 'summaries', role: 'group', 'aria-label': 'Code summaries' });
 
 	app.append(
@@ -615,6 +616,7 @@
 			el('div', { class: 'input-box' }, [
 				chips,
 				input,
+				runsOn,
 				el('div', { class: 'controls' }, [
 					el('span', { class: 'select mode' }, [modeSelect]),
 					el('span', { class: 'select model' }, [modelSelect]),
@@ -625,6 +627,11 @@
 			summaryBar,
 		]),
 	);
+
+	function renderRunsOn() {
+		runsOn.hidden = !state.runsOn;
+		runsOn.textContent = `Runs on ${state.runsOn}`;
+	}
 
 	/** The end is in view. New content, and a panel that opens below, must then not push it out. */
 	let isAtBottom = true;
@@ -826,7 +833,7 @@
 			if (isRunning) {
 				times.push(showTime);
 			}
-			const open = messageButton(background('show'), { class: 'pending-file', title: `${command.command}${command.folder ? `\nin ${command.folder}` : ''}\n\nClick to see its output`, 'aria-label': `Background command ${command.id}, ${how || 'running'}: ${command.command}. Show output` }, [
+			const open = messageButton(background('show'), { class: 'pending-file', title: `${command.command}${command.node ? `\non ${command.node}` : ''}${command.folder ? `\nin ${command.folder}` : ''}\n\nClick to see its output`, 'aria-label': `Background command ${command.id}, ${how || 'running'}: ${command.command}. Show output` }, [
 				el('span', { class: 'number' }, [String(command.id)]),
 				el('span', { class: `dot ${isRunning ? 'running' : failed ? 'failed' : 'done'}` }),
 				el('span', { class: 'command-text' }, [command.command]),
@@ -908,6 +915,7 @@
 		modelSelect.disabled = !state.models.length;
 		modeSelect.value = state.mode;
 		modeSelect.title = modeHelp[state.mode] ?? 'Mode';
+		renderRunsOn();
 		renderSendButton();
 		renderUsage();
 		renderPending();
@@ -1133,6 +1141,10 @@
 			case 'pending':
 				state.pending = message.files;
 				renderPending();
+				break;
+			case 'runsOn':
+				state.runsOn = message.name;
+				renderRunsOn();
 				break;
 			case 'background':
 				state.background = message.commands;

@@ -6,6 +6,7 @@
 import { ChildProcess, spawn } from 'child_process';
 import { join } from 'path';
 import * as vscode from 'vscode';
+import { nodeCommand, runLocation, RunNode } from './runLocation';
 import { keepEnds, plainOutput } from './textEdits';
 
 // Shell commands the model asks for. They run where the extension runs, which is the machine that
@@ -44,8 +45,8 @@ export function powerShellScript(command: string): string {
 	return `${powerShellStart}\n${command}\n${powerShellEnd}`;
 }
 
-/** The shell that runs the commands. */
-export function shell(): { readonly name: string; readonly path: string; args(command: string): string[] } {
+/** The shell that runs the commands, on a node of the cluster when one is given. */
+export function shell(node?: RunNode): { readonly name: string; readonly path: string; args(command: string): string[] } {
 	if (isWindows) {
 		return {
 			name: 'Windows PowerShell',
@@ -54,6 +55,9 @@ export function shell(): { readonly name: string; readonly path: string; args(co
 			args: command => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', powerShellScript(command)],
 		};
 	}
+	if (node) {
+		return { name: '/bin/bash', path: '/bin/bash', args: command => nodeCommand(node, command, commandVariables) };
+	}
 	const path = /\/(bash|zsh)$/.test(vscode.env.shell) ? vscode.env.shell : '/bin/sh';
 	// Errors go where the output goes, so that the two stay in order.
 	return { name: path, path, args: command => ['-c', `exec 2>&1\n${command}`] };
@@ -61,13 +65,20 @@ export function shell(): { readonly name: string; readonly path: string; args(co
 
 /** Where commands run, for the model. */
 export function describeShell(): string {
-	return `Commands of run_command run with ${shell().name} on ${process.platform}.`;
+	const { host, node } = runLocation() ?? {};
+	return `Commands of run_command run with ${shell(node).name} on ${process.platform}.${node ? ` They run on ${node.name}, a node of a Slurm cluster, because the user chose that. The files are those of the host ${host}; the node sees them only where both share the folder. The user can change the place at any time.` : ''}`;
 }
 
 /** Whether commands can run next to the files. That is not so when the extension is made to run on this side of a remote connection. */
 export function canRunCommands(context: vscode.ExtensionContext): boolean {
 	return !!vscode.workspace.workspaceFolders?.length && !(vscode.env.remoteName && context.extension.extensionKind === vscode.ExtensionKind.UI);
 }
+
+/**
+ * Nobody is there to page through an output or to type a password. Python keeps back what it prints when
+ * that does not go to a terminal, so that a long run would show nothing for a long time.
+ */
+const commandVariables = { PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', TERM: 'dumb', PYTHONUNBUFFERED: '1' };
 
 /** The environment of the user's shell, without what the editor put into it for itself. */
 export function environment(): NodeJS.ProcessEnv {
@@ -77,9 +88,7 @@ export function environment(): NodeJS.ProcessEnv {
 			env[name] = value;
 		}
 	}
-	// Nobody is there to page through an output or to type a password. Python keeps back what it prints when
-	// that does not go to a terminal, so that a long run would show nothing for a long time.
-	return { ...env, PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', TERM: 'dumb', PYTHONUNBUFFERED: '1' };
+	return { ...env, ...commandVariables };
 }
 
 /** Ends the command with everything it started. */
@@ -102,10 +111,10 @@ function kill(child: ChildProcess): void {
 	setTimeout(() => signal('SIGKILL'), 2000).unref();
 }
 
-/** Runs `command` in `folder`. `onOutput` gets the output so far, as it grows. */
-export function runCommand(command: string, folder: vscode.Uri, seconds: number | undefined, token: vscode.CancellationToken, onOutput: (output: string) => void): Promise<CommandResult> {
+/** Runs `command` in `folder`, on `node` or else on this machine. `onOutput` gets the output so far, as it grows. */
+export function runCommand(command: string, folder: vscode.Uri, node: RunNode | undefined, seconds: number | undefined, token: vscode.CancellationToken, onOutput: (output: string) => void): Promise<CommandResult> {
 	return new Promise((resolve, reject) => {
-		const { path, args } = shell();
+		const { path, args } = shell(node);
 		const child = spawn(path, args(command), {
 			cwd: folder.fsPath,
 			env: environment(),

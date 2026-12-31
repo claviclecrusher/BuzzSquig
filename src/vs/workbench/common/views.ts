@@ -295,6 +295,9 @@ export interface IViewDescriptor {
 
 	readonly weight?: number;
 
+	/** The part of the height, from 0 to 1, that the view gets when it is added to a container that is already shown. */
+	readonly lateHeight?: number;
+
 	readonly collapsed?: boolean;
 
 	readonly canToggleVisibility?: boolean;

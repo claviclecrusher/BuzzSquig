@@ -5,6 +5,7 @@ import { RemoteSSHResolver, REMOTE_SSH_AUTHORITY } from './authResolver';
 import { connectToConfiguredHost, openSSHConfigFile, promptOpenRemoteSSHWindow } from './commands';
 import { HostTreeDataProvider } from './hostTreeView';
 import { getRemoteWorkspaceLocationData, RecentHosts, RemoteLocationHistory } from './remoteLocationHistory';
+import { SlurmNodes } from './slurmNodes';
 import SSHConfiguration from './ssh/sshConfig';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -20,6 +21,8 @@ export async function activate(context: vscode.ExtensionContext) {
     const remoteSSHResolver = new RemoteSSHResolver(context, logger, recentHosts);
     context.subscriptions.push(vscode.workspace.registerRemoteAuthorityResolver(REMOTE_SSH_AUTHORITY, remoteSSHResolver));
     context.subscriptions.push(remoteSSHResolver);
+
+    context.subscriptions.push(new SlurmNodes(context, remoteSSHResolver, logger));
 
     const locationHistory = new RemoteLocationHistory(context);
     const locationData = getRemoteWorkspaceLocationData();

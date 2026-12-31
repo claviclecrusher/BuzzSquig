@@ -847,7 +847,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 					this.viewContainerModel.setCollapsed(viewDescriptor.id, collapsed);
 				});
 
-				panesToAdd.push({ pane, size: size || pane.minimumSize, index, disposable: combinedDisposable(contextMenuDisposable, collapseDisposable) });
+				const part = this.dimension ? this.dimension.height * (viewDescriptor.lateHeight ?? 0) : 0;
+				panesToAdd.push({ pane, size: size || Math.max(part, pane.minimumSize), index, disposable: combinedDisposable(contextMenuDisposable, collapseDisposable) });
 			}
 		}
 

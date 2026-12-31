@@ -83,14 +83,16 @@ export function getRemoteWorkspaceLocationData(): [string, string] | undefined {
     if (location && location.scheme === 'vscode-remote' && location.authority.startsWith(REMOTE_SSH_AUTHORITY) && location.path.endsWith('.code-workspace')) {
         const [, host] = location.authority.split('+');
         const sshDest = SSHDestination.parseEncoded(host);
-        return [sshDest.hostname, location.path];
+        // The list of folders has no place for the ones of nodes
+        return sshDest.via ? undefined : [sshDest.hostname, location.path];
     }
 
     location = vscode.workspace.workspaceFolders?.[0]?.uri;
     if (location && location.scheme === 'vscode-remote' && location.authority.startsWith(REMOTE_SSH_AUTHORITY)) {
         const [, host] = location.authority.split('+');
         const sshDest = SSHDestination.parseEncoded(host);
-        return [sshDest.hostname, location.path];
+        // The list of folders has no place for the ones of nodes
+        return sshDest.via ? undefined : [sshDest.hostname, location.path];
     }
 
     return undefined;

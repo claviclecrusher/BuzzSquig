@@ -35,6 +35,8 @@ export interface Step {
 	text?: string;
 	/** Where the command runs, when that is not the workspace folder. */
 	folder?: string;
+	/** The node of the cluster it runs on, when that is not the machine of the window. */
+	node?: string;
 	/** Of a command: the end of what it printed. */
 	output?: string;
 	/** What the user is asked to decide for a plan, and their answer. */

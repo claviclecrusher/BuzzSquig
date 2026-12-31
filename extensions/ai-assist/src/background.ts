@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { environment, isWindows, powerShell, powerShellScript, shell } from './commands';
+import { RunNode } from './runLocation';
 import { duration, lastLines } from './textEdits';
 
 // Commands that go on in the background, such as a training run or a dev server. They belong to the
@@ -33,6 +34,8 @@ export interface BackgroundCommand {
 	readonly command: string;
 	/** Where it runs, when that is not the workspace folder. */
 	readonly folder: string;
+	/** The node of the cluster it runs on, when that is not the machine of the window. */
+	readonly node?: string;
 	readonly startedAt: number;
 	readonly endedAt: number | undefined;
 	readonly state: BackgroundState;
@@ -48,6 +51,8 @@ interface Stored {
 	readonly workspace: string;
 	readonly command: string;
 	readonly folder: string;
+	readonly node?: string;
+	/** On this machine. For a command on a node it is the ssh to it. */
 	readonly pid: number;
 	/** Tells the process from a later one with the same number. */
 	readonly identity: string;
@@ -128,8 +133,8 @@ class Entry {
 	}
 
 	get view(): BackgroundCommand {
-		const { id, command, folder, startedAt, stopRequested, end } = this.stored;
-		return { id, command, folder, startedAt, endedAt: end?.at, state: end?.state ?? (stopRequested ? 'stopping' : 'running'), exitCode: end?.exitCode, log: this.log };
+		const { id, command, folder, node, startedAt, stopRequested, end } = this.stored;
+		return { id, command, folder, node, startedAt, endedAt: end?.at, state: end?.state ?? (stopRequested ? 'stopping' : 'running'), exitCode: end?.exitCode, log: this.log };
 	}
 
 	private writing: Promise<void> = Promise.resolve();
@@ -342,7 +347,7 @@ export class BackgroundCommands implements vscode.Disposable {
 	}
 
 	/** Starts `command`, which the user agreed to. `label` is the folder as the user knows it. */
-	async start(command: string, folder: vscode.Uri, label: string): Promise<BackgroundCommand> {
+	async start(command: string, folder: vscode.Uri, label: string, node?: RunNode): Promise<BackgroundCommand> {
 		await this.ready;
 		const root = path.join(this.root, crypto.randomUUID());
 		await fs.promises.mkdir(root, { recursive: true });
@@ -350,14 +355,14 @@ export class BackgroundCommands implements vscode.Disposable {
 		const startedAt = Date.now();
 		let started: { readonly pid: number; readonly identity: string };
 		try {
-			started = isWindows ? await startOnWindows(command, folder.fsPath, files) : await startOnUnix(command, folder.fsPath, files);
+			started = isWindows ? await startOnWindows(command, folder.fsPath, files) : await startOnUnix(command, folder.fsPath, files, node);
 		} catch (error) {
 			await fs.promises.rm(root, { recursive: true, force: true });
 			throw error;
 		}
 		// A number is not used again: the conversation can still speak of the command that had it.
 		const id = Math.max(this.context.workspaceState.get(lastIdKey, 0), ...this.entries.map(entry => entry.stored.id)) + 1;
-		const entry = new Entry(root, { id, workspace: this.workspace, command, folder: label, ...started, startedAt });
+		const entry = new Entry(root, { id, workspace: this.workspace, command, folder: label, node: node?.name, ...started, startedAt });
 		this.entries.push(entry);
 		await Promise.all([entry.write(), this.context.workspaceState.update(lastIdKey, id)]);
 		this.changed.fire();
@@ -530,8 +535,8 @@ interface Files {
 	readonly script: string;
 }
 
-async function startOnUnix(command: string, folder: string, files: Files): Promise<{ readonly pid: number; readonly identity: string }> {
-	const { path: shellPath, args } = shell();
+async function startOnUnix(command: string, folder: string, files: Files, node: RunNode | undefined): Promise<{ readonly pid: number; readonly identity: string }> {
+	const { path: shellPath, args } = shell(node);
 	const log = await fs.promises.open(files.log, 'a');
 	try {
 		// A session of its own (detached): it gets no signal when the editor or the server ends.
@@ -582,7 +587,7 @@ async function startOnWindows(command: string, folder: string, files: Files): Pr
 }
 
 /** A command and how it is doing, for the model: two lines. */
-export function describeBackground({ id, command, folder, state, exitCode, startedAt, endedAt }: BackgroundCommand): string {
+export function describeBackground({ id, command, folder, node, state, exitCode, startedAt, endedAt }: BackgroundCommand): string {
 	const ago = `${duration(Date.now() - (endedAt ?? 0))} ago`;
 	const ran = `It ran for ${duration((endedAt ?? 0) - startedAt)}.`;
 	const how = state === 'running' ? `running for ${duration(Date.now() - startedAt)}.`
@@ -590,5 +595,5 @@ export function describeBackground({ id, command, folder, state, exitCode, start
 			: state === 'ended' ? `ended ${ago} with exit code ${exitCode}. ${ran}`
 				: state === 'stopped' ? `stopped by request ${ago}. ${ran}`
 					: 'gone without an exit code: something killed it, or the machine restarted.';
-	return `Background command ${id}: ${how}\nCommand${folder ? ` (in ${folder})` : ''}: ${command}`;
+	return `Background command ${id}: ${how}\nCommand${node ? ` (on ${node})` : ''}${folder ? ` (in ${folder})` : ''}: ${command}`;
 }

@@ -5,6 +5,7 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { runLocation } from './runLocation';
 import { BackgroundCommands, describeBackground } from './background';
 import { runCommand } from './commands';
 import { Action } from './decisionLog';
@@ -38,6 +39,8 @@ export interface Approval {
 	readonly command?: string;
 	/** Where it runs, when that is not the workspace folder. */
 	readonly folder?: string;
+	/** The node of the cluster it runs on, when that is not the machine of the window. */
+	readonly node?: string;
 	/** Why the user is asked about a change, or why the code is important. */
 	readonly reason?: string;
 	/** The new text of a change, or the code to mark. */
@@ -193,7 +196,9 @@ export class WorkspaceTools {
 			case 'get_problems': return { label: path ? vscode.l10n.t("Check problems in") : vscode.l10n.t("Check problems"), path };
 			case 'propose_edit': return { label: vscode.l10n.t("Edit"), path };
 			case 'create_file': return { label: vscode.l10n.t("Create"), path };
-			case 'run_command': return { label: input.background ? vscode.l10n.t("Run in the background") : vscode.l10n.t("Run") };
+			case 'run_command': return { label: runLocation()?.node
+				? input.background ? vscode.l10n.t("Run in the background on {0}", runLocation()!.node!.name) : vscode.l10n.t("Run on {0}", runLocation()!.node!.name)
+				: input.background ? vscode.l10n.t("Run in the background") : vscode.l10n.t("Run") };
 			case 'check_command': return { label: vscode.l10n.t("Check background command {0}", String(input.id)) };
 			case 'stop_command': return { label: vscode.l10n.t("Stop background command {0}", String(input.id)) };
 			case 'mark': return { label: vscode.l10n.t("Mark"), path, line };
@@ -476,19 +481,21 @@ export class WorkspaceTools {
 		}
 		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
-		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label })) {
+		// The one the user is asked about, also when they change the place meanwhile
+		const node = runLocation()?.node;
+		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label, node: node?.name })) {
 			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
 		}
 		if (typeof input.decision === 'string') {
 			await call.act(input.decision, { command });
 		}
 		if (input.background) {
-			const { id } = await this.background.start(command, folder, label);
+			const { id } = await this.background.start(command, folder, label, node);
 			call.log.started.add(id);
 			return this.look(id, firstLookSeconds, defaultOutputLines, call);
 		}
 		const seconds = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : undefined;
-		const result = await runCommand(command, folder, seconds, call.token, output => call.onOutput(output));
+		const result = await runCommand(command, folder, node, seconds, call.token, output => call.onOutput(output));
 		// It can have changed files that the checkers look at.
 		this.lastChange = Date.now();
 		const end = result.timedOut ? 'Ended: it took too long. The output so far:' : result.exitCode === undefined ? 'Ended before it finished.' : `Exit code ${result.exitCode}.`;
@@ -525,7 +532,7 @@ export class WorkspaceTools {
 		await this.background.ready;
 		const id = Number(input.id);
 		const command = this.background.get(id);
-		if (command?.state === 'running' && !call.log.started.has(id) && !await call.approve({ kind: 'stop', command: command.command, folder: command.folder })) {
+		if (command?.state === 'running' && !call.log.started.has(id) && !await call.approve({ kind: 'stop', command: command.command, folder: command.folder, node: command.node })) {
 			return { ok: false, text: 'The user wants this command to go on.' };
 		}
 		await this.background.stop(id);
