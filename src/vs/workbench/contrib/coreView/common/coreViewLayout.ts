@@ -111,8 +111,8 @@ function layoutDown(nodes: readonly ILayoutNode[], edges: readonly ILayoutEdge[]
 /** The space of an open block around the blocks in it. */
 export const inset = { top: 40, side: 16, bottom: 16 };
 
-/** Places blocks that can have blocks in them. All positions count from the corner of the diagram. `edges` are between blocks at any depth. */
-export function layoutNested(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], preferredSize: number, direction: Direction = 'down'): ILayout {
+/** The lines between the blocks in each open block, and with `undefined` between the outermost ones. A line between blocks in two open blocks connects those two for the layout around them. */
+export function liftEdges(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, edges: readonly ILayoutEdge[]): Map<string | undefined, ILayoutEdge[]> {
 	const parents = new Map<string, string>();
 	const register = (ids: readonly string[]) => ids.forEach(id => {
 		const children = childrenOf(id);
@@ -120,7 +120,6 @@ export function layoutNested(tops: readonly string[], childrenOf: (id: string) =
 		register(children ?? []);
 	});
 	register(tops);
-	// A line between blocks in two open blocks connects those two for the layout around them.
 	const lifted = new Map<string | undefined, ILayoutEdge[]>();
 	for (const { from, to } of edges) {
 		const path = (id: string) => {
@@ -143,6 +142,12 @@ export function layoutNested(tops: readonly string[], childrenOf: (id: string) =
 			}
 		}
 	}
+	return lifted;
+}
+
+/** Places blocks that can have blocks in them. All positions count from the corner of the diagram. `edges` are between blocks at any depth. */
+export function layoutNested(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], preferredSize: number, direction: Direction = 'down'): ILayout {
+	const lifted = liftEdges(tops, childrenOf, edges);
 	const inner = new Map<string, ILayout>();
 	const arrange = (ids: readonly string[], around: string | undefined, size: number): ILayout => layoutBlocks(ids.map(id => {
 		const children = childrenOf(id);

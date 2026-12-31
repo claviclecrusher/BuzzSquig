@@ -10,7 +10,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
+import { LRUCache } from '../../../../base/common/map.js';
 import { clamp } from '../../../../base/common/numbers.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
@@ -29,7 +31,9 @@ import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
 import { coreViewEditorId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { Direction, ILayout, IPlacedNode, layoutNested, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { flowGap, IFlowWindow, layoutFlow } from '../common/coreViewFlow.js';
+import { ILayout, IPlacedNode, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
+import { areaAround, findWays, IWayEnd, routeFlow } from '../common/coreViewWays.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
 import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
@@ -51,10 +55,21 @@ const overscan = 400;
 /** What is smaller on the screen is left out: nobody sees more than a dot, and a big project has tens of thousands of blocks. */
 const minVisibleSize = 8;
 const relationsKey = 'coreView.showsRelations';
-const directionKey = 'coreView.direction';
+const arrangementKey = 'coreView.arrangement';
 const openKey = 'coreView.open';
 /** The height that a closed block has for each line at its side. */
 const lineHeight = 18;
+/** The width that is kept for the scroll bar, so that blocks do not move when it comes. */
+const scrollBarWidth = 18;
+
+/** `flow` fills the window, the others put blocks in layers in that direction. */
+type Arrangement = 'flow' | 'right' | 'down';
+/** In the order in which the button goes through them. */
+const arrangements: readonly { readonly id: Arrangement; readonly icon: ThemeIcon; readonly label: string }[] = [
+	{ id: 'flow', icon: Codicon.layout, label: localize('fillWindow', "Arrange to Fill the Window") },
+	{ id: 'right', icon: Codicon.arrowRight, label: localize('goRight', "Arrange from Left to Right") },
+	{ id: 'down', icon: Codicon.arrowDown, label: localize('goDown', "Arrange from Top to Bottom") },
+];
 
 /** The folders, files, classes and functions of the project as a block diagram of what calls what, with the important and the changed code. */
 export class CoreViewPane extends ProjectViewPane<BlockView> {
@@ -81,7 +96,11 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	/** The class or function whose calls are shown one by one. */
 	private _selected: { readonly node: string; readonly member?: string } | undefined;
 	private _showsRelations: boolean;
-	private _direction: Direction;
+	private _arrangement: Arrangement;
+	/** The last layout that fills the window. */
+	private _flow: { readonly blocks: string; readonly window: string; readonly layout: ILayout; readonly fit: () => number } | undefined;
+	/** Where the same blocks were first, so that they are there again after opening and closing one, or after changing the window. */
+	private readonly _flowPlaces = new LRUCache<string, ILayout['nodes']>(50);
 	private readonly _allMembers = new Set<string>();
 
 	private _blocks = new Map<string, IBlock>();
@@ -116,7 +135,8 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	) {
 		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
-		this._direction = _storageService.get(directionKey, StorageScope.PROFILE) === 'down' ? 'down' : 'right';
+		const arrangement = _storageService.get(arrangementKey, StorageScope.PROFILE);
+		this._arrangement = arrangements.find(({ id }) => id === arrangement)?.id ?? 'flow';
 		const open = _storageService.getObject<string[]>(openKey, StorageScope.WORKSPACE);
 		if (Array.isArray(open)) {
 			this._open = new Set(open);
@@ -228,6 +248,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 				this._alsoOpen = file;
 			} else if (file !== this._from?.file) {
 				this._isChosen = false;
+				this._forgetFlow();
 			}
 			this._from = { file, line: from.line };
 			this._reveal = this._blockOfOrigin();
@@ -277,6 +298,11 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		this._isChosen = true;
 		this._anchor = anchor;
 		this._schedule();
+	}
+
+	private _chooseAll(open: Set<string>): void {
+		this._forgetFlow();
+		this._choose(undefined, open);
 	}
 
 	private _select(selected: { readonly node: string; readonly member?: string } | undefined): void {
@@ -396,42 +422,100 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const before = this._layout;
 		const zoom = this._zoom.get();
 		// By all calls, so that the blocks stay where they are when something is selected.
-		const direction = this._direction;
+		const arrangement = this._arrangement;
 		const allCalls = callLines(graph.calls.map(call => ({ ...call, change: undefined })), structure, shownFor);
 		const outgoing = groupByShown(allCalls, ({ from }) => from);
 		const incoming = groupByShown(allCalls, ({ to }) => to);
-		const sizeOfContainer = (id: string) => direction === 'down' ? containerSize : {
-			width: containerSize.width,
-			height: Math.max(containerSize.height, (Math.max(outgoing.get(id)?.length ?? 0, incoming.get(id)?.length ?? 0) + 1) * lineHeight),
+		const linesAtSide = (id: string) => {
+			const most = Math.max(outgoing.get(id)?.length ?? 0, incoming.get(id)?.length ?? 0);
+			// There they are at all four sides.
+			return arrangement === 'flow' ? most / 2 : most;
 		};
-		this._layout = layoutNested(
-			structure.tops,
-			id => this._open.has(id) ? structure.containers.get(id)?.children : undefined,
-			id => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : sizeOfContainer(id),
-			allCalls,
-			(direction === 'down' ? this._dimension.width : this._scroller.clientHeight) / zoom - 2 * margin,
-			direction,
-		);
+		const sizeOfContainer = (id: string) => arrangement === 'down' ? containerSize : {
+			width: containerSize.width,
+			height: Math.max(containerSize.height, Math.ceil((linesAtSide(id) + 1) * lineHeight)),
+		};
+		const childrenOf = (id: string) => this._open.has(id) ? structure.containers.get(id)?.children : undefined;
+		const sizeOfBlock = (id: string) => this._blocks.has(id) ? sizeOf(this._blocks.get(id)!, this._host) : sizeOfContainer(id);
+		this._layout = arrangement === 'flow'
+			? this._layoutFlow(childrenOf, new Map(structure.shown(this._open).map(id => [id, sizeOfBlock(id)])), allCalls)
+			: layoutNested(structure.tops, childrenOf, sizeOfBlock, allCalls, (arrangement === 'down' ? this._dimension.width : this._scroller.clientHeight) / zoom - 2 * margin, arrangement);
 		const relations = this._showsRelations ? graph.edges.filter(edge => this._blocks.has(edge.from) && this._blocks.has(edge.to)) : [];
 		// What changes is over the rest.
 		const calls = callLines(rest, structure, shownFor).sort((a, b) => Number(!!a.change) - Number(!!b.change));
-		const routes = routeLines([...calls, ...relations], this._layout.nodes, direction);
+		const routes = arrangement === 'flow'
+			? [...routeFlow(calls, this._layout.nodes, structure.tops, childrenOf), ...routeLines(relations, this._layout.nodes)]
+			: routeLines([...calls, ...relations], this._layout.nodes, arrangement);
 		this._lines = [
 			...calls.map(({ from, count, change }, index): ILine => ({ kind: 'call', route: routes[index], label: `${change === 'added' ? '+' : change === 'removed' ? '\u2212' : ''}${count}`, change, depth: structure.depthOf(from) })),
 			...relations.map(({ kind, label }, index): ILine => ({ kind, route: routes[calls.length + index], label, depth: relationDepth })),
 		];
-		const obstacles = [...this._layout.nodes.values()].filter(({ id }) => !this._open.has(id));
-		this._selectedLines = single.map(({ from, to, fromMember, toMember, change }, index) => {
-			const row = (id: string, member: string | undefined) => this._blocks.has(id) ? rowOf(this._blocks.get(id)!, member) : 20;
-			const [start, stop] = [this._layout.nodes.get(from)!, this._layout.nodes.get(to)!];
-			const [startRow, stopRow] = [row(from, fromMember), row(to, toMember)];
-			return { points: direction === 'down' ? routeRows(start, startRow, stop, stopRow, index) : routeAcross(start, startRow, stop, stopRow, index, obstacles), change };
-		});
+		this._selectedLines = this._routeSelected(single);
 		this._applySize();
 		this._keepPlace(before);
 		this._fillToolbar(store => this._fillStructureToolbar(store));
 		this._renderMessage();
 		this._forgetHeightsExcept(regions);
+	}
+
+	/** Fills the window, but leaves the blocks where they are as far as possible. */
+	private _layoutFlow(childrenOf: (id: string) => readonly string[] | undefined, sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>, calls: readonly { readonly from: string; readonly to: string }[]): ILayout {
+		const size = this._flowWindow(this._zoom.get());
+		const blocks = JSON.stringify([[...sizes].map(([id, size]) => [id, size.width, size.height]), calls.map(({ from, to }) => [from, to])]);
+		const window = `${size.width} ${size.height}`;
+		const last = this._flow;
+		if (last?.blocks === blocks && last.window === window) {
+			return last.layout;
+		}
+		const places = this._flowPlaces.get(blocks);
+		const layout = layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size, places ?? last?.layout.nodes);
+		if (layout.nodes.size) {
+			this._flow = { blocks, window, layout, fit: () => this._fitFlow(size => layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size)) };
+			if (!places) {
+				this._flowPlaces.set(blocks, layout.nodes);
+			}
+		}
+		return layout;
+	}
+
+	/** What the blocks can fill at a zoom. */
+	private _flowWindow(zoom: number): IFlowWindow {
+		return { width: (this._dimension.width - scrollBarWidth) / zoom - 2 * margin, height: this._scroller.clientHeight / zoom - 2 * margin };
+	}
+
+	/** The largest zoom at which everything is in the window when the blocks are placed for it. */
+	private _fitFlow(layout: (size: IFlowWindow) => ILayout): number {
+		let [low, high] = [this._fittingZoom, 1];
+		for (let step = 0; step < 6 && high > low * 1.02; step++) {
+			const zoom = step ? (low + high) / 2 : 1;
+			const size = this._flowWindow(zoom);
+			const { width, height } = layout(size);
+			if (width <= size.width + 1 && height <= size.height + 1) {
+				low = zoom;
+			} else {
+				high = zoom;
+			}
+		}
+		return low;
+	}
+
+	/** The ways of the calls of what is selected, from the row of one function to that of another. */
+	private _routeSelected(calls: readonly ICoreCall[]): ISelectedLine[] {
+		const nodes = this._layout.nodes;
+		const arrangement = this._arrangement;
+		const row = (id: string, member: string | undefined) => this._blocks.has(id) ? rowOf(this._blocks.get(id)!, member) : 20;
+		const lines = calls.map(({ from, to, fromMember, toMember }) => ({ from: nodes.get(from)!, to: nodes.get(to)!, fromRow: row(from, fromMember), toRow: row(to, toMember) }));
+		const obstacles = [...nodes.values()].filter(({ id }) => !this._open.has(id));
+		let ways: readonly (readonly Point[])[];
+		if (arrangement === 'flow') {
+			ways = findWays(lines.map(({ from, to, fromRow, toRow }): [IWayEnd, IWayEnd] => {
+				const [out, into] = to.x + to.width <= from.x ? ['left', 'right'] as const : to.x >= from.x + from.width ? ['right', 'left'] as const : ['right', 'right'] as const;
+				return [{ place: from, side: out, at: from.y + fromRow }, { place: to, side: into, at: to.y + toRow }];
+			}), obstacles, areaAround(obstacles, flowGap.x / 2), { x: flowGap.x / 3, y: flowGap.y / 3 });
+		} else {
+			ways = lines.map(({ from, to, fromRow, toRow }, index) => arrangement === 'down' ? routeRows(from, fromRow, to, toRow, index) : routeAcross(from, fromRow, to, toRow, index, obstacles));
+		}
+		return ways.map((points, index) => ({ points, change: calls[index].change }));
 	}
 
 	/** How many classes and functions are added and removed in each block. A class counts as one, with all that is in it. */
@@ -640,6 +724,25 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		}
 	}
 
+	private _forgetFlow(): void {
+		this._flow = undefined;
+		this._flowPlaces.clear();
+	}
+
+	private _fit(): void {
+		const zoom = this._arrangement === 'flow' ? this._flow?.fit() : undefined;
+		this._setZoom(zoom ?? this._fittingZoom);
+		if (zoom) {
+			this._fill();
+		}
+	}
+
+	/** Places all blocks anew, wherever they were. */
+	private _fill(): void {
+		this._forgetFlow();
+		this._schedule();
+	}
+
 	private _setZoom(zoom: number, at?: { clientX: number; clientY: number }): void {
 		const before = this._zoom.get();
 		const next = clamp(Math.abs(zoom - 1) < 0.04 ? 1 : zoom, Math.min(minZoom, this._fittingZoom), maxZoom);
@@ -649,6 +752,8 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const bounds = this._scroller.getBoundingClientRect();
 		const x = at ? at.clientX - bounds.left : this._scroller.clientWidth / 2;
 		const y = at ? at.clientY - bounds.top : this._scroller.clientHeight / 2;
+		// The blocks fill the window anew at this size. The one under the pointer stays there.
+		this._anchor = this._nearest(this._layout, (this._scroller.scrollLeft + x) / before - margin, (this._scroller.scrollTop + y) / before - margin);
 		const left = (this._scroller.scrollLeft + x) / before * next - x;
 		const top = (this._scroller.scrollTop + y) / before * next - y;
 		this._zoom.set(next, undefined);
@@ -669,19 +774,24 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const tools = append(this._toolbar, $('.core-view-tools'));
 		if (this._structure.containers.size) {
 			const depth = append(tools, $('.core-view-group'));
-			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._choose(undefined, new Set()), store, this._hoverService).disabled = !this._open.size;
-			iconButton(depth, Codicon.expandAll, localize('unfoldAll', "Unfold All"), () => this._choose(undefined, new Set(this._structure.containers.keys())), store, this._hoverService)
+			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._chooseAll(new Set()), store, this._hoverService).disabled = !this._open.size;
+			iconButton(depth, Codicon.expandAll, localize('unfoldAll', "Unfold All"), () => this._chooseAll(new Set(this._structure.containers.keys())), store, this._hoverService)
 				.disabled = this._open.size >= this._structure.containers.size;
-			const isDown = this._direction === 'down';
-			iconButton(depth, isDown ? Codicon.arrowDown : Codicon.arrowRight, isDown ? localize('goRight', "Arrange from Left to Right") : localize('goDown', "Arrange from Top to Bottom"), () => {
-				this._direction = isDown ? 'right' : 'down';
-				this._storageService.store(directionKey, this._direction, StorageScope.PROFILE, StorageTarget.USER);
-				this._schedule();
+			const current = arrangements.findIndex(({ id }) => id === this._arrangement);
+			const next = arrangements[(current + 1) % arrangements.length];
+			iconButton(depth, arrangements[current].icon, next.label, () => {
+				this._arrangement = next.id;
+				this._storageService.store(arrangementKey, next.id, StorageScope.PROFILE, StorageTarget.USER);
+				this._fill();
 			}, store, this._hoverService);
+			if (this._arrangement === 'flow') {
+				iconButton(depth, Codicon.refresh, localize('fillAgain', "Fill the Window Anew"), () => this._fill(), store, this._hoverService);
+			}
 			if (this._from && this._isChosen) {
 				const name = fileName(this._from.file);
 				addButton(depth, 'text', localize('only', "Only {0}", name), localize('onlyTip', "Unfold only {0}", name), () => {
 					this._isChosen = false;
+					this._forgetFlow();
 					this._reveal = this._blockOfOrigin();
 					this._schedule();
 				}, store, this._hoverService);
@@ -698,7 +808,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		iconButton(zoom, Codicon.zoomOut, localize('zoomOut', "Zoom Out"), () => this._setZoom(this._zoom.get() / 1.2), store, this._hoverService);
 		addButton(zoom, 'text', percent(this._zoom.get()), localize('resetZoom', "Reset Zoom"), () => this._setZoom(1), store, this._hoverService);
 		iconButton(zoom, Codicon.zoomIn, localize('zoomIn', "Zoom In"), () => this._setZoom(this._zoom.get() * 1.2), store, this._hoverService);
-		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._setZoom(this._fittingZoom), store, this._hoverService);
+		iconButton(zoom, Codicon.screenFull, localize('fit', "Fit Into the Window"), () => this._fit(), store, this._hoverService);
 		if (this._regions?.notShown) {
 			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
