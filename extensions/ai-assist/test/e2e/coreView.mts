@@ -680,7 +680,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Control+Shift+KeyE');
 		await goTo('structure');
 		await editor.until('again without', isFull, soon);
-		await container('model.py').hover();
+		await fit();
+		await container('model.py').locator('> .core-container-header').hover();
 		await button('Open model.py in the editor view').click();
 		await editor.until('opened code is in the editor view', isEditorView, soon);
 		await runCommand(page, 'Go Back');
