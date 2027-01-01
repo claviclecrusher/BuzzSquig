@@ -395,6 +395,7 @@ async function changedMeanwhile() {
 	await typed.done;
 
 	await vscode.workspace.fs.writeFile(file('formatted.txt'), new TextEncoder().encode('one\ntwo\n'));
+	await vscode.workspace.fs.writeFile(file('format.js'), new TextEncoder().encode(`require('fs').writeFileSync('formatted.txt', 'one\\ntwo formatted\\n');`));
 	const formatted = await vscode.window.showTextDocument(file('formatted.txt'));
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Format and edit', 'auto');
@@ -409,6 +410,7 @@ async function changedMeanwhile() {
 	await document.save();
 	await vscode.workspace.fs.delete(file('.vscode/typed.txt'));
 	await vscode.workspace.fs.delete(file('formatted.txt'));
+	await vscode.workspace.fs.delete(file('format.js'));
 }
 
 async function messageWhileWorking() {

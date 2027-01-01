@@ -105,7 +105,7 @@ const claudeScripts = {
 	'Format and edit': [
 		// The command writes the open file, and what comes next uses it at once.
 		[
-			{ tool: 'run_command', input: { command: 'node -e "require(\'fs\').writeFileSync(\'formatted.txt\', \'one\\\\ntwo formatted\\\\n\')"' } },
+			{ tool: 'run_command', input: { command: 'node format.js' } },
 			{ tool: 'read_file', input: { path: 'formatted.txt' } },
 			{ tool: 'propose_edit', input: { path: 'formatted.txt', find: 'one', replace: 'ONE' } },
 		],
