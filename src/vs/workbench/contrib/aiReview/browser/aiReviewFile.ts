@@ -21,7 +21,7 @@ import { IEditorWorkerService } from '../../../../editor/common/services/editorW
 import { EditSources } from '../../../../editor/common/textModelEditSource.js';
 import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { IAiReviewFile, IAiReviewReason } from '../common/aiReview.js';
-import { applyUserEdit, divide, IReviewedText, overlaps, withEol, withText } from './aiReviewText.js';
+import { applyUserEdit, divide, IFoundChange, IReviewedText, overlaps, withEol, withText } from './aiReviewText.js';
 
 /** One difference between the original and the file, by its place in both. */
 interface IStoredDifference {
@@ -114,6 +114,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	private _newEdits: INewEdit[] = [];
 	/** Those of the changes in `hunks`, by the lines they had then. */
 	private _knownReasons: readonly IAiReviewReason[] = [];
+	/** The same for earlier versions of the text. */
+	private readonly _reasonsOfVersions = new Map<number, readonly IAiReviewReason[]>();
 
 	private readonly _onDidLose = this._register(new Emitter<ILostChanges>());
 	/** Another program, such as `git stash`, wrote the file without changes that waited. `bringBack` makes them wait again once they are back. */
@@ -256,6 +258,23 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._reasons.set(reasons.map(({ startLine, endLine, text, isDismissed }) => this._reasonAt([startLine, endLine], text, !!isDismissed)), undefined);
 	}
 
+	/** Puts reasons back at the lines of their changes, after a change of the text that replaced more than those lines. */
+	private _moveReasons(reasons: readonly IAiReviewReason[]): void {
+		const isAt = ({ decorationId, text }: IReason, { startLine, endLine, text: meant }: IAiReviewReason) => {
+			const range = this.modified.getDecorationRange(decorationId);
+			return text === meant && range?.startLineNumber === startLine && range.endLineNumber === endLine;
+		};
+		const current = [...this._reasons.get()];
+		const missing = reasons.filter(reason => !current.some(other => isAt(other, reason)));
+		for (const { startLine, endLine, text, isDismissed } of missing) {
+			const index = current.findIndex(other => other.text === text && !reasons.some(reason => isAt(other, reason)));
+			const [old] = index < 0 ? [] : current.splice(index, 1);
+			this.modified.deltaDecorations(old ? [old.decorationId] : [], []);
+			current.push(this._reasonAt([startLine, endLine], text, !!isDismissed || !!old?.isDismissed));
+		}
+		this._reasons.set(current, undefined);
+	}
+
 	private _removeReasonDecorations(): void {
 		if (!this.modified.isDisposed()) {
 			this.modified.deltaDecorations([...this._reasons.get().map(({ decorationId }) => decorationId), ...this._newEdits.flatMap(({ decorationIds }) => decorationIds)], []);
@@ -299,8 +318,9 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const text = this.modified.getValue();
 		const before: IReviewedText = { text: edit.apply(original), original, edit, isNew: this._isNew.get() };
 		this._isEdited ||= before.text !== text;
-		const { rest, kept } = divide(before, text);
+		const { found, rest, kept } = divide(before, text);
 		this.adopt(withText(kept, text));
+		this._moveReasons(movedReasons(reasons, before.text, text, found));
 		// A new file waits as a whole, whatever is in it now.
 		if (rest && !before.isNew) {
 			this._onDidLose.fire({ reviewed: rest, reasons });
@@ -322,11 +342,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		if (added.length) {
 			const toOriginal = new StringEdit([...waiting, ...added.map(({ back }) => back)].sort((a, b) => a.replaceRange.start - b.replaceRange.start || a.replaceRange.endExclusive - b.replaceRange.endExclusive));
 			this.adopt({ text, original: toOriginal.apply(text), edit: toOriginal.inverse(text), isNew: lost.isNew && !waiting.length });
-			const back = added.flatMap(({ range, back }) => {
-				const [first, last] = linesOf(lost.text, range);
-				const reason = reasons.find(({ startLine, endLine }) => startLine <= last && first <= endLine);
-				return reason ? [this._reasonAt(linesOf(text, back.replaceRange), reason.text, !!reason.isDismissed)] : [];
-			});
+			const back = movedReasons(reasons, lost.text, text, added).map(({ startLine, endLine, text, isDismissed }) => this._reasonAt([startLine, endLine], text, !!isDismissed));
 			this._reasons.set([...this._reasons.get(), ...back], undefined);
 		}
 		return rest && { reviewed: rest, reasons };
@@ -519,6 +535,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 				if (own) {
 					this._storeState();
 				}
+				this._moveReasons(this._reasonsOfVersions.get(this._version) ?? []);
 				this._updateDiff();
 				return;
 			}
@@ -653,7 +670,23 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._hunks.set(hunks, tx);
 		});
 		this._knownReasons = this.getReasons();
+		const version = this.modified.getAlternativeVersionId();
+		this._reasonsOfVersions.delete(version);
+		this._reasonsOfVersions.set(version, this._knownReasons);
+		if (this._reasonsOfVersions.size > maxStoredStates) {
+			this._reasonsOfVersions.delete(this._reasonsOfVersions.keys().next().value!);
+		}
 	}
+}
+
+/** The reasons of the changes `found`, by their lines in `after` instead of those in `before`. */
+function movedReasons(reasons: readonly IAiReviewReason[], before: string, after: string, found: readonly IFoundChange[]): IAiReviewReason[] {
+	return found.flatMap(({ range, back }) => {
+		const [first, last] = linesOf(before, range);
+		const reason = reasons.find(({ startLine, endLine }) => startLine <= last && first <= endLine);
+		const [startLine, endLine] = linesOf(after, back.replaceRange);
+		return reason ? [{ ...reason, startLine, endLine }] : [];
+	});
 }
 
 /** The first and the last line that `range` of `text` is in. */

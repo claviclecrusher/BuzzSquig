@@ -547,7 +547,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (original.getValue() === waiting.original) {
 				file.takeOver(waiting.edit, from.reasons);
 			}
-			// In a text that changed since, their lines can be other ones.
+			// In a text that changed since, their lines can be other ones: `takeOver` finds those.
 			if (from.reasons && waiting.text === modified.getValue()) {
 				file.setReasons(from.reasons);
 			}

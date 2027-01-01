@@ -205,7 +205,7 @@ suite('AiReviewService', () => {
 			Object.assign(outcome, { created: file.hunks.get().map(hunk => file.reasonOf(hunk)) });
 			await service.rejectAll();
 		});
-		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'none'], created: ['missing'] });
+		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'fourth'], created: ['missing'] });
 	});
 
 	test('a change is stored for review before the file is saved', async () => {
