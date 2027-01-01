@@ -494,17 +494,25 @@ export class WorkspaceTools {
 		}
 		const find = String(input.find);
 		const document = await vscode.workspace.openTextDocument(uri);
-		const found = findUnique(document.getText(), find);
-		if (found.kind === 'missing') {
-			return { ok: false, text: 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.' };
+		const look = () => {
+			const text = document.getText();
+			const found = findUnique(text, find);
+			switch (found.kind) {
+				case 'missing': return 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.';
+				case 'ambiguous': return `find occurs ${found.count} times in the file. Include more surrounding lines so that it occurs once.`;
+				// The length in the document, where the text may use \r\n.
+				case 'found': return { offset: found.offset, length: text.startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length };
+			}
+		};
+		const problem = look();
+		if (typeof problem === 'string') {
+			return { ok: false, text: problem };
 		}
-		if (found.kind === 'ambiguous') {
-			return { ok: false, text: `find occurs ${found.count} times in the file. Include more surrounding lines so that it occurs once.` };
-		}
-		// The length in the document, where the text may use \r\n.
-		const length = document.getText().startsWith(find, found.offset) ? find.length : find.replace(/\n/g, '\r\n').length;
-		return this.change(uri, String(input.replace), input, call, () => this.pending.propose(document, found.offset, length, String(input.replace), call.by, reasonOf(input)),
-			({ startLine, endLine }) => `Applied to ${this.display(document.uri)} (now lines ${startLine}-${endLine}). It waits for the user to accept or reject it.`);
+		return this.change(uri, String(input.replace), input, call, async () => {
+			// The user can have typed in the file since, for example while they were asked.
+			const place = look();
+			return typeof place === 'string' ? { ok: false, message: place } : this.pending.propose(document, place.offset, place.length, String(input.replace), call.by, reasonOf(input));
+		}, ({ startLine, endLine }) => `Applied to ${this.display(document.uri)} (now lines ${startLine}-${endLine}). It waits for the user to accept or reject it.`);
 	}
 
 	private async createFile(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {

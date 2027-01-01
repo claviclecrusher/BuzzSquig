@@ -27,6 +27,9 @@ suite('git remote merge', () => {
 		const target = path.join(root, file);
 		if (text === undefined) {
 			fs.rmSync(target);
+			if (path.dirname(target) !== root && !fs.readdirSync(path.dirname(target)).length) {
+				fs.rmdirSync(path.dirname(target));
+			}
 		} else {
 			fs.mkdirSync(path.dirname(target), { recursive: true });
 			fs.writeFileSync(target, text);
@@ -86,6 +89,7 @@ suite('git remote merge', () => {
 	test('finds conflict markers', () => {
 		assert.deepStrictEqual(parseConflicts('a\n<<<<<<< x\nsame\nb\n||||||| y\nz\n=======\nsame\nc\n>>>>>>> w\nd', 7), [{ text: 'a\nsame\n' }, { mine: 'b\n', base: 'z\n', remote: 'c\n' }, { text: 'd' }]);
 		assert.strictEqual(parseConflicts('<<<<<<< x\nb\n', 7), undefined);
+		assert.strictEqual(parseConflicts('<<<<<<< x\ntitle\n=======\nb\n=======\nc\n>>>>>>> w\n', 7), undefined);
 		assert.deepStrictEqual(parseConflicts('title\n=======\n', 7), [{ text: 'title\n=======\n' }]);
 	});
 
@@ -235,6 +239,62 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([session.kind, session.files[0].parts!.map(part => isText(part) ? part.text : [part.mine, part.remote])], ['rebase', [['mine\n', 'remote\n']]]);
 		await merging.apply(session.id, resolve(session.files, both));
 		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', 'M  a.py\n']);
+	});
+
+	test('what is not in git stays when a file of the remote needs its place', async () => {
+		prepare({ 'a.py': 'a\n', 'd/x.py': 'x\n' }, { 'data': 'remote\n', 'notes/b.py': 'remote\n', 'd/x.py': undefined, 'd': 'file\n' });
+		const refuses = async (files: Record<string, string>, inTheWay: string) => {
+			write(here, files);
+			const before = status();
+			await assert.rejects(merge().start(), new RegExp(`The place of .* is taken by ${inTheWay}`));
+			assert.deepStrictEqual([status(), ...Object.keys(files).map(read)], [before, ...Object.values(files)]);
+			git(here, 'clean', '-fdq');
+		};
+		await refuses({ 'data/model.bin': 'weights\n' }, 'data/model.bin');
+		await refuses({ 'notes': 'mine\n' }, 'notes');
+		await refuses({ 'd/y.py': 'mine\n' }, 'd/y.py');
+		const session = (await merge().start())!;
+		assert.strictEqual(session.files.length, 0);
+	});
+
+	test('a file renamed by the remote to the name of a new file here', async () => {
+		const long = Array.from({ length: 30 }, (_, index) => `line ${index}\n`).join('');
+		prepare({ 'a.py': long }, { 'a.py': undefined, 'b.py': `${long}remote\n` });
+		commit(here, { 'a.py': `mine\n${long}` });
+		write(here, { 'b.py': 'my own\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.deepStrictEqual(session.files.map(({ path, hasMine, hasRemote }) => [path, hasMine, hasRemote]), [['a.py', true, false], ['b.py', true, true]]);
+		await merging.apply(session.id, [{ path: 'a.py', side: 'mine' }, ...resolve(session.files.slice(1), both)]);
+		assert.deepStrictEqual([read('a.py'), read('b.py')?.startsWith('my own\n'), status()], [`mine\n${long}`, true, ' M b.py\n']);
+		await merging.undo();
+		assert.deepStrictEqual([read('b.py'), status()], ['my own\n', '?? b.py\n']);
+	});
+
+	test('edits that git was told to overlook', async () => {
+		prepare({ 'a.py': '1\n2\n3\n', 'b.py': '1\n2\n3\n', 'c.py': 'c\n' }, { 'a.py': '1\n2\n3\nremote\n', 'b.py': '1\n2\n3\nremote\n' });
+		git(here, 'update-index', '--assume-unchanged', 'a.py');
+		git(here, 'update-index', '--skip-worktree', 'b.py');
+		write(here, { 'a.py': 'key\n1\n2\n3\n', 'b.py': 'key\n1\n2\n3\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		await merging.apply(session.id, []);
+		assert.deepStrictEqual([read('a.py'), read('b.py'), status(), git(here, 'ls-files', '-v')], ['key\n1\n2\n3\nremote\n', 'key\n1\n2\n3\nremote\n', '', 'h a.py\nS b.py\nH c.py\n']);
+		await merging.undo();
+		assert.deepStrictEqual([read('a.py'), read('b.py'), git(here, 'ls-files', '-v')], ['key\n1\n2\n3\n', 'key\n1\n2\n3\n', 'h a.py\nS b.py\nH c.py\n']);
+	});
+
+	test('a file that is no longer tracked here but still there', async () => {
+		prepare({ 'a.py': 'a\n', 'b.py': 'b\n' }, { 'a.py': 'remote\n' });
+		git(here, 'rm', '-q', '--cached', 'a.py');
+		const merging = merge();
+		let session = (await merging.start())!;
+		await assert.rejects(merging.apply(session.id, [{ path: 'a.py', side: 'remote' }]), /a.py is here too, but not in git/);
+		session = (await merging.start())!;
+		await merging.apply(session.id, [{ path: 'a.py', side: 'mine' }]);
+		assert.strictEqual(read('a.py'), 'a\n');
+		await merging.undo();
+		assert.deepStrictEqual([read('a.py'), status()], ['a\n', 'D  a.py\n?? a.py\n']);
 	});
 
 	test('files of the remote, and nothing to merge', async () => {
