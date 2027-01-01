@@ -39,7 +39,7 @@ suite('git remote merge', () => {
 	const commit = (root: string, files: Record<string, string | undefined>) => {
 		write(root, files);
 		git(root, 'add', '-A');
-		git(root, 'commit', '-qm', 'change');
+		git(root, 'commit', '-q', '--allow-empty', '-m', 'change');
 	};
 	const status = () => git(here, 'status', '--porcelain');
 	const config = (root: string) => Object.entries({ 'user.name': 'a', 'user.email': 'a@a', 'core.autocrlf': 'false', 'commit.gpgsign': 'false' }).forEach(([key, value]) => git(root, 'config', key, value));
@@ -249,6 +249,59 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([session.kind, session.files[0].parts!.map(part => isText(part) ? part.text : [part.mine, part.remote])], ['rebase', [['mine\n', 'remote\n']]]);
 		await merging.apply(session.id, resolve(session.files, both));
 		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', 'M  a.py\n']);
+	});
+
+	test('undo brings back a file that the other side of a stash or a rebase deleted', async () => {
+		prepare({ 'a.sh': 'a\n', 'b.py': 'b\n' }, { 'a.sh': undefined });
+		const isExecutable = () => process.platform === 'win32' || !!(fs.statSync(path.join(here, 'a.sh')).mode & 0o100);
+		const undone = async (side: 'mine' | 'remote') => {
+			const before = [git(here, 'ls-files', '-s'), status(), read('a.sh')];
+			const merging = merge();
+			const session = (await merging.start())!;
+			await merging.apply(session.id, [{ path: 'a.sh', side }]);
+			const merged = read('a.sh');
+			await merging.undo();
+			assert.deepStrictEqual([git(here, 'ls-files', '-s'), status(), read('a.sh')], before);
+			return [merged, isExecutable()];
+		};
+		const edit = () => {
+			write(here, { 'a.sh': 'mine\n' });
+			fs.chmodSync(path.join(here, 'a.sh'), 0o755);
+		};
+		edit();
+		git(here, 'stash', '-q');
+		git(here, 'merge', '-q', 'origin/main');
+		assert.throws(() => git(here, 'stash', 'pop'));
+		const stash = [await undone('mine'), await undone('remote')];
+
+		git(here, 'checkout', '-q', '-f', '-B', 'main', 'origin/main~1');
+		edit();
+		commit(here, {});
+		assert.throws(() => git(here, 'rebase', 'origin/main'));
+		assert.deepStrictEqual({ stash, rebase: [await undone('mine'), await undone('remote')] }, { stash: [['mine\n', true], [undefined, true]], rebase: [['mine\n', true], [undefined, true]] });
+	});
+
+	(process.platform === 'win32' ? test.skip : test)('undo brings back a link and leaves the files alone to which it led', async () => {
+		const link = (root: string, target: string) => {
+			fs.rmSync(path.join(root, 'latest'), { force: true });
+			fs.symlinkSync(target, path.join(root, 'latest'));
+		};
+		link(other, 'a');
+		prepare({ 'a': 'a\n', 'b': 'b\n', 'c': 'c\n' }, {});
+		link(other, 'b');
+		commit(other, {});
+		git(other, 'push', '-q', 'origin', 'HEAD:main');
+		git(here, 'fetch', '-q');
+		link(here, 'c');
+		commit(here, {});
+		assert.throws(() => git(here, 'merge', 'origin/main'));
+		const merging = merge();
+		const session = (await merging.start())!;
+		const target = () => fs.readlinkSync(path.join(here, 'latest'));
+		await merging.apply(session.id, [{ path: 'latest', side: 'remote' }]);
+		const merged = target();
+		await merging.undo();
+		assert.deepStrictEqual([merged, target(), read('a'), read('b'), read('c')], ['b', 'c', 'a\n', 'b\n', 'c\n']);
 	});
 
 	test('what is not in git stays when a file of the remote needs its place', async () => {
