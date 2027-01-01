@@ -5,6 +5,7 @@
 
 import { raceTimeout, RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -24,6 +25,7 @@ import { getFileNamesMessage, IDialogService } from '../../../../platform/dialog
 import { FileChangesEvent, FileChangeType, FileOperation, FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
@@ -150,6 +152,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IDialogService private readonly _dialogService: IDialogService,
+		@INotificationService private readonly _notificationService: INotificationService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
@@ -427,7 +430,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		await this._decide(uri, async file => {
 			await file.settled();
 			if (file.isNew.get()) {
-				await this._delete(uri);
+				try {
+					await this._delete(uri);
+				} catch (error) {
+					// For example in a folder without write permission. It goes on waiting.
+					this._notificationService.error(localize('notDeleted', "Could not reject {0}, because it could not be deleted: {1}", basename(uri), toErrorMessage(error)));
+					return;
+				}
 				this._untrack(uri);
 			} else {
 				await this._keepingSaved(uri, () => file.rejectAll());
@@ -547,7 +556,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (original.getValue() === waiting.original) {
 				file.takeOver(waiting.edit, from.reasons);
 			}
-			// In a text that changed since, their lines can be other ones.
+			// In a text that changed since, their lines can be other ones: `takeOver` finds those.
 			if (from.reasons && waiting.text === modified.getValue()) {
 				file.setReasons(from.reasons);
 			}
@@ -607,6 +616,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		if (event.operation === FileOperation.DELETE) {
 			for (const { target } of event.files) {
 				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, target))) {
+					// The user can undo it in the Explorer. What the review deletes itself is decided.
+					if (file.pending.get() && !this._busy.has(file.uri)) {
+						this._remember(this._stored(file));
+					}
 					this._untrack(file.uri);
 				}
 			}
@@ -740,9 +753,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), edit: file.edit.toJson() };
 	}
 
-	/** Follows what `_stored` returned. */
-	private _load(entry: IStoredFile): Promise<TrackedFile> {
-		return this._track(URI.revive(entry.uri), entry.by, entry);
+	/** Follows what `_stored` returned. Until its changes are known the file would count as decided, and be let go. */
+	private async _load(entry: IStoredFile): Promise<void> {
+		const { file } = await this._track(URI.revive(entry.uri), entry.by, entry);
+		await file.settled();
 	}
 
 	/** Stores what waits before the files are saved. If the editor died in between, their changes would count as accepted. */
@@ -789,8 +803,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		await Promise.all(stored.map(async entry => {
 			const uri = URI.revive(entry.uri);
 			try {
-				const tracked = await this._load(entry);
-				await tracked.file.settled();
+				await this._load(entry);
 				this._releaseDecided(uri);
 			} catch (error) {
 				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {

@@ -30,13 +30,32 @@ const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
 const { BackgroundCommands, limitOutput } = require('../out/background.js');
 
-test('a stop that was cut off by closing the window goes on in the next one', { skip: process.platform === 'win32' }, async () => {
-	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
+/** What an extension has on one computer that is connected to the server with `storage`. */
+function createContext(storage: string) {
 	const state = new Map<string, unknown>();
-	const context = {
+	return {
 		globalStorageUri: { fsPath: storage },
 		workspaceState: { get: (key: string, otherwise: unknown) => state.get(key) ?? otherwise, update: async (key: string, value: unknown) => { state.set(key, value); } },
 	};
+}
+
+test('commands that two computers start in the same folder have different numbers', { skip: process.platform === 'win32' }, async () => {
+	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
+	const windows = [createContext(storage), createContext(storage)].map(context => new BackgroundCommands(context));
+	await Promise.all(windows.map(window => window.ready));
+	const ids: number[] = [];
+	for (const window of windows) {
+		const { id } = await window.start('true', { fsPath: storage }, '');
+		ids.push(id);
+	}
+	windows.forEach(window => window.dispose());
+	fs.rmSync(storage, { recursive: true, force: true });
+	assert.deepStrictEqual(ids, [1, 2]);
+});
+
+test('a stop that was cut off by closing the window goes on in the next one', { skip: process.platform === 'win32' }, async () => {
+	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
+	const context = createContext(storage);
 	const first = new BackgroundCommands(context);
 	const { id } = await first.start('trap "" INT TERM; while true; do sleep 0.1; done', { fsPath: storage }, '');
 	// What the first window leaves behind when it closes right after the click on Stop.

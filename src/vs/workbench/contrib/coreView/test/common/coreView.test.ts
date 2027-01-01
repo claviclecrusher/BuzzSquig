@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { columnCount, fillColumns, inShownOrder, neighbourChange, placeBefore, refillColumns } from '../../common/algorithmLayout.js';
 import { anchorOf, compareMarks, findMark, IAcceptedChange, ICoreMark, ILineChange, isStillUncommitted, neighbourMark, ownChanges, parseMarks, serializeMarks, withoutLines } from '../../common/coreMarks.js';
-import { layoutFlow } from '../../common/coreViewFlow.js';
+import { FlowCache, layoutFlow } from '../../common/coreViewFlow.js';
 import { ILayoutEdge, IPlacedNode, layoutBlocks, layoutNested, routeAcross, routeLines, routeRows } from '../../common/coreViewLayout.js';
 import { findWays, routeFlow } from '../../common/coreViewWays.js';
 import { callLines, containerOf, Structure } from '../../common/structure.js';
@@ -277,6 +277,16 @@ suite('Structure view', () => {
 			}
 		});
 
+		test('files with many classes in folders are not wider than the window', () => {
+			const inside: Record<string, string[]> = { folder: ['big', 'inner'], inner: ['other', 'another'] };
+			for (const file of ['big', 'other', 'another']) {
+				inside[file] = Array.from({ length: 40 }, (_, index) => `${file} ${index}`);
+			}
+			const layout = layoutFlow(['folder'], id => inside[id], () => ({ width: 260, height: 100 }), [], { width: 1000, height: 700 });
+			assert.ok(layout.width <= 1001, `${layout.width}`);
+			assert.ok(layout.height < 3 * 120 * 156 * 304 / 1000, `${layout.height}`);
+		});
+
 		test('in layers where there is space enough', () => {
 			const { layout, edges } = setUp();
 			const { nodes } = layout({ width: 2000, height: 800 });
@@ -319,6 +329,28 @@ suite('Structure view', () => {
 						assert.deepStrictEqual(siblings.filter(id => id !== from && id !== to && overlap(part, nodes.get(id)!)), [], `${from} ${to}`);
 					});
 				});
+			}
+		});
+
+		test('what is kept of unchanged folders is the same as anew', () => {
+			const cache = new FlowCache();
+			const grown = new Map<string, number>();
+			let before: ReadonlyMap<string, IPlacedNode> | undefined;
+			const open = ['folder', 'file', 'other'];
+			for (const [id, width] of [['main', 1400], ['d', 1400], ['d', 1400], ['i', 1400], ['utils', 1000], ['folder', 1000], ['b', 1000], ['folder', 1400], ['g', 1400]] as const) {
+				if (id === 'folder') {
+					open.splice(0, 2, ...open.length > 2 ? [] : ['folder', 'file', 'other']);
+				} else {
+					grown.set(id, (grown.get(id) ?? 0) + 33);
+				}
+				const { childrenOf, edges } = setUp(...open);
+				const at = (cache?: FlowCache) => {
+					const { nodes } = layoutFlow(tops, childrenOf, id => ({ width: 260, height: 60 + (grown.get(id) ?? 0) }), edges, { width, height: 800 }, before, cache);
+					return { nodes, routes: routeFlow(edges, nodes, tops, childrenOf, cache) };
+				};
+				const anew = at();
+				assert.deepStrictEqual(at(cache), anew, id);
+				before = anew.nodes;
 			}
 		});
 

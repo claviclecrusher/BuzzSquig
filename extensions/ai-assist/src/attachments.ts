@@ -130,7 +130,9 @@ export class Attachments {
 		const git = (...args: string[]) => new Promise<string>((resolve, reject) => {
 			execFile('git', ['-c', 'core.quotePath=false', '-c', 'color.status=false', ...args], { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
 		});
-		const [status, diff] = await Promise.all([git('status', '--short', '--', '.'), git('diff', 'HEAD', '--no-color', '--no-ext-diff', '--', '.')]);
+		const diffWith = (base: string) => git('diff', base, '--no-color', '--no-ext-diff', '--', '.');
+		// Before the first commit there is no HEAD, only what is staged.
+		const [status, diff] = await Promise.all([git('status', '--short', '--', '.'), diffWith('HEAD').catch(() => diffWith('--cached'))]);
 		return status.trim() ? `${status}\n${keepEnds(diff, maxChangesLength)}` : '(No uncommitted changes.)';
 	}
 }

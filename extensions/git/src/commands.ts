@@ -5587,6 +5587,8 @@ export class CommandCenter {
 	private createCommand(id: string, key: string, method: Function, options: ScmCommandOptions): (...args: any[]) => any {
 		const result = (...args: any[]) => {
 			let result: Promise<any>;
+			// The one that the user picked when `args` name none.
+			let usedRepository: Repository | undefined;
 
 			if (!options.repository) {
 				result = Promise.resolve(method.apply(this, args));
@@ -5606,6 +5608,7 @@ export class CommandCenter {
 						return Promise.resolve();
 					}
 
+					usedRepository = repository;
 					return Promise.resolve(method.apply(this, [repository, ...args.slice(1)]));
 				});
 			}
@@ -5740,7 +5743,7 @@ export class CommandCenter {
 				if (isMergePossible) {
 					const others = [...choices];
 					choices.clear();
-					choices.set(l10n.t('Compare and Merge'), () => commands.executeCommand('git.compareAndMerge', args[0]));
+					choices.set(l10n.t('Compare and Merge'), () => commands.executeCommand('git.compareAndMerge', usedRepository?.root ?? args[0]));
 					others.forEach(([label, run]) => choices.set(label, run));
 				}
 

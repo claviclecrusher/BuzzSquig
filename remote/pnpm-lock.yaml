@@ -188,6 +188,9 @@ overrides:
 
 pnpmfileChecksum: sha256-WaJQwi/+ns5Lsah05I30CkMrdGD+MMJUI0QzSIvzfqU=
 
+patchedDependencies:
+  '@parcel/watcher@2.5.6': 1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0
+
 importers:
 
   .:
@@ -209,7 +212,7 @@ importers:
         version: 2.0.12-unstable.49385676310.g5d55d6d
       '@parcel/watcher':
         specifier: ^2.5.6
-        version: 2.5.6
+        version: 2.5.6(patch_hash=1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0)
       '@vscode/copilot-api':
         specifier: ^0.5.2
         version: 0.5.2
@@ -1164,7 +1167,7 @@ snapshots:
 
   '@microsoft/dynamicproto-js@1.1.9': {}
 
-  '@parcel/watcher@2.5.6':
+  '@parcel/watcher@2.5.6(patch_hash=1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0)':
     dependencies:
       detect-libc: 2.1.2
       is-glob: 4.0.3

@@ -13,13 +13,17 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { TestEditorWorkerService } from '../../../../../editor/test/common/services/testEditorWorkerService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { FileSystemProviderErrorCode, createFileSystemProviderError, IFileService, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
@@ -32,6 +36,7 @@ import { AiReviewService } from '../../browser/aiReviewService.js';
 /** Files behind a connection that can be down. */
 class RemoteFiles extends InMemoryFileSystemProvider {
 	isDown = false;
+	isReadonly = false;
 	onWrite: (() => void) | undefined;
 	/** What a write waits for. */
 	beforeWrite: Promise<void> | undefined;
@@ -61,6 +66,13 @@ class RemoteFiles extends InMemoryFileSystemProvider {
 		this.onWrite?.();
 		await this.beforeWrite;
 		return super.writeFile(...args);
+	}
+
+	override async delete(...args: Parameters<InMemoryFileSystemProvider['delete']>): Promise<void> {
+		if (this.isReadonly) {
+			throw createFileSystemProviderError('permission denied', FileSystemProviderErrorCode.NoPermissions);
+		}
+		return super.delete(...args);
 	}
 }
 
@@ -251,7 +263,7 @@ suite('AiReviewService', () => {
 			Object.assign(outcome, { created: file.hunks.get().map(hunk => file.reasonOf(hunk)) });
 			await service.rejectAll();
 		});
-		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'none'], created: ['missing'] });
+		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'fourth'], created: ['missing'] });
 	});
 
 	test('a change is stored for review before the file is saved', async () => {
@@ -452,6 +464,70 @@ suite('AiReviewService', () => {
 			states.push(...waiting());
 		});
 		assert.deepStrictEqual(states, ['/a/b/renamed.txt 1', '/c/b/renamed.txt 1', 'gone: ', '/c/b/renamed.txt 1']);
+	});
+
+	test('changes of a file that is not shown go with its folder', async () => {
+		const { instantiationService, inWindow } = setup();
+		// As in the app, the changes are known only a moment after the file was opened.
+		instantiationService.stub(IEditorWorkerService, new class extends TestEditorWorkerService {
+			override async computeDiff() {
+				await timeout(5);
+				return null;
+			}
+		});
+		const at = (path: string) => uri.with({ path });
+		await instantiationService.get(IFileService).writeFile(at('/a/b/file.txt'), VSBuffer.fromString(text));
+		await inWindow(async service => {
+			await service.applyEdit(at('/a/b/file.txt'), { range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 4 }, oldText: 'two', newText: 'TWO', by: 'AI' });
+			await instantiationService.get(IWorkingCopyFileService).move([{ file: { source: at('/a'), target: at('/c') } }], CancellationToken.None);
+			await timeout(50);
+			assert.deepStrictEqual(service.pendingFiles.get().map(file => `${file.uri.path} ${file.hunks.get().length}`), ['/c/b/file.txt 1']);
+		});
+	});
+
+	test('changes wait again in a file that is back after it was deleted, but not after it was rejected', async () => {
+		const { instantiationService, inWindow, write } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const counts: number[] = [];
+		await inWindow(async service => {
+			const waiting = () => service.pendingFiles.get().reduce((count, file) => count + file.hunks.get().length, 0);
+			await write(text);
+			await edit(service, 2, 'two', 'TWO');
+			await instantiationService.get(IWorkingCopyFileService).delete([{ resource: uri }], CancellationToken.None);
+			counts.push(waiting());
+			await write(text.replace('two', 'TWO'));
+			await waitForState(service.pendingFiles, files => files.length > 0);
+			counts.push(waiting());
+			await service.rejectFile(uri);
+
+			const created = uri.with({ path: '/new.txt' });
+			await service.createFile(created, 'new\n', 'AI');
+			await service.rejectFile(created);
+			await fileService.writeFile(created, VSBuffer.fromString('new\n'));
+			await timeout(50);
+			counts.push(waiting());
+		});
+		assert.deepStrictEqual(counts, [0, 1, 0]);
+	});
+
+	test('a created file that cannot be deleted goes on waiting, and the user is told', async () => {
+		const { files, instantiationService, inWindow } = setup();
+		const errors: string[] = [];
+		instantiationService.stub(INotificationService, new class extends TestNotificationService {
+			override error(error: string | Error) {
+				errors.push(String(error));
+				return super.error(error);
+			}
+		});
+		await inWindow(async service => {
+			await service.createFile(uri, text, 'AI');
+			files.isReadonly = true;
+			await service.rejectAll();
+			files.isReadonly = false;
+			const waiting = service.pendingFiles.get().length;
+			await service.rejectAll();
+			assert.deepStrictEqual({ errors, waiting, left: service.pendingFiles.get().length }, { errors: ['Could not reject file.txt, because it could not be deleted: permission denied'], waiting: 1, left: 0 });
+		});
 	});
 
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {

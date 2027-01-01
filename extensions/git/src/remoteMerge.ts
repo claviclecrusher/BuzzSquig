@@ -120,8 +120,8 @@ interface Undo {
 	readonly paths: readonly string[];
 	/** The entries that the index had for `paths`. */
 	readonly index: string;
-	/** Files as they were in the middle of a merge, where markers are in them, as blobs of their bytes. */
-	readonly raw?: readonly { readonly path: string; readonly oid?: string }[];
+	/** Files as they were in the middle of a merge, where markers are in them, as blobs of their bytes, or of the target of a link. */
+	readonly raw?: readonly { readonly path: string; readonly oid?: string; readonly isLink?: boolean; readonly permissions?: number }[];
 	/** Files with which git remembers the merge. */
 	readonly mergeState?: readonly { readonly name: string; readonly text: string }[];
 }
@@ -596,11 +596,17 @@ export class RemoteMerge {
 			const blob = entries.find(entry => entry.path === file)?.[result.side];
 			return { file, before, blob, isSide: true };
 		});
-		const raw = await inParallel(contents, async ({ file, before }) => ({ path: file, oid: before && await this.write(before) }));
+		const raw = await inParallel(contents, async ({ file, before }) => {
+			const stat = await fs.lstat(path.join(this.root, file)).catch(() => undefined);
+			if (stat?.isSymbolicLink()) {
+				return { path: file, oid: await this.write(await fs.readlink(path.join(this.root, file))), isLink: true };
+			}
+			return { path: file, oid: before && await this.write(before), permissions: stat && stat.mode & 0o777 };
+		});
 		const mergeState = session.kind !== 'merge' ? [] : (await Promise.all(mergeStateFiles.map(async name => ({ name, text: await fs.readFile(path.join(this.gitDir, name), 'utf8').catch(() => undefined) }))))
 			.flatMap(({ name, text }) => text === undefined ? [] : [{ name, text }]);
 		const index = await this.indexEntries(paths);
-		const saveUndo = async () => this.saveUndo({ before: head, after: await this.commit('HEAD'), mine, result: await this.treeOfFiles([]), paths, index, raw, mergeState });
+		const saveUndo = async () => this.saveUndo({ before: head, after: await this.commit('HEAD'), mine, result: await this.treeOfFiles(paths), paths, index, raw, mergeState });
 		await saveUndo();
 		// Of the other files only those without uncommitted edits go into the commit.
 		const added = (await inParallel(paths, async file => entries.some(entry => entry.path === file)
@@ -680,12 +686,22 @@ export class RemoteMerge {
 			}
 		}
 		if (undo.raw) {
-			for (const { path: file, oid } of undo.raw) {
+			for (const { path: relative, oid, isLink, permissions } of undo.raw) {
+				const file = path.join(this.root, relative);
+				// What is written to a link goes into the file to which it leads.
+				if (!oid || isLink || await fs.lstat(file).then(stat => stat.isSymbolicLink(), () => false)) {
+					await fs.rm(file, { force: true });
+				}
 				if (oid) {
-					await fs.mkdir(path.dirname(path.join(this.root, file)), { recursive: true });
-					await fs.writeFile(path.join(this.root, file), await this.blob(oid));
-				} else {
-					await fs.rm(path.join(this.root, file), { force: true });
+					await fs.mkdir(path.dirname(file), { recursive: true });
+					if (isLink) {
+						await fs.symlink((await this.blob(oid)).toString('utf8'), file);
+					} else {
+						await fs.writeFile(file, await this.blob(oid));
+						if (permissions !== undefined) {
+							await fs.chmod(file, permissions);
+						}
+					}
 				}
 			}
 		} else {

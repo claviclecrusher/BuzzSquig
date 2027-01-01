@@ -200,7 +200,7 @@ const scripts: Record<string, object[][]> = {
 		[{ text: 'Marked.' }],
 	],
 };
-const mock = await startMockServer({ claude: scripts });
+const mock = await startMockServer({ claude: scripts, inlineEdit: '        y = att @ v * 2\n' });
 
 let folder = pathToFileURL(root).toString();
 const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
@@ -242,8 +242,14 @@ const picture = (name: string) => page.screenshot({ path: path.join(out, `${name
 
 const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => {
 	const isShown = async () => JSON.stringify(await names()) === JSON.stringify([...expected].sort());
-	// In a small window some are too far outside.
-	return await isShown() || await fit().then(isShown);
+	for (let tries = 0; tries < 10; tries++) {
+		if (await isShown()) {
+			return true;
+		}
+		await sleep(100);
+	}
+	// In a small window some are too far outside. This also places the blocks anew, so it is the last resort.
+	return fit().then(isShown);
 }, 2 * soon);
 const code = async (region: Locator) => (await region.locator('.view-lines:not(.line-delete) .view-line').allInnerTexts()).map(line => line.replace(/\u00a0/g, ' ').trim());
 
@@ -251,7 +257,8 @@ async function open(name: string, line?: number): Promise<void> {
 	await page.keyboard.press('Control+KeyP');
 	const input = page.locator('.quick-input-widget input[type=text]');
 	await input.fill(line ? `${name}:${line}` : name);
-	await page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
+	// The list can still be the one from before, with another file at its top.
+	await page.locator('.quick-input-list .monaco-list-row.focused', { hasText: name }).waitFor();
 	await page.keyboard.press('Enter');
 	await page.locator('.tab.active', { hasText: name }).waitFor();
 	if (line) {
@@ -397,6 +404,16 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'edit in a block'() {
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
 		await region.locator('.view-line').last().click();
+		const before = read('model.py')!;
+		await page.keyboard.press('Control+KeyA');
+		await page.keyboard.press('Control+Slash');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('all of a block is the code it shows', async () => read('model.py') !== before, soon);
+		check([...read('model.py')!.matchAll(/^ *# /gm)].length, 2, 'lines in a comment');
+		await page.keyboard.press('Control+Slash');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('as before', async () => read('model.py') === before, soon);
+		await region.locator('.view-line').last().click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('att = att + 1');
@@ -408,6 +425,55 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks[0].endLine === attention + 2, soon);
 		await editor.until('it counts as uncommitted', async () => await region.locator('.tag.own').count() === 1, 2 * soon);
 		await picture('4-edited');
+	},
+	// The editor opens a file with unsaved changes by itself, behind the view.
+	async 'back from a block that is not saved'() {
+		const line = block('CausalSelfAttention').locator('.core-region.is-important .view-lines .view-line', { hasText: 'att + 1' });
+		const before = read('model.py');
+		await goTo('editor');
+		await open('train.py', 1);
+		await runCommand(page, 'View: Close Other Editors in Group');
+		await editor.until('no other file is open', async () => await page.locator('.tab').count() === 1, soon);
+		await goTo('structure');
+		await button('Unfold model.py').click();
+		await line.click();
+		await page.keyboard.press('End');
+		await page.keyboard.type(' # own');
+		await sleep(1500);
+		await goTo('editor');
+		await editor.until('at the file that was left', async () => (await page.locator('.tab.active').innerText()).includes('train.py'), soon);
+		check(await page.locator('.tab').count(), 2, 'the other one is open as well');
+		await goTo('structure');
+		await button('Fold model.py').waitFor();
+		await line.click();
+		await page.keyboard.press('End');
+		for (const _ of ' # own') {
+			await page.keyboard.press('Backspace');
+		}
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('nothing is left of it', async () => read('model.py') === before && await core.locator('.is-dirty').count() === 0, soon);
+		await goTo('editor');
+		await open('model.py', attention);
+		await goTo('structure');
+	},
+	async 'edit with the AI in a block'() {
+		const region = block('CausalSelfAttention').locator('.core-region.is-important');
+		const height = async () => (await region.boundingBox())!.height;
+		const before = { height: await height(), text: read('model.py') };
+		const box = region.locator('.ai-inline-prompt textarea');
+		await region.locator('.view-line', { hasText: 'att + 1' }).click();
+		await page.keyboard.press('Control+KeyI');
+		await box.waitFor();
+		await page.keyboard.press('Escape');
+		await editor.until('no room is left for the box', async () => await box.count() === 0 && await height() === before.height, soon);
+		await page.keyboard.press('Control+KeyI');
+		await box.fill('Twice as much');
+		await box.press('Enter');
+		await editor.until('the change is in the block', async () => (await code(region)).includes('y = att @ v * 2'), 2 * soon);
+		await box.waitFor({ state: 'detached' });
+		await picture('4-edited-with-ai');
+		await region.locator('.ai-review-hunk-buttons button', { hasText: 'Reject' }).click();
+		await editor.until('it is as before', async () => read('model.py') === before.text && await height() === before.height, 2 * soon);
 	},
 	async 'review AI changes'() {
 		await page.keyboard.press('Control+Alt+KeyI');
@@ -491,6 +557,39 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('its code is shown', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'New file', 2 * soon);
 		git('commit', '-q', '-m', 'Scratch');
 		await editor.until('committed', async () => await core.locator('.tag.own').count() === 0, 2 * soon);
+		git('mv', 'scratch.py', 'renamed.py');
+		write('renamed.py', 'class Scratch:\n    size = 1\n');
+		await container('renamed.py').waitFor();
+		await fit();
+		await button('Unfold renamed.py').click();
+		await editor.until('of a renamed file only what changed since', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'Uncommitted', 2 * soon);
+		git('reset', '-q', '--hard');
+		await editor.until('the old name is back', async () => await container('scratch.py').count() === 1 && await core.locator('.tag.own').count() === 0, 2 * soon);
+		await fit();
+	},
+	// On Linux what is in a new folder has to be looked for: there are no events for what was made before the folder was watched
+	async 'folders in the folders of another branch'() {
+		const addClass = (name: string) => write('zoo/big/cats.py', `${read('zoo/big/cats.py') ?? ''}class ${name}:\n    pass\n`);
+		const isThere = (name: string) => async () => await block(name).count() === 1;
+		git('checkout', '-q', '-b', 'zoo');
+		addClass('Lion');
+		git('add', 'zoo');
+		git('commit', '-q', '-m', 'Zoo');
+		git('checkout', '-q', '-');
+		await editor.until('not on this one', async () => await container('zoo/big').count() === 0, 2 * soon);
+		await sleep(1000);
+		git('checkout', '-q', 'zoo');
+		await container('zoo/big').waitFor();
+		await fit();
+		await button('Unfold zoo/big').click();
+		await button('Unfold cats.py').click();
+		await fit();
+		await editor.until('its class', isThere('Lion'), 2 * soon);
+		addClass('Tiger');
+		await editor.until('a change of it', isThere('Tiger'), 2 * soon);
+		git('checkout', '-q', '-f', '-');
+		await editor.until('gone again', async () => await container('zoo/big').count() === 0, 2 * soon);
+		await fit();
 	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
@@ -855,6 +954,25 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('it is in the input', async () => await chat.locator('.composer textarea').inputValue() === 'And then this', soon);
 		await chat.locator('.composer textarea').fill('');
 	},
+	async 'who reads the start of an answer stays there while the rest is written'() {
+		const paragraphs = (name: string) => Array.from({ length: 30 }, (_, index) => `${name} paragraph ${index}.\n\n`).join('');
+		scripts['Tell me more'] = [[{ text: paragraphs('First') }, { wait: 2000 }, { text: paragraphs('Second') }, { wait: 1000 }]];
+		await runCommand(page, 'AI Assist: New Chat');
+		const chat = await chatOf(page);
+		await chat.locator('.empty').waitFor();
+		await send('Tell me more');
+		await chat.getByText('First paragraph 29.').waitFor();
+		const messages = chat.locator('.messages');
+		const selected = () => messages.evaluate(() => String(getSelection()));
+		await messages.evaluate(node => {
+			node.scrollTop = 10;
+			getSelection()!.selectAllChildren([...node.querySelectorAll('p')].find(({ textContent }) => textContent === 'First paragraph 2.')!);
+		});
+		await chat.getByText('Second paragraph 29.').waitFor({ state: 'attached' });
+		check([await selected(), await messages.evaluate(node => node.scrollTop)], ['First paragraph 2.', 10], 'while it is written');
+		await editor.until('it is done', async () => await chat.locator('.messages.busy').count() === 0, soon);
+		check(await messages.evaluate(node => node.scrollTop), 10, 'when it is done');
+	},
 	async 'AI Assist reads the project and what the user names'() {
 		const look = [{ tool: 'read_file', input: { path: 'nanotron/net.py' } }, { tool: 'search', input: { query: 'class' } }, { tool: 'list_files', input: {} }, { tool: 'find_symbols', input: { query: 'Net' } }];
 		scripts['Look around'] = [look, [{ tool: 'run_command', input: { command: 'cat nanotron/net.py' } }], [{ text: 'Seen.' }]];
@@ -906,6 +1024,29 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('which come back', async () => await visible('sidebar') && await visible('activitybar') && await page.locator('.part.editor .tab').count() > 0, soon);
 		await picture('restarted-editor');
 	},
+	async 'after a restart the blocks are placed for the code that arrives late'() {
+		write('data.py', read('data.py')!.replace(/^class (\w+).*$/gm, '$&\n    late = 1\n    later = 2'));
+		await goTo('structure');
+		await button('Unfold All').click();
+		await fit();
+		const regions = () => core.locator('.core-region').count();
+		const inData = [...read('data.py')!.matchAll(/^class (\w+)/gm)].map(([, name]) => name);
+		const isComplete = async () => (await Promise.all(inData.map(name => block(name).locator('.core-region').count()))).every(count => count > 0);
+		await editor.until('the changes are there', async () => await regions() > 1 && await isComplete(), soon);
+		await runCommand(page, 'Developer: Reload Window');
+		await editor.until('the window is new', async () => await page.locator('.core-region').count() === 0, 4 * soon);
+		await editor.until('the changes are there again', async () => await regions() > 1 && await isComplete(), 60_000);
+		await sleep(3000);
+		// Those far outside of the window are not there.
+		const places = async () => new Map(await core.locator('.core-container').evaluateAll(containers => containers.map((container): [string, string] => [container.getAttribute('aria-label')!, `${(container as HTMLElement).style.left} ${(container as HTMLElement).style.top}`])));
+		const first = await places();
+		check(await core.locator('.core-view-scroller').evaluate(scroller => scroller.scrollTop), 0, 'from the top');
+		await picture('restarted-with-changes');
+		await button('Fill the Window Anew').click();
+		await sleep(1000);
+		const anew = await places();
+		check([...first].filter(([name]) => anew.has(name)), [...anew].filter(([name]) => first.has(name)), 'where they would be anew');
+	},
 };
 
 let failed = false;
@@ -915,6 +1056,7 @@ for (const [name, step] of Object.entries(steps)) {
 		await step();
 	} catch (error) {
 		console.error(error);
+		console.error('In view:', (await core.locator('.core-container-header .name, .core-block-header .name').allInnerTexts()).join(', '));
 		await picture('failed');
 		failed = true;
 		break;

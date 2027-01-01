@@ -38,7 +38,12 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 		const send = (event, data) => response.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
 		response.writeHead(200, { 'content-type': 'text/event-stream' });
 		send('message_start', { message: { id: `msg_${seen}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
-		for (const [index, part] of step.filter(part => !part.wait).entries()) {
+		let index = 0;
+		for (const part of step) {
+			if (part.wait) {
+				await new Promise(resolve => setTimeout(resolve, part.wait));
+				continue;
+			}
 			if (part.progress !== undefined) {
 				send('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } });
 				send('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: part.progress } });
@@ -55,10 +60,7 @@ export async function startMockServer({ claude: claudeScript, openai: openaiScri
 				}
 			}
 			send('content_block_stop', { index });
-		}
-		const wait = step.find(part => part.wait)?.wait;
-		if (wait) {
-			await new Promise(resolve => setTimeout(resolve, wait));
+			index++;
 		}
 		send('message_delta', { delta: { stop_reason: step.some(part => part.tool) ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } });
 		send('message_stop', {});

@@ -53,3 +53,6 @@ overrides:
   kerberos@2.1.1>node-addon-api: 7.1.0
   koffi: 3.2.1
   yauzl: ^3.3.1
+patchedDependencies:
+  # See the root pnpm-workspace.yaml
+  '@parcel/watcher@2.5.6': ../build/npm/patches/@parcel__watcher.patch

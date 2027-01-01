@@ -363,6 +363,15 @@ export class NodeJSFileWatcherLibrary extends Disposable {
 								return; // ignore if disposed by now
 							}
 
+							// Linux: without such a child the event is about the watched
+							// folder itself, which was replaced and has to be watched anew
+							if (isLinux && changedFileName === pathBasename && !fileExists && !folderChildren.has(changedFileName)) {
+								activeWatch.clear();
+								await this.doWatchGeneration(true, activeWatch);
+
+								return;
+							}
+
 							// Figure out the correct event type:
 							// File Exists: either 'added' or 'updated' if known before
 							// File Does not Exist: always 'deleted'

@@ -14,6 +14,8 @@ import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorOptions } from '../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { Range } from '../../../../editor/common/core/range.js';
+import { Selection } from '../../../../editor/common/core/selection.js';
+import { ICursorSelectionChangedEvent } from '../../../../editor/common/cursorEvents.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -23,6 +25,7 @@ import { ServiceCollection } from '../../../../platform/instantiation/common/ser
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { lineAddDecoration, onDidChangeTokenColors, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
+import { shownRange, shownSelections } from '../common/shownCode.js';
 import { IContainer } from '../common/structure.js';
 import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
@@ -421,7 +424,7 @@ export class RegionView extends Disposable {
 	readonly domNode = $('.core-region');
 	private readonly _header = append(this.domNode, $('.core-region-header'));
 	private readonly _editorNode = append(this.domNode, $('.core-region-editor'));
-	readonly editor: ICodeEditor;
+	readonly editor: CoreViewCodeEditor;
 	private readonly _headerContent = this._register(new DisposableStore());
 	private _moveButtons: { readonly up: HTMLButtonElement; readonly down: HTMLButtonElement } | undefined;
 	private readonly _changes = this._register(new MutableDisposable<IDisposable>());
@@ -449,7 +452,13 @@ export class RegionView extends Disposable {
 				this.editor.updateOptions(this._options(this._region.uri));
 			}
 		}));
+		this._register(this.editor.onDidChangeCursorSelection(event => this._selectOnlyShown(event)));
 		this._register(this.editor.onKeyDown(event => {
+			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')) {
+				// It would delete code that is not shown.
+				event.preventDefault();
+				event.stopPropagation();
+			}
 			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
 			if (this._region && !isModifier && !event.altKey) {
 				this._host.hold(this._region);
@@ -524,6 +533,31 @@ export class RegionView extends Disposable {
 		this._renderChanges(region);
 		this._renderHeader(region);
 		this.layout();
+	}
+
+	private _shownRange(): Range | undefined {
+		const model = this.editor.getModel();
+		return model ? shownRange(model, this.editor.getHiddenAreas()) : undefined;
+	}
+
+	/** Takes the code that is not shown out of the selection, which Ctrl+A has as well: the next key would change it. */
+	private _selectOnlyShown({ selection, secondarySelections, source }: ICursorSelectionChangedEvent): void {
+		const shown = this._shownRange();
+		const selections = [selection, ...secondarySelections];
+		// The search goes on from where it found something, also when that is not shown.
+		if (!shown || source === 'api' && selections.every(selection => !Range.areIntersectingOrTouching(shown, selection))) {
+			return;
+		}
+		const wanted = shownSelections(shown, selections);
+		if (!Selection.selectionsArrEqual(wanted, selections)) {
+			this.editor.setSelections(wanted);
+		}
+	}
+
+	private _isAtEdge(edge: 'start' | 'end'): boolean {
+		const shown = this._shownRange();
+		const at = edge === 'start' ? shown?.getStartPosition() : shown?.getEndPosition();
+		return !!at && !!this.editor.getSelections()?.some(selection => selection.isEmpty() && selection.getPosition().equals(at));
 	}
 
 	/** Also to be called when the width is another one. */

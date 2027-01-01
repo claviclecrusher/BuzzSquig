@@ -598,7 +598,21 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 		return { events: filteredEvents, rootDeleted };
 	}
 
-	private onWatchedPathDeleted(watcher: ParcelWatcherInstance): void {
+	private async onWatchedPathDeleted(watcher: ParcelWatcherInstance): Promise<void> {
+
+		// The path can already be back, for example when a folder was replaced.
+		// Nothing would tell about it then, so watch the new one right away.
+		if (await Promises.exists(watcher.request.path)) {
+			this.emitEvents([{ resource: URI.file(watcher.request.path), type: FileChangeType.ADDED, cId: watcher.request.correlationId }], watcher);
+			this.restartWatching(watcher, 0);
+
+			return;
+		}
+
+		if (watcher.token.isCancellationRequested) {
+			return; // return early when disposed
+		}
+
 		this.warn('Watcher shutdown because watched path got deleted', watcher);
 
 		watcher.notifyWatchFailed();

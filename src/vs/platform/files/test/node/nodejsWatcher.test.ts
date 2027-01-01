@@ -621,6 +621,17 @@ suite.skip('File Watcher (node.js)', function () {
 		await basicCrudTest(join(testDir, 'otherNewFile.txt'), undefined, null, 3);
 	});
 
+	test('a replaced folder is watched again', async function () {
+		const folderPath = join(testDir, 'deep');
+		await watcher.watch([{ path: folderPath, excludes: [], recursive: false }]);
+
+		await Promises.rm(folderPath, RimRafMode.UNLINK);
+		await fs.promises.mkdir(folderPath);
+		await timeout(500); // until it is watched again
+
+		await basicCrudTest(join(folderPath, 'newFile.txt'));
+	});
+
 	test('watching missing path emits watcher fail event', async function () {
 		const onDidWatchFail = Event.toPromise(watcher.onWatchFail);
 

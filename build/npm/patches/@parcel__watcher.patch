@@ -1,0 +1,108 @@
+diff --git a/src/linux/InotifyBackend.cc b/src/linux/InotifyBackend.cc
+index 949f498..7dafc22 100644
+--- a/src/linux/InotifyBackend.cc
++++ b/src/linux/InotifyBackend.cc
+@@ -2,6 +2,7 @@
+ #include <poll.h>
+ #include <unistd.h>
+ #include <fcntl.h>
++#include <dirent.h>
+ #include <sys/stat.h>
+ #include "InotifyBackend.hh"
+ 
+@@ -84,6 +85,14 @@ bool InotifyBackend::watchDir(WatcherRef watcher, std::string path, std::shared_
+     return false;
+   }
+ 
++  // A new directory can be found twice: in the one around it, and by its own event.
++  auto range = mSubscriptions.equal_range(wd);
++  for (auto it = range.first; it != range.second; it++) {
++    if (it->second->watcher == watcher && it->second->path == path) {
++      return true;
++    }
++  }
++
+   std::shared_ptr<InotifySubscription> sub = std::make_shared<InotifySubscription>();
+   sub->tree = tree;
+   sub->path = path;
+@@ -93,6 +102,39 @@ bool InotifyBackend::watchDir(WatcherRef watcher, std::string path, std::shared_
+   return true;
+ }
+ 
++// There are no events for what was created in a new directory before it was watched, or moved here with it.
++void InotifyBackend::addEntries(WatcherRef watcher, std::string dir, std::shared_ptr<DirTree> tree) {
++  DIR *handle = opendir(dir.c_str());
++  if (!handle) {
++    return;
++  }
++
++  std::vector<std::string> dirs;
++  while (struct dirent *item = readdir(handle)) {
++    std::string name = item->d_name;
++    std::string path = dir + "/" + name;
++    struct stat st;
++    if (name == "." || name == ".." || watcher->isIgnored(path) || lstat(path.c_str(), &st) != 0) {
++      continue;
++    }
++
++    watcher->mEvents.create(path);
++    tree->add(path, CONVERT_TIME(st.st_mtim), S_ISDIR(st.st_mode));
++    if (S_ISDIR(st.st_mode)) {
++      dirs.push_back(path);
++    }
++  }
++  closedir(handle);
++
++  for (const std::string &path : dirs) {
++    if (watchDir(watcher, path, tree)) {
++      addEntries(watcher, path, tree);
++    } else {
++      tree->remove(path);
++    }
++  }
++}
++
+ void InotifyBackend::handleEvents() {
+   char buf[BUFFER_SIZE] __attribute__ ((aligned(__alignof__(struct inotify_event))));;
+   struct inotify_event *event;
+@@ -181,6 +223,7 @@ bool InotifyBackend::handleSubscription(struct inotify_event *event, std::shared
+         sub->tree->remove(path);
+         return false;
+       }
++      addEntries(watcher, path, sub->tree);
+     }
+   } else if (event->mask & (IN_MODIFY | IN_ATTRIB)) {
+     watcher->mEvents.update(path);
+@@ -200,8 +243,9 @@ bool InotifyBackend::handleSubscription(struct inotify_event *event, std::shared
+     // If the entry being deleted/moved is a directory, remove it from the list of subscriptions
+     // XXX: self events don't have the IN_ISDIR mask
+     if (isSelfEvent || isDir) {
++      std::string pathStart = path + "/";
+       for (auto it = mSubscriptions.begin(); it != mSubscriptions.end();) {
+-        if (it->second->path == path) {
++        if (it->second->path == path || (it->second->watcher == watcher && it->second->path.rfind(pathStart, 0) == 0)) {
+           it = mSubscriptions.erase(it);
+         } else {
+           ++it;
+@@ -223,7 +267,8 @@ void InotifyBackend::unsubscribe(WatcherRef watcher) {
+     if (it->second->watcher.get() == watcher.get()) {
+       if (mSubscriptions.count(it->first) == 1) {
+         int err = inotify_rm_watch(mInotify, it->first);
+-        if (err == -1) {
++        // EINVAL: the directory is gone, and its watch with it.
++        if (err == -1 && errno != EINVAL) {
+           throw WatcherError(std::string("Unable to remove watcher: ") + strerror(errno), watcher);
+         }
+       }
+diff --git a/src/linux/InotifyBackend.hh b/src/linux/InotifyBackend.hh
+index f34cd1f..f4e3b87 100644
+--- a/src/linux/InotifyBackend.hh
++++ b/src/linux/InotifyBackend.hh
+@@ -26,6 +26,7 @@ private:
+   Signal mEndedSignal;
+ 
+   bool watchDir(WatcherRef watcher, std::string path, std::shared_ptr<DirTree> tree);
++  void addEntries(WatcherRef watcher, std::string dir, std::shared_ptr<DirTree> tree);
+   void handleEvents();
+   void handleEvent(struct inotify_event *event, std::unordered_set<WatcherRef> &watchers);
+   bool handleSubscription(struct inotify_event *event, std::shared_ptr<InotifySubscription> sub);

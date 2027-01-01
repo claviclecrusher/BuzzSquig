@@ -166,6 +166,31 @@ suite('CoreMarksService', () => {
 		await close();
 	});
 
+	test('a mark keeps all its lines when those around and in it are changed in another version of the file', async () => {
+		const { open, write, reload, shown, close } = await setup([markOf('a.py', 3, 7, 'def one():', 'return 2')]);
+		await open();
+		const states: string[][] = [];
+		for (const text of [
+			// From above it to its second line, and back.
+			code.replace('import a', 'import b\nimport c').replace('return 1', 'return 5'),
+			code,
+			// Its first line is another one as well.
+			code.replace('import a', 'import b').replace('def one', 'def first'),
+			code,
+			// From its last but one line to below it.
+			code.replace('def two', 'def second').replace('return 3', 'return 4\n'),
+			code,
+			// Right above it.
+			code.replace('import a\n', 'import a\nimport b\nimport c'),
+		]) {
+			await write('a.py', text);
+			await reload();
+			states.push(shown());
+		}
+		await close();
+		assert.deepStrictEqual(states, [['a.py 4-8'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 4-8']]);
+	});
+
 	test('a mark moves with its code to another place', async () => {
 		const { open, shown, close } = await setup([two]);
 		const model = await open();

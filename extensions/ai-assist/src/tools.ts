@@ -159,10 +159,12 @@ export class WorkspaceTools {
 		if (path.posix.isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)) {
 			// On the side of a remote connection where the files are not, they have an address of another kind.
 			const uri = folders[0].uri.with({ path: vscode.Uri.file(path.posix.normalize(raw)).path });
-			if (!vscode.workspace.getWorkspaceFolder(uri)) {
+			const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
+			if (!root) {
 				throw new Error('The path is outside the workspace.');
 			}
-			return uri;
+			// On Windows the folder can be written in another case, like the letter of its drive, and addresses are compared.
+			return root.with({ path: root.path + uri.path.slice(root.path.length) });
 		}
 		const normalized = path.posix.normalize(raw);
 		if (normalized === '..' || normalized.startsWith('../')) {

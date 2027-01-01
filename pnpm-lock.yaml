@@ -199,6 +199,7 @@ packageExtensionsChecksum: sha256-hEMMTAFgGzw4mGnzRRe054b9j0b0pAas190lwXAci5s=
 pnpmfileChecksum: sha256-uKUPIC8KxXO0YgN7/Qv4bPbMi+HQ9nJXMsxo6mdVi0g=
 
 patchedDependencies:
+  '@parcel/watcher@2.5.6': 1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0
   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
 
 importers:
@@ -240,7 +241,7 @@ importers:
         version: 1.7.0
       '@parcel/watcher':
         specifier: ^2.5.6
-        version: 2.5.6
+        version: 2.5.6(patch_hash=1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0)
       '@vscode/codicons':
         specifier: ^0.0.46-54
         version: 0.0.46-54
@@ -741,7 +742,7 @@ importers:
     devDependencies:
       '@parcel/watcher':
         specifier: ^2.5.6
-        version: 2.5.6
+        version: 2.5.6(patch_hash=1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0)
       esbuild:
         specifier: 0.28.1
         version: 0.28.1
@@ -11347,7 +11348,7 @@ snapshots:
 
   '@oxlint/plugins@1.90.0': {}
 
-  '@parcel/watcher@2.5.6':
+  '@parcel/watcher@2.5.6(patch_hash=1cfe78c78b10714b8bb9f3e6d27d33f5adbb1414d870fe7f9fccc07d637008b0)':
     dependencies:
       detect-libc: 2.1.2
       is-glob: 4.0.3

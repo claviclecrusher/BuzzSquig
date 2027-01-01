@@ -31,6 +31,8 @@ const parallel = 16;
 const busy = 4;
 const maxWorkers = Math.max(1, Math.min(3, os.availableParallelism() - 1));
 const updateDelay = 500;
+/** How often a file is tried again that is there but cannot be read, each time after twice as long. */
+const maxRetries = 5;
 /** How often the structure view hears how far the first reading is. */
 const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
@@ -179,6 +181,9 @@ export class SymbolMap implements vscode.Disposable {
 	/** Changed files that the project ignores, such as what a build writes. */
 	private readonly ignored = new Set<string /* uri */>();
 	private timer: NodeJS.Timeout | undefined;
+	/** Files that are there but could not be read, with how often they were tried again. */
+	private readonly unreadable = new Map<string, number>();
+	private readonly retryTimers = new Set<NodeJS.Timeout>();
 
 	/** Whether the user has written to the assistant: then the map is written to the project. */
 	private isWritten = false;
@@ -191,9 +196,9 @@ export class SymbolMap implements vscode.Disposable {
 	private revision = 0;
 	private withSimilar = false;
 	private readonly changedFiles = new vscode.EventEmitter<readonly string[]>();
-	private readonly listed = new vscode.EventEmitter<readonly vscode.Uri[]>();
-	/** Tells which files with code there are, each time that was looked for. */
-	readonly onDidList = this.listed.event;
+	/** Hears which files with code there are, each time that was looked for, and finds the projects they are in. */
+	findProjects: (files: readonly vscode.Uri[]) => Promise<void> = async () => { };
+	private findingProjects: Promise<void> = Promise.resolve();
 	/** Tells the paths of files that were read anew. */
 	readonly onDidChange = this.changedFiles.event;
 
@@ -294,6 +299,8 @@ export class SymbolMap implements vscode.Disposable {
 		await this.readSummaries();
 		const cache = await this.readCache();
 		await this.take(await this.list(), cache);
+		// What the names mean depends on them.
+		await this.findingProjects;
 		await this.writeCache();
 	}
 
@@ -313,7 +320,7 @@ export class SymbolMap implements vscode.Disposable {
 
 	private async list(): Promise<vscode.Uri[]> {
 		const found = await this.codeFiles();
-		this.listed.fire(found);
+		this.findingProjects = this.findProjects(found).catch(error => console.warn('[ai-assist] could not find the projects', error));
 		return found;
 	}
 
@@ -360,23 +367,47 @@ export class SymbolMap implements vscode.Disposable {
 			if (uri.scheme === 'file') {
 				this.versions.set(name, { version: answer.unchanged ? known!.version : answer.version!, file });
 			}
+			this.unreadable.delete(name);
 			return file;
 		} catch (error) {
+			// On Windows another program can lock a file for a moment, and nothing tells when it is free again.
+			const retries = this.unreadable.get(name) ?? 0;
+			if (retries < maxRetries && await exists(uri)) {
+				this.unreadable.set(name, retries + 1);
+				this.retryLater(uri, updateDelay * 2 ** retries);
+				return known?.file ?? this.model.rawFiles.get(name);
+			}
 			// Deleted meanwhile, or not readable.
+			this.unreadable.delete(name);
 			console.warn(`[ai-assist] no symbols of ${name}: ${error instanceof Error ? error.message : String(error)}`);
 			this.versions.delete(name);
 			return undefined;
 		}
 	}
 
-	private apply(changes: ReadonlyMap<string, RawFile | undefined>): void {
-		const changed = this.model.update(changes);
-		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, changes.keys())])] : [];
+	/** Takes over which folders are repositories. */
+	setProjects(folders: readonly vscode.Uri[]): void {
+		const changed = this.model.setProjects(folders.map(uri => this.workspace.display(vscode.Uri.joinPath(uri, 'x')).replace(/\/?x$/, '')));
+		this.calls.forget();
+		this.tell(changed, this.model.files.keys());
+		if (changed.length && this.isWritten) {
+			this.write();
+		}
+	}
+
+	/** Tells the structure view what is different in the files whose symbols changed, and in the calls after a change of `paths`. */
+	private tell(changed: readonly string[], paths: Iterable<string>): void {
+		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, paths)])] : [];
 		if (told.length) {
 			const entries = told.map(name => this.entry(name));
 			// Not there in an editor without the structure view.
 			vscode.commands.executeCommand('_coreView.symbolMapChanged', entries).then(undefined, () => { });
 		}
+	}
+
+	private apply(changes: ReadonlyMap<string, RawFile | undefined>): void {
+		const changed = this.model.update(changes);
+		this.tell(changed, changes.keys());
 		for (const [name, file] of changes) {
 			if (!file) {
 				this.uris.delete(name);
@@ -611,6 +642,15 @@ export class SymbolMap implements vscode.Disposable {
 		this.timer = setTimeout(() => this.update().catch(error => console.error('[ai-assist] could not update the symbol map', error)), updateDelay);
 	}
 
+	private retryLater(uri: vscode.Uri, delay: number): void {
+		const timer = setTimeout(() => {
+			this.retryTimers.delete(timer);
+			this.changedUris.set(uri.toString(), uri);
+			this.schedule();
+		}, delay);
+		this.retryTimers.add(timer);
+	}
+
 	private update(): Promise<void> {
 		clearTimeout(this.timer);
 		const next = this.updating.catch(() => { }).then(() => this.takeChanges());
@@ -758,6 +798,7 @@ export class SymbolMap implements vscode.Disposable {
 
 	dispose(): void {
 		clearTimeout(this.timer);
+		this.retryTimers.forEach(timer => clearTimeout(timer));
 		this.changedFiles.dispose();
 		this.disposables.forEach(disposable => disposable.dispose());
 	}

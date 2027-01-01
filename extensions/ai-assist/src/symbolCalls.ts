@@ -50,6 +50,11 @@ export class SymbolCalls {
 		return this.calls.get(path);
 	}
 
+	/** Which folders are projects is different: a name can mean something else in every file. */
+	forget(): void {
+		this.surfaces.clear();
+	}
+
 	/** Takes over changed files of the model and returns the paths whose calls are different now. */
 	update(model: SymbolModel, changes: Iterable<string>): string[] {
 		let paths = [...changes];
@@ -182,7 +187,7 @@ export class SymbolCalls {
 		const within = lastPart(outer);
 		const functions = path.endsWith('.rs') && outer && !['crate', 'super'].includes(within) ? all.filter(entry => `/${entry.path}`.replace(/(?:\/mod)?\.rs$/, '').endsWith(`/${within}`)) : all;
 		const type = model.find(name, path, file);
-		return this.only(functions, path) ?? (type && !functions.length ? this.construct(type) : undefined);
+		return this.only(model.near(functions, path), path) ?? (type && !functions.length ? this.construct(type) : undefined);
 	}
 
 	private cppTarget(name: string, path: string, file: RawFile, own: string | undefined, model: SymbolModel): string | undefined {
@@ -199,7 +204,7 @@ export class SymbolCalls {
 		}
 		const functions = (this.functions.get(last) ?? []).filter(entry => isCpp(entry.path) && (!scopes.length || model.rawFiles.get(entry.path)?.namespaces?.includes(scopes[scopes.length - 1])));
 		const type = functions.length ? undefined : model.find([...scopes, last].join('.'), path, file);
-		return this.only(functions, path) ?? (type && this.construct(type));
+		return this.only(model.near(functions, path), path) ?? (type && this.construct(type));
 	}
 
 	private goTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -222,7 +227,7 @@ export class SymbolCalls {
 			return count > 1 || (count && folder.length === 1) ? count : 0;
 		});
 		const most = Math.max(1, ...shared);
-		return this.only(all.filter((_, i) => shared[i] === most), path);
+		return this.only(model.near(all.filter((_, i) => shared[i] === most), path), path);
 	}
 
 	private pythonTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -254,7 +259,8 @@ export class SymbolCalls {
 			return this.method(outerType, last);
 		}
 		// A package can pass on what another of its files has.
-		return !inModule.length && functions.length === 1 ? functions[0].id : undefined;
+		const near = model.near(functions, path);
+		return !inModule.length && near.length === 1 ? near[0].id : undefined;
 	}
 
 	private scriptTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -285,8 +291,9 @@ export class SymbolCalls {
 		// A module can pass on what another file has. An alias can mean a folder that is not known.
 		const isElsewhere = modules.length ? modules.some(other => model.rawFiles.get(other)?.passesOn?.some(passed => passed === '*' || passed === exported)) : !module.startsWith('.');
 		const pick = <T extends { readonly path: string }>(all: readonly T[]): T | undefined => {
-			const near = all.filter(entry => modules.includes(entry.path));
-			return near.length === 1 ? near[0] : !near.length && isElsewhere && all.length === 1 ? all[0] : undefined;
+			const near = model.near(all, path);
+			const inModule = near.filter(entry => modules.includes(entry.path));
+			return inModule.length === 1 ? inModule[0] : !inModule.length && isElsewhere && near.length === 1 ? near[0] : undefined;
 		};
 		if (!members.length) {
 			const found = pick((this.functions.get(wanted) ?? []).filter(entry => entry.isTop && isScript(entry.path)));

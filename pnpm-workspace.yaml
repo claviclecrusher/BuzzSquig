@@ -170,4 +170,6 @@ packageExtensions:
     dependencies:
       '@microsoft/applicationinsights-common': ^3.3.4
 patchedDependencies:
+  # Linux: also watch what is already in a new directory when its event arrives
+  '@parcel/watcher@2.5.6': build/npm/patches/@parcel__watcher.patch
   foundry-local-sdk: build/npm/patches/foundry-local-sdk.patch

@@ -594,6 +594,21 @@ suite('AiReviewFile', () => {
 			});
 		});
 
+		test('changes that stay keep their reasons when the lines around them are changed, and when that is undone', async () => {
+			const { file, model } = createWithLost();
+			await aiEdit(file, 'three', 'THREE', 'third');
+			await aiEdit(file, 'five\n', '', 'fifth');
+			await aiEdit(file, 'seven', 'SEVEN', 'seventh');
+			file.dismissReason(file.hunks.get()[2]);
+			await write(file, model.getValue().replace('one', 'zero\none').replace('eight', 'EIGHT'));
+			const written = reasons(file);
+			await undo(file);
+			const undone = reasons(file);
+			await redo(file);
+			const expected = ['three -> THREE: third', 'five -> : fifth', 'seven -> SEVEN: none'];
+			assert.deepStrictEqual({ written, undone, redone: reasons(file) }, { written: expected, undone: expected, redone: expected });
+		});
+
 		test('changes wait again in a text that is another one by now, those that are not in it do not', async () => {
 			const { file, model, bringBack, lost } = createWithLost();
 			await aiEdit(file, 'two', 'TWO', 'second');

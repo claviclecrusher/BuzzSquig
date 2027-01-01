@@ -595,6 +595,26 @@ suite.skip('File Watcher (parcel)', function () {
 		await Promise.all([deleteFolderFuture1, deleteFolderFuture2]);
 	});
 
+	test('what is in a new folder when it appears is known and watched', async function () {
+		const source = getRandomTestPath(realpathSync(tmpdir()), 'vsctests', 'filewatcher-source');
+		const fileIn = (folder: string) => join(folder, 'a', 'b', 'file.txt');
+		await promises.mkdir(dirname(fileIn(source)), { recursive: true });
+		await Promises.writeFile(fileIn(source), 'Hello');
+		await watcher.watch([{ path: testDir, excludes: [], recursive: true }]);
+
+		const moved = join(testDir, 'moved');
+		const renamed = join(testDir, 'renamed');
+		for (const [from, to] of [[source, moved], [moved, renamed]]) {
+			const addedFuture = awaitEvent(watcher, fileIn(to), FileChangeType.ADDED);
+			await promises.rename(from, to);
+			await addedFuture;
+
+			const changeFuture = awaitEvent(watcher, fileIn(to), FileChangeType.UPDATED);
+			await Promises.writeFile(fileIn(to), 'Hello Update');
+			await changeFuture;
+		}
+	});
+
 	test('subsequent watch updates watchers (path)', async function () {
 		await watcher.watch([{ path: testDir, excludes: [join(realpathSync(testDir), 'unrelated')], recursive: true }]);
 
@@ -996,6 +1016,19 @@ suite.skip('File Watcher (parcel)', function () {
 			await basicCrudTest(filePath);
 		}
 	}
+
+	test('a replaced folder is watched again', async () => {
+		const folderPath = join(testDir, 'deep');
+		await watcher.watch([{ path: folderPath, excludes: [], recursive: true }]);
+
+		const addedFuture = awaitEvent(watcher, folderPath, FileChangeType.ADDED);
+		await promises.rename(folderPath, join(testDir, 'old'));
+		await promises.mkdir(folderPath);
+		await addedFuture;
+		await timeout(500); // until it is watched again
+
+		await basicCrudTest(join(folderPath, 'newFile.txt'));
+	});
 
 	test('watch request reuses another recursive watcher even when requests are coming in at the same time', async function () {
 		const folderPath1 = join(testDir, 'deep', 'not-existing1');

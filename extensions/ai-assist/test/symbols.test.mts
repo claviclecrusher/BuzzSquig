@@ -157,6 +157,43 @@ test('A name means the class that the imports say, and none when that is not cle
 	});
 });
 
+test('Two projects with the same files do not get into each other', async () => {
+	const sources = (folder: string) => ({
+		[`${folder}model/__init__.py`]: 'from model.net import Net\n',
+		[`${folder}model/net.py`]: 'class Net: pass\ndef build(): return Net()\n',
+		[`${folder}train.py`]: 'from model import Net\nfrom model.net import build\nclass Trainer:\n    def __init__(self):\n        self.net = Net()\n        build()\n',
+	});
+	const expected = (folder: string) => [`${folder}model/net.py#build > ${folder}model/net.py#Net`, `${folder}train.py#Trainer.__init__ > ${folder}model/net.py#Net`, `${folder}train.py#Trainer.__init__ > ${folder}model/net.py#build`];
+	const model = await mapOf({ ...sources('one/'), ...sources('two/'), 'two/helper.py': 'def Single(): pass\nclass Helper:\n    def __init__(self):\n        self.a = Single()\n        self.b = Only()\n', 'one/only.py': 'class Single: pass\nclass Only: pass\n' });
+	assert.ok(model.setProjects(['one', 'two']).length);
+	const calls = new SymbolCalls();
+	calls.update(model, model.files.keys());
+	const all = [...model.files.keys()].flatMap((path: string) => calls.of(path).map(({ from, to }: { from?: string; to: string }) => `${from ?? path} > ${to}`)).sort();
+	assert.deepStrictEqual(all, [...expected('one/'), 'two/helper.py#Helper.__init__ > two/helper.py#Single', ...expected('two/')].sort());
+	assert.deepStrictEqual(relations(model).filter(line => line.includes('#')), [
+		'one/train.py#Trainer Net one/model/net.py#Net',
+		'two/train.py#Trainer Net two/model/net.py#Net',
+		'two/helper.py#Helper Single -',
+		'two/helper.py#Helper Only -',
+	]);
+});
+
+test('TypeScript: a copy of the project next to it, with a module that passes the class on', async () => {
+	const sources = (folder: string) => ({
+		[`${folder}net.ts`]: 'export class Net { }\n',
+		[`${folder}index.ts`]: 'export * from \'./net\';\n',
+		[`${folder}train.ts`]: 'import { Net } from \'./index\';\nexport class Trainer extends Net { }\n',
+	});
+	const model = await mapOf({ ...sources('one/'), ...sources('two/') });
+	model.setProjects(['one', 'two']);
+	assert.deepStrictEqual(relations(model), ['one/train.ts#Trainer Net one/net.ts#Net', 'two/train.ts#Trainer Net two/net.ts#Net']);
+});
+
+test('Python: each experiment with a model.py of its own', async () => {
+	const train = 'from model import Net\nNet()\n';
+	assert.deepStrictEqual(await callsOf({ 'a/model.py': 'class Net: pass\n', 'a/train.py': train, 'b/model.py': 'class Net: pass\n', 'b/train.py': train, 'test.py': train }), ['a/train.py > a/model.py#Net', 'b/train.py > b/model.py#Net']);
+});
+
 test('An update tells of files whose names mean something else now', async () => {
 	const model = await mapOf(project);
 	const same = model.update(await parse({ 'loose.py': project['loose.py'] }));
@@ -167,6 +204,12 @@ test('An update tells of files whose names mean something else now', async () =>
 		loose: [{ name: 'Norm', target: 'pkg/layers.py#Norm' }],
 		gone: false,
 	});
+});
+
+test('a class that appears later is found by a file that imports it under another name', async () => {
+	const model = await mapOf({ 'a.ts': `import { Base as Parent } from './pkg/b';\nclass A extends Parent { }\n`, 'pkg/b.ts': '' });
+	model.update(await parse({ 'pkg/b.ts': 'export class Base { }\n' }));
+	assert.deepStrictEqual(relations(model), ['a.ts#A Parent pkg/b.ts#Base']);
 });
 
 test('Rust: a trait implemented in another file', async () => {
