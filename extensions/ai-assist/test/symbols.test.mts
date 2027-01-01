@@ -374,3 +374,46 @@ test('Summaries in what the model gets', async () => {
 		found: 'a.py:1-2 `f(x)` — Splits the heads.',
 	});
 });
+
+test('Summaries of files: what a large project sends first', async () => {
+	const sources = Object.fromEntries(['a', 'b', 'b/c'].flatMap(folder => ['x', 'y'].map(name => [`${folder}/${name}.py`, `class ${name.toUpperCase()}Scheduler:\n${Array.from({ length: 20 }, (_, index) => `    def method_${index}(self, value): pass\n`).join('')}`])));
+	const { files } = await mapOf({ ...sources, 'config.py': 'lr = 1\n', 'empty.py': 'import os\n' });
+	const summaries = new Map([...files.keys()].filter(name => name !== 'empty.py').map(name => [name, `Is ${name}.`]));
+	const { files: many } = await mapOf(Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`many/${index}.py`, 'def f(): pass\n'])));
+	const sent = (maxLength: number, near?: string) => (promptText(files, maxLength, summaries, near) as string).split('\n').slice(3, -1);
+	assert.deepStrictEqual({
+		whole: sent(10_000).filter(line => line.startsWith('#')),
+		files: sent(500),
+		nearest: sent(140, 'b/c').filter(line => line.startsWith('#')),
+		cut: (promptText(many, 150, new Map([...many.keys()].map(name => [name, 'One of many.']))) as string).split('\n').slice(-5, -1),
+		list: findText(files, '', 'b', 400, summaries).split('\n').slice(1),
+		file: findText(files, '', 'config.py', 400, summaries),
+	}, {
+		whole: ['### a/x.py — Is a/x.py.', '### a/y.py — Is a/y.py.', '### b/c/x.py — Is b/c/x.py.', '### b/c/y.py — Is b/c/y.py.', '### b/x.py — Is b/x.py.', '### b/y.py — Is b/y.py.', '### config.py — Is config.py.'],
+		files: ['### (top folder)', '- config.py — Is config.py.', '', '### a', '- x.py — Is a/x.py.', '- y.py — Is a/y.py.', '', '### b', '- x.py — Is b/x.py.', '- y.py — Is b/y.py.', '', '### b/c', '- x.py — Is b/c/x.py.', '- y.py — Is b/c/y.py.'],
+		nearest: ['### b/c', '### b'],
+		cut: ['### many', '- 0.py — One of many.', '- 1.py — One of many.', '(and 18 more files)'],
+		list: ['### b', '- x.py — Is b/x.py.', '- y.py — Is b/y.py.', '### b/c', '- x.py — Is b/c/x.py.', '- y.py — Is b/c/y.py.'],
+		file: 'config.py — Is config.py.',
+	});
+});
+
+test('A look-up by several words', async () => {
+	const { files } = await mapOf({ 'optim.py': 'class LRSchedulerArgs: pass\ndef lr_scheduler_builder(): pass\ndef clip(): pass\n' });
+	const described = new Map([...files].map(([name, symbols]) => [name, symbols.map((symbol: { name: string }) => symbol.name === 'clip' ? { ...symbol, summary: 'Limits the norm of the gradient.' } : symbol)]));
+	const found = (query: string) => findText(described, query, undefined, 1000).split('\n').map((line: string) => line.slice(0, 30));
+	assert.deepStrictEqual([found('lr scheduler'), found('gradient clip'), found('gradient norm scaler'), found('tokenizer vocabulary').length], [
+		['optim.py:1 class **LRScheduler', 'optim.py:2 `lr_scheduler_build'],
+		['optim.py:3 `clip()` — Limits t'],
+		['Nothing has all of these words', 'optim.py:3 `clip()` — Limits t'],
+		1,
+	]);
+});
+
+test('The hash of a file: its names and the code outside of them', async () => {
+	const hashes = [...(await parse({
+		'same.py': 'import a\nx = 1\ndef f(): return 1\n', 'body.py': 'import a\nx = 1\ndef f(): return 2\n',
+		'name.py': 'import a\nx = 1\ndef g(): return 1\n', 'script.py': 'x = 1\n', 'imports.py': '# re-exports\nfrom a import b\n',
+	})).values()].map(file => file.hash);
+	assert.deepStrictEqual([hashes[0] === hashes[1], hashes[0] === hashes[2], !!hashes[3], !!hashes[4]], [true, false, true, false]);
+});

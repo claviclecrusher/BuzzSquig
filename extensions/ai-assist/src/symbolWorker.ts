@@ -32,7 +32,7 @@ export interface ParseAnswer {
 	readonly unchanged?: true;
 	readonly version?: string;
 	readonly file?: RawFile;
-	/** The code of each symbol of `file`. */
+	/** The code of each symbol of `file`, and then the code outside of them. */
 	readonly codes?: readonly string[];
 	readonly error?: string;
 }

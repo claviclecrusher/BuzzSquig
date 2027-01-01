@@ -12,7 +12,7 @@ import { protectedReason } from './protectedFiles';
 import { Language, languageOf, RawFile, sourceExtensions } from './symbolExtract';
 import { Call, SymbolCalls } from './symbolCalls';
 import { idsOf, MapSymbol, SymbolModel } from './symbolModel';
-import { findText, generatedMark, Made, mapFiles, promptText } from './symbolText';
+import { FileSummaries, findText, generatedMark, listText, Made, mapFiles, promptText } from './symbolText';
 import { Part, SummaryStore } from './summaryStore';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
 
@@ -36,7 +36,7 @@ const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 3;
+const cacheVersion = 4;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
 const agentFolder = '.nazar';
@@ -44,14 +44,18 @@ const agentFolder = '.nazar';
 const summaryFile = 'summaries.json';
 /** Longest code of one symbol that goes to the model for a summary. */
 const maxPartLength = 8_000;
+/** Of the code of a file outside of its functions and classes. */
+const maxOutsideLength = 4_000;
 const ignoreText = `# Written by AI Assist. What it can make again at any time is not committed.
 # Other files in this folder, such as what you marked as important, are.
 /symbols/
 /.gitignore
 `;
 
-/** A symbol without a summary, and where that belongs. */
+/** A symbol or file without a summary, and where that belongs. */
 export interface Unsummarized {
+	/** The file it is in. */
+	readonly name: string;
 	readonly part: Part;
 	readonly store: SummaryStore;
 }
@@ -198,8 +202,11 @@ export class SymbolMap implements vscode.Disposable {
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly workspace: WorkspaceFiles) { }
 
-	/** The map for a message: whole or an overview. Undefined when there is no source code. */
-	async forMessage(scope: Within): Promise<string | undefined> {
+	/**
+	 * The map for a message: whole or an overview. Undefined when there is no source code. When not all files fit in,
+	 * those near the folder `near` do.
+	 */
+	async forMessage(scope: Within, near?: string): Promise<string | undefined> {
 		this.isWritten = true;
 		const ready = this.ready().then(() => {
 			this.write();
@@ -211,18 +218,23 @@ export class SymbolMap implements vscode.Disposable {
 		let timer: NodeJS.Timeout | undefined;
 		const isReady = await Promise.race([ready, new Promise<false>(resolve => timer = setTimeout(() => resolve(false), maxWait))]);
 		clearTimeout(timer);
-		return isReady ? promptText(this.filesIn(scope), maxPromptLength)
+		return isReady ? promptText(this.filesIn(scope), maxPromptLength, this.fileSummaries(scope), near)
 			: isReady === false ? '<symbol_map>\nThe map of the classes and functions is still being made. find_symbols waits for it.\n</symbol_map>' : undefined;
 	}
 
 	async find(query: string, within: string | undefined, scope: Within): Promise<string> {
 		await this.ready();
-		return findText(this.filesIn(scope), query, within, maxAnswerLength);
+		return findText(this.filesIn(scope), query, within, maxAnswerLength, this.fileSummaries(scope));
 	}
 
 	/** The files of `scope` with what is in them. */
 	private filesIn(scope: Within): ReadonlyMap<string, readonly MapSymbol[]> {
-		return new Map([...this.describedFiles()].filter(([name]) => scope.contains(this.uris.get(name)!)));
+		return new Map([...this.describedFiles()].filter(([name]) => this.isIn(scope, name)));
+	}
+
+	private isIn(scope: Within, name: string): boolean {
+		const uri = this.uris.get(name);
+		return !!uri && scope.contains(uri);
 	}
 
 	/** Everything, for the structure view, which hears of changes from then on. */
@@ -416,11 +428,64 @@ export class SymbolMap implements vscode.Disposable {
 		}));
 	}
 
+	/** The summaries of the files of `scope`, or of all. One that changed keeps its summary until it gets a new one: what it is for stays. */
+	private fileSummaries(scope?: Within): FileSummaries {
+		const summaries = new Map<string, string>();
+		if (this.hasSummaries) {
+			for (const name of this.model.rawFiles.keys()) {
+				const summary = !scope || this.isIn(scope, name) ? this.storeOf(name)?.latest(fileId(name)) : undefined;
+				if (summary) {
+					summaries.set(name, summary);
+				}
+			}
+		}
+		return summaries;
+	}
+
+	/** The files of `names` in `scope`, or all of it, that have no summary for what is in them now. */
+	async unsummarizedFiles(scope: Within, names?: Iterable<string>, token?: vscode.CancellationToken): Promise<Unsummarized[]> {
+		await this.ready();
+		const described = this.describedFiles();
+		const found = new Map<string, Unsummarized>();
+		const wanted = [...names ?? this.model.rawFiles.keys()].filter(name => this.isIn(scope, name)).sort();
+		const queue = wanted[Symbol.iterator]();
+		await Promise.all(Array.from({ length: parallel }, async () => {
+			for (const name of queue) {
+				const store = this.storeOf(name);
+				const uri = this.uris.get(name);
+				const raw = this.model.rawFiles.get(name);
+				if (token?.isCancellationRequested) {
+					return;
+				}
+				if (!store || !uri || !raw?.hash || store.has(fileHash(name, raw.hash))) {
+					continue;
+				}
+				try {
+					const { file, codes } = await this.parse(uri, languageOf(uri.path)!, { withCodes: true });
+					if (file!.hash !== raw.hash) {
+						// It changes right now and is told of again.
+						continue;
+					}
+					const outside = codes!.at(-1)!;
+					const names = file!.symbols.map(({ name, signature }) => `${name}${signature ?? ''}`).join('\n');
+					found.set(name, { name, store, part: {
+						id: fileId(name), kind: 'file', hash: fileHash(name, raw.hash), basis: `${outside}\n${names}`,
+						code: `${outside.slice(0, maxOutsideLength)}\n\n${listText(new Map([[name, described.get(name) ?? []]]))}`.trim().slice(0, maxPartLength),
+					} });
+				} catch (error) {
+					// Deleted meanwhile, or not readable.
+					console.warn(`[ai-assist] no code of ${name}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+		}));
+		return wanted.flatMap(name => found.get(name) ?? []);
+	}
+
 	/** The symbols without a summary in the files `names` of `scope`, or in all of it. The code is read again: the map only keeps its hash. */
 	async unsummarized(scope: Within, names?: Iterable<string>, token?: vscode.CancellationToken): Promise<Unsummarized[]> {
 		await this.ready();
 		const found = new Map<string, Unsummarized[]>();
-		const wanted = [...names ?? this.model.rawFiles.keys()].filter(name => this.uris.has(name) && scope.contains(this.uris.get(name)!)).sort();
+		const wanted = [...names ?? this.model.rawFiles.keys()].filter(name => this.isIn(scope, name)).sort();
 		const queue = wanted[Symbol.iterator]();
 		await Promise.all(Array.from({ length: parallel }, async () => {
 			for (const name of queue) {
@@ -435,7 +500,7 @@ export class SymbolMap implements vscode.Disposable {
 				try {
 					const { file, codes } = await this.parse(uri, languageOf(uri.path)!, { withCodes: true });
 					const ids = idsOf(name, file!);
-					found.set(name, file!.symbols.map(({ kind, hash }, index) => ({ store, part: { id: ids[index], kind, hash, code: codes![index].slice(0, maxPartLength) } })).filter(({ part }) => !store.has(part.hash)));
+					found.set(name, file!.symbols.map(({ kind, hash }, index) => ({ name, store, part: { id: ids[index], kind, hash, code: codes![index].slice(0, maxPartLength) } })).filter(({ part }) => !store.has(part.hash)));
 				} catch (error) {
 					// Deleted meanwhile, or not readable.
 					console.warn(`[ai-assist] no code of ${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -473,6 +538,9 @@ export class SymbolMap implements vscode.Disposable {
 				const hashes = current.get(store) ?? new Map<string, string>();
 				current.set(store, hashes);
 				idsOf(name, file).forEach((id, index) => hashes.set(id, file.symbols[index].hash));
+				if (file.hash) {
+					hashes.set(fileId(name), fileHash(name, file.hash));
+				}
 			}
 		}
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
@@ -631,7 +699,9 @@ export class SymbolMap implements vscode.Disposable {
 		const symbols = vscode.Uri.joinPath(folder.uri, agentFolder, 'symbols');
 		const made = this.made.get(folder.uri.toString()) ?? new Map();
 		this.made.set(folder.uri.toString(), made);
-		const texts = mapFiles(this.filesOf(folder), made);
+		const prefix = (vscode.workspace.workspaceFolders?.length ?? 0) < 2 ? '' : `${folder.name}/`;
+		const summaries = new Map([...this.fileSummaries()].filter(([name]) => name.startsWith(prefix)).map(([name, summary]) => [name.slice(prefix.length), summary]));
+		const texts = mapFiles(this.filesOf(folder), made, summaries);
 		if (!texts.size && ![...this.written.keys()].some(uri => uri.startsWith(`${symbols}/`))) {
 			return;
 		}
@@ -685,6 +755,11 @@ export class SymbolMap implements vscode.Disposable {
 		this.disposables.forEach(disposable => disposable.dispose());
 	}
 }
+
+/** A file among the symbols that have summaries. No symbol has an empty name. */
+const fileId = (name: string) => `${name}#`;
+/** With the name: small files can have the same code but another purpose. */
+const fileHash = (name: string, hash: string) => `${name}#${hash}`;
 
 async function readText(uri: vscode.Uri): Promise<string | undefined> {
 	try {
