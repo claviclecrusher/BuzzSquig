@@ -27,7 +27,7 @@ export interface MapSymbol {
 	/** The id of the class around it. */
 	readonly parent?: string;
 	readonly bases?: readonly Relation[];
-	readonly has?: readonly (Relation & { readonly attribute: string })[];
+	readonly has?: readonly (Relation & { readonly attribute: string; readonly isInside?: true })[];
 	/** What it does, in a sentence. Only in the map as text, not in what the structure view gets. */
 	readonly summary?: string;
 }
@@ -260,7 +260,7 @@ export class SymbolModel {
 			const { name, kind, startLine, endLine, signature } = symbol;
 			const bases = [...(symbol.bases ?? []), ...(path.endsWith('.rs') && kind === 'class' ? this.traitsOf(name, path) : [])]
 				.map(base => relation(base, ids[index]));
-			const has = (symbol.has ?? []).map(({ attribute, name }) => ({ attribute, ...relation(name) }))
+			const has = (symbol.has ?? []).map(({ attribute, name, isInside }) => ({ attribute, ...relation(name), ...(isInside ? { isInside } : {}) }))
 				// In Python a call can be to a function; classes of others are told by their capital letter.
 				.filter(entry => entry.target || !isPython(path) || /^[A-Z]/.test(lastPart(entry.name)) || this.classes.has(lastPart(entry.name)));
 			const outer = outerPart(name);

@@ -453,3 +453,32 @@ class Linear final : public Module {
 struct FOO other = {1};
 `));
 });
+
+test('TypeScript: no call of something else with the same name', async () => {
+	assert.deepStrictEqual(await callsOf({
+		'path.ts': 'export const normalize = make();\n',
+		'other.ts': 'export function normalize() { }\nexport function passed() { }\n',
+		'index.ts': `export { passed } from './other';\n`,
+		'item.ts': 'export class Item { map() { } run() { } }\nexport interface Runs { dispose(): void }\n',
+		'use.ts': `
+import { normalize } from './path';
+import { passed } from './index';
+import { missing } from './gone';
+import { Item, Runs } from './item';
+import { Base } from 'library';
+namespace Registry { export function get() { } }
+class List extends Base implements Runs {
+	one = this.add(new Item(() => []));
+	many: Item[] = [];
+	dispose() { super.dispose(); }
+	go() { this.many.map(); this.one.map(); normalize(); passed(); missing(); Registry.get(); Other.INSTANCE.get(); }
+}
+`,
+		'gone/away.ts': 'export function missing() { }\n',
+	}), [
+		'use.ts#List > item.ts#Item',
+		'use.ts#List.go > item.ts#Item.map',
+		'use.ts#List.go > other.ts#passed',
+		'use.ts#List.go > use.ts#Registry.get',
+	]);
+});

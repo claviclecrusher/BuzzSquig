@@ -37,7 +37,7 @@ export interface RawSymbol {
 	/** The classes it extends or implements, as written. */
 	readonly bases?: readonly string[];
 	/** The classes its fields hold, as written. */
-	readonly has?: readonly { readonly attribute: string; readonly name: string }[];
+	readonly has?: readonly { readonly attribute: string; readonly name: string; /** It is in a list or the like, not the value itself. */ readonly isInside?: true }[];
 	readonly calls?: RawCalls;
 	/** Of its code, for the summaries; of a class without its methods and inner classes. */
 	readonly hash: string;
@@ -50,6 +50,8 @@ export interface RawFile {
 	readonly symbols: readonly RawSymbol[];
 	/** What an imported name stands for. Python: a module path (`nn`: `torch.nn`). JavaScript: the module and the name in it (`./layers#Block`). */
 	readonly imports?: Readonly<Record<string, string>>;
+	/** JavaScript: the names that it exports from other modules, and `*` for all of one. */
+	readonly passesOn?: readonly string[];
 	/** Of the names in it and the code outside of them, for its summary. Missing when there is nothing but imports. */
 	readonly hash?: string;
 	/** The calls outside of its classes and functions. */
@@ -98,6 +100,7 @@ class Collector {
 	readonly ranges: { readonly start: number; readonly end: number; readonly self?: string }[] = [];
 	readonly imports: Record<string, string> = Object.create(null);
 	readonly implemented: { type: string; trait: string }[] = [];
+	readonly passesOn: string[] = [];
 
 	/** `range` is the node with what belongs to the symbol, such as decorators. */
 	add(kind: SymbolKind, name: string, range: SyntaxNode, more: Partial<RawSymbol> & { readonly self?: string } = {}): void {
@@ -138,7 +141,7 @@ function signatureFrom(node: SyntaxNode, start: number): string {
 
 const inside = (scope: string, name: string) => scope ? `${scope}.${name}` : name;
 
-type Has = { attribute: string; name: string }[];
+type Has = { attribute: string; name: string; isInside?: true }[];
 /** The classes in the type or the value of a field. */
 const holds = (attribute: string | undefined, names: readonly string[]): Has => attribute ? names.map(name => ({ attribute, name })) : [];
 
@@ -227,12 +230,50 @@ function scriptImports(root: SyntaxNode, out: Collector): void {
 			out.imports[name.childForFieldName('alias')?.text ?? imported] = `${module}#${imported}`;
 		}
 	}
+	for (const statement of children(root).filter(node => node.type === 'export_statement')) {
+		const isFromModule = !!statement.childForFieldName('source');
+		const names = descendants(children(statement).find(child => child.type === 'export_clause'), 'export_specifier');
+		if (isFromModule && !names.length) {
+			out.passesOn.push('*');
+		}
+		for (const name of names) {
+			const own = name.childForFieldName('name')!.text;
+			if (isFromModule || Object.hasOwn(out.imports, own)) {
+				out.passesOn.push(name.childForFieldName('alias')?.text ?? own);
+			}
+		}
+	}
 }
 
 const scriptClasses = ['class_declaration', 'abstract_class_declaration', 'interface_declaration', 'enum_declaration', 'class'];
-const typeNames = (node: SyntaxNode | null | undefined) => descendants(node, 'type_identifier', 'nested_type_identifier')
-	.filter(name => name.parent?.type !== 'nested_type_identifier').map(plainName);
-const created = (node: SyntaxNode | null | undefined) => descendants(node, 'new_expression').map(call => plainName(call.childForFieldName('constructor')!));
+const typeNodes = (node: SyntaxNode | null | undefined) => descendants(node, 'type_identifier', 'nested_type_identifier')
+	.filter(name => name.parent?.type !== 'nested_type_identifier');
+const typeNames = (node: SyntaxNode | null | undefined) => typeNodes(node).map(plainName);
+
+/** What is not itself of the class that is named in it. */
+const containers = ['array_type', 'tuple_type', 'function_type', 'constructor_type', 'object_type', 'lookup_type', 'array', 'object', 'arrow_function', 'function_expression'];
+
+/** The classes in the type and the value of a field. */
+function scriptFields(attribute: string | undefined, type: SyntaxNode | null, value?: SyntaxNode | null): Has {
+	const within = (whole: SyntaxNode | null | undefined, nodes: SyntaxNode[], nameOf: (node: SyntaxNode) => string): Has => {
+		// The outermost ones, in the order of the code like `nodes`.
+		const around: SyntaxNode[] = [];
+		for (const container of nodes.length ? descendants(whole, ...containers) : []) {
+			if (!around.length || !isInside(container, around[around.length - 1])) {
+				around.push(container);
+			}
+		}
+		let next = 0;
+		return nodes.flatMap(node => {
+			while (next < around.length && around[next].endIndex <= node.startIndex) {
+				next++;
+			}
+			const isHeld = next < around.length && isInside(node, around[next]);
+			return holds(attribute, [nameOf(node)]).map(entry => isHeld ? { ...entry, isInside: true } : entry);
+		});
+	};
+	return [...within(type, typeNodes(type), plainName), ...within(value, descendants(value, 'new_expression'), node => plainName(node.childForFieldName('constructor')!))];
+}
 
 function scriptBlock(block: SyntaxNode | null, scope: string, out: Collector): void {
 	for (const node of children(block)) {
@@ -288,20 +329,20 @@ function scriptClass(node: SyntaxNode, name: string, range: SyntaxNode, scope: s
 			methods.push({ name: memberName.text, node: member, signature: signature(member, memberName) });
 			if (memberName.text === 'constructor') {
 				for (const parameter of children(member.childForFieldName('parameters')).filter(p => children(p).some(child => child.type === 'accessibility_modifier') || /^readonly\b/.test(p.text))) {
-					has.push(...holds(parameter.childForFieldName('pattern')?.text, typeNames(parameter.childForFieldName('type'))));
+					has.push(...scriptFields(parameter.childForFieldName('pattern')?.text, parameter.childForFieldName('type')));
 				}
 			}
 		} else if (value?.type === 'arrow_function' || value?.type === 'function_expression') {
 			methods.push({ name: memberName.text, node: member, signature: functionValue(value) });
 		} else {
-			has.push(...holds(memberName.text, [...typeNames(member.childForFieldName('type')), ...created(value)]));
+			has.push(...scriptFields(memberName.text, member.childForFieldName('type'), value));
 		}
 	}
 	const inner = descendants(body, 'class_declaration', 'abstract_class_declaration', 'class');
 	for (const assignment of descendants(body, 'assignment_expression')) {
 		const attribute = /^this\.(?<name>#?\w+)$/.exec(assignment.childForFieldName('left')?.text ?? '')?.groups?.name;
 		if (attribute && !inner.some(other => isInside(assignment, other))) {
-			has.push(...holds(attribute, created(assignment.childForFieldName('right'))));
+			has.push(...scriptFields(attribute, null, assignment.childForFieldName('right')));
 		}
 	}
 	out.add('class', qualified, range, { bases, has });
@@ -696,6 +737,7 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 	return {
 		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]) })),
 		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
+		...(out.passesOn.length ? { passesOn: out.passesOn } : {}),
 		...(isSummarized ? { hash: hashOf([...out.symbols.map(({ name, signature }) => `${name}${signature ?? ''}`), outside].join('\n')) } : {}),
 		...(calls.length ? { calls } : {}),
 		...(out.implemented.length ? { implemented: out.implemented } : {}),
