@@ -497,6 +497,14 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('its code is shown', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'New file', 2 * soon);
 		git('commit', '-q', '-m', 'Scratch');
 		await editor.until('committed', async () => await core.locator('.tag.own').count() === 0, 2 * soon);
+		git('mv', 'scratch.py', 'renamed.py');
+		write('renamed.py', 'class Scratch:\n    size = 1\n');
+		await container('renamed.py').waitFor();
+		await fit();
+		await button('Unfold renamed.py').click();
+		await editor.until('of a renamed file only what changed since', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'Uncommitted', 2 * soon);
+		git('reset', '-q', '--hard');
+		await editor.until('the old name is back', async () => await container('scratch.py').count() === 1 && await core.locator('.tag.own').count() === 0, 2 * soon);
 	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();

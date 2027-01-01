@@ -173,10 +173,11 @@ export class CoreRegions extends Disposable {
 
 	// --- the files
 
-	private _uncommitted(): URI[] {
-		const found = new ResourceMap<URI>();
+	/** By file what it was in the last commit, when git knows that it was renamed since. */
+	private _uncommitted(): ResourceMap<URI | undefined> {
+		const found = new ResourceMap<URI | undefined>();
 		if (this._isForReview) {
-			return [];
+			return found;
 		}
 		const known = this._symbolMapService.files.get();
 		for (const repository of this._scmService.repositories) {
@@ -185,12 +186,12 @@ export class CoreRegions extends Disposable {
 					const { sourceUri } = resource;
 					// Only code: the map lists the files that have any.
 					if (known.has(sourceUri.toString()) && this._projectService.contains(sourceUri) && !this._isOwnFolder(sourceUri) && !isUntracked(resource)) {
-						found.set(sourceUri, sourceUri);
+						found.set(sourceUri, found.get(sourceUri) ?? renamedFrom(resource));
 					}
 				}
 			}
 		}
-		return [...found.values()];
+		return found;
 	}
 
 	private _isOwnFolder(uri: URI): boolean {
@@ -199,14 +200,14 @@ export class CoreRegions extends Disposable {
 	}
 
 	private _doUpdateFiles(): void {
-		const uncommitted = this._uncommitted();
+		const uncommitted = [...this._uncommitted()];
 		this._notShown = Math.max(0, uncommitted.length - maxUncommittedFiles);
-		const changed = new Set(uncommitted.slice(0, maxUncommittedFiles).map(uri => uri.toString()));
+		const changed = new Map(uncommitted.slice(0, maxUncommittedFiles).map(([uri, from]) => [uri.toString(), from]));
 		const wanted = new Map<string, URI>();
 		for (const uri of [
 			...this._marksService.marks.get().filter(mark => !mark.isLost).map(mark => mark.uri),
 			...this._reviewService.pendingFiles.get().map(file => file.uri),
-			...uncommitted.slice(0, maxUncommittedFiles),
+			...uncommitted.slice(0, maxUncommittedFiles).map(([uri]) => uri),
 		].filter(uri => this._projectService.contains(uri))) {
 			wanted.set(uri.toString(), uri);
 		}
@@ -221,7 +222,7 @@ export class CoreRegions extends Disposable {
 				file = this._instantiationService.createInstance(CoreFile, uri, () => this._updateRegions.schedule());
 				this._files.set(key, file);
 			}
-			file.setUncommitted(changed.has(key));
+			file.setUncommitted(changed.has(key), changed.get(key));
 		}
 		this._updateRegions.schedule();
 	}
@@ -342,6 +343,11 @@ function isUntracked({ resourceGroup, multiDiffEditorOriginalUri }: ISCMResource
 	return resourceGroup.id === 'untracked' || resourceGroup.id === 'workingTree' && !multiDiffEditorOriginalUri;
 }
 
+/** The version in the last commit of a file that has another name there. */
+function renamedFrom({ sourceUri, multiDiffEditorOriginalUri: original }: ISCMResource): URI | undefined {
+	return original && original.path !== sourceUri.path ? original : undefined;
+}
+
 function touches(a: LineRange, b: LineRange): boolean {
 	return a.startLineNumber <= b.endLineNumberExclusive && b.startLineNumber <= a.endLineNumberExclusive;
 }
@@ -356,6 +362,7 @@ class CoreFile extends Disposable {
 
 	private _changes: readonly DetailedLineRangeMapping[] = [];
 	private _isUncommitted = false;
+	private _renamedFrom: URI | undefined;
 	/** The file could not be loaded. */
 	private _isMissing = false;
 	private _symbols: SymbolPlaces | undefined;
@@ -427,9 +434,14 @@ class CoreFile extends Disposable {
 	}
 
 	/** Called whenever the state of the repository is different, too: the last commit can be another one. */
-	setUncommitted(isUncommitted: boolean): void {
+	setUncommitted(isUncommitted: boolean, renamedFrom: URI | undefined): void {
 		if (isUncommitted || this._isUncommitted) {
 			this._isUncommitted = isUncommitted;
+			if (!isEqual(this._renamedFrom, renamedFrom)) {
+				this._renamedFrom = renamedFrom;
+				this._committedReference.clear();
+				this.committed = undefined;
+			}
 			this._compare();
 		}
 	}
@@ -472,7 +484,9 @@ class CoreFile extends Disposable {
 			}
 			this._changes = diff?.changes ?? [];
 			const [changes, original, modified] = [this._changes.map(toLineChange), this.committed.getLinesContent(), model.getLinesContent()];
-			this._acceptedService.prune(this.uri, change => isStillUncommitted(change, changes, original, modified));
+			for (const uri of this._names()) {
+				this._acceptedService.prune(uri, change => isStillUncommitted(change, changes, original, modified));
+			}
 		} else {
 			this._changes = [];
 		}
@@ -481,8 +495,8 @@ class CoreFile extends Disposable {
 
 	/** The file as of the last commit. */
 	private async _openCommitted(model: ITextModel): Promise<ITextModel | undefined> {
-		const quickDiffs = await this._quickDiffService.getQuickDiffs(this.uri, model.getLanguageId(), true);
-		const original = quickDiffs.find(quickDiff => quickDiff.kind === 'primary')?.originalResource;
+		const quickDiffs = this._renamedFrom ? [] : await this._quickDiffService.getQuickDiffs(this.uri, model.getLanguageId(), true);
+		const original = this._renamedFrom ?? quickDiffs.find(quickDiff => quickDiff.kind === 'primary')?.originalResource;
 		if (!original) {
 			return undefined;
 		}
@@ -504,12 +518,17 @@ class CoreFile extends Disposable {
 		}
 	}
 
+	/** The file, and where it was when changes were accepted in it before it was renamed. */
+	private _names(): URI[] {
+		return this._renamedFrom ? [this.uri, this.uri.with({ path: this._renamedFrom.path })] : [this.uri];
+	}
+
 	/** The changes since the last commit without those that were accepted from the AI. */
 	ownChanges(): DetailedLineRangeMapping[] {
 		if (!this.model || !this.committed || this.committed.isDisposed()) {
 			return [];
 		}
-		const accepted = this._acceptedService.get(this.uri);
+		const accepted = this._names().flatMap(uri => this._acceptedService.get(uri));
 		if (!accepted.length) {
 			return [...this._changes];
 		}
