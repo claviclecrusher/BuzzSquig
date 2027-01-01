@@ -36,7 +36,8 @@ export class ProjectButton extends Disposable {
 			const elsewhere = reviewService.pendingFiles.read(reader).filter(({ uri }) => !project.contains(uri.toString())).reduce((sum, file) => sum + file.hunks.read(reader).length, 0);
 			const store = reader.store.add(new DisposableStore());
 			group.replaceChildren();
-			const path = project.uri === undefined ? localize('everything', "Everything that is open") : labelService.getUriLabel(URI.parse(project.uri), { relative: true });
+			// The opened folder itself has no relative path.
+			const path = project.uri === undefined ? localize('everything', "Everything that is open") : labelService.getUriLabel(URI.parse(project.uri), { relative: true }) || labelService.getUriLabel(URI.parse(project.uri));
 			const button = addButton(group, 'text.project', project.name, localize('projectTip', "Project: {0} ({1}). Click to change it.", project.name, path), () => projectService.choose(), store, hoverService);
 			button.prepend(renderIcon(project.uri === undefined ? Codicon.rootFolder : Codicon.repo));
 			button.append(renderIcon(Codicon.chevronDown));
