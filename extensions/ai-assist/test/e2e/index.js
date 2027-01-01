@@ -413,6 +413,23 @@ async function changedMeanwhile() {
 	await vscode.workspace.fs.delete(file('format.js'));
 }
 
+/** There is no text to find in it, and it cannot be created either. */
+async function emptyFile() {
+	await vscode.workspace.fs.writeFile(file('empty.py'), new Uint8Array());
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Fill the empty file', 'edit');
+	const results = lastResults(await log('/log/claude'));
+	const filled = await onDisk('empty.py');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const hint = 'The file exists and is empty. Fill it by propose_edit with an empty find.';
+	assert.deepStrictEqual({ results, filled, rejected: await onDisk('empty.py') }, {
+		results: [hint, hint, 'Applied to empty.py (now lines 1-2). It waits for the user to accept or reject it.'],
+		filled: 'a = 1\n',
+		rejected: '',
+	});
+	await vscode.workspace.fs.delete(file('empty.py'));
+}
+
 async function messageWhileWorking() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	const { done } = await sendAndArrive('Take your time', 'run');
@@ -905,7 +922,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, emptyFile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

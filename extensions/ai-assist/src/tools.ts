@@ -95,6 +95,8 @@ const useIgnoreFiles = { local: true, parent: true, global: true };
 
 /** Longest output of a background command in one look. */
 const maxOutputLength = 30_000;
+/** What the model is told about a file in which there is no text to find, such as a new `__init__.py`. */
+const emptyFile = 'The file exists and is empty. Fill it by propose_edit with an empty find.';
 /** What a background command gets to fail at once, for example over a missing file. */
 const firstLookSeconds = 4;
 
@@ -497,6 +499,9 @@ export class WorkspaceTools {
 		const document = await openCurrent(uri);
 		const look = () => {
 			const text = document.getText();
+			if (!text) {
+				return find ? emptyFile : { offset: 0, length: 0 };
+			}
 			const found = findUnique(text, find);
 			switch (found.kind) {
 				case 'missing': return 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.';
@@ -522,8 +527,8 @@ export class WorkspaceTools {
 			return notebookRefusal;
 		}
 		try {
-			await vscode.workspace.fs.stat(uri);
-			return { ok: false, text: 'The file exists. Change it with propose_edit.' };
+			const { size, type } = await vscode.workspace.fs.stat(uri);
+			return { ok: false, text: size || type & vscode.FileType.Directory ? 'The file exists. Change it with propose_edit.' : emptyFile };
 		} catch {
 			// Not there: it can be created.
 		}

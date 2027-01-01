@@ -102,6 +102,14 @@ const claudeScripts = {
 		[{ tool: 'propose_edit', input: { path: '.vscode/typed.txt', find: 'beta', replace: 'BETA' } }],
 		[{ text: 'Edited.' }],
 	],
+	'Fill the empty file': [
+		[
+			{ tool: 'create_file', input: { path: 'empty.py', content: 'a = 1\n' } },
+			{ tool: 'propose_edit', input: { path: 'empty.py', find: 'a', replace: 'b' } },
+			{ tool: 'propose_edit', input: { path: 'empty.py', find: '', replace: 'a = 1\n' } },
+		],
+		[{ text: 'Filled.' }],
+	],
 	'Format and edit': [
 		// The command writes the open file, and what comes next uses it at once.
 		[
