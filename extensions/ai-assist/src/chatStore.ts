@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { writeWhole } from './tempFiles';
 
 // Conversations and the state of files before each message, kept as files in the storage of the
 // extension. The list of conversations is in the workspace state, so that it is there at once.
@@ -62,8 +63,8 @@ export class ChatStore {
 
 	private write(uri: vscode.Uri, value: unknown): Promise<void> {
 		// Turned into text now: the value goes on changing.
-		const bytes = new TextEncoder().encode(JSON.stringify(value));
-		return this.queue(async () => vscode.workspace.fs.writeFile(uri, bytes));
+		const text = JSON.stringify(value);
+		return this.queue(async () => writeWhole(uri, text));
 	}
 
 	load<T>(chat: string): Promise<T[] | undefined> {

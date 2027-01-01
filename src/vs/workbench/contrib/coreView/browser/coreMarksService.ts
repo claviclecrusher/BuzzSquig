@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { Sequencer, timeout } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
@@ -26,6 +25,7 @@ import { MovedFiles } from '../../aiReview/browser/movedFiles.js';
 import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
+import { writeWhole } from '../common/writeWhole.js';
 import { hasLink, moveFromAgentFolder, moveMarks } from './agentFolder.js';
 import { TrackedLines } from './trackedLines.js';
 
@@ -300,7 +300,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 			if (await hasLink(folder.uri, coreMarksPath, this._fileService)) {
 				throw new Error(localize('link', "{0} leads elsewhere through a symbolic link.", coreMarksPath));
 			}
-			await this._fileService.writeFile(this._fileOf(folder), VSBuffer.fromString(text));
+			await writeWhole(this._fileOf(folder), text, this._fileService);
 			this._folders.set(key, { text, isBroken: false });
 		}
 	}

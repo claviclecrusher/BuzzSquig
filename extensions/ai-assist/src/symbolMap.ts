@@ -15,6 +15,7 @@ import { idsOf, MapSymbol, SymbolModel } from './symbolModel';
 import { FileSummaries, findText, generatedMark, listText, Made, mapFiles, promptText } from './symbolText';
 import { Part, SummaryStore } from './summaryStore';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
+import { exists, writeWhole } from './tempFiles';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
 // or when the structure view asks for it, follows the files from then on, and is written to `.nazar/symbols`
@@ -580,7 +581,7 @@ export class SymbolMap implements vscode.Disposable {
 				store.keep(current.get(store) ?? new Map());
 				const symbols = await this.symbolFolder(folder);
 				if (symbols) {
-					await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(symbols, summaryFile), new TextEncoder().encode(store.toText()));
+					await writeWhole(vscode.Uri.joinPath(symbols, summaryFile), store.toText());
 				}
 			}
 		}
@@ -760,7 +761,7 @@ export class SymbolMap implements vscode.Disposable {
 			if (this.written.get(uri.toString()) !== text) {
 				const before = await readText(uri);
 				if (before !== text && (before === undefined || before.startsWith(generatedMark))) {
-					await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+					await writeWhole(uri, text);
 				}
 				this.written.set(uri.toString(), text);
 			}
@@ -819,8 +820,4 @@ async function readText(uri: vscode.Uri): Promise<string | undefined> {
 
 async function isFolder(uri: vscode.Uri): Promise<boolean> {
 	return vscode.workspace.fs.stat(uri).then(({ type }) => !!(type & vscode.FileType.Directory), () => false);
-}
-
-async function exists(uri: vscode.Uri): Promise<boolean> {
-	return vscode.workspace.fs.stat(uri).then(() => true, () => false);
 }
