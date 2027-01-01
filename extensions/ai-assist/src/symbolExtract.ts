@@ -312,8 +312,17 @@ function scriptClass(node: SyntaxNode, name: string, range: SyntaxNode, scope: s
 
 // --- C and C++
 
+/** What the grammar of C++ does not know: the qualifiers of CUDA, and a macro between `class` and the name, such as `class TORCH_API Linear`. */
+const unknownToCpp = /\b__(?:global|device|host|shared|constant|managed|forceinline|noinline)__\b|\b__launch_bounds__\s*\([^()]*\)|(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]+(?:\([^()]*\))?(?=\s+\w+\s*(?:final\s*)?(?::(?!:)|\{))/g;
+
+/** `text` for the parser. Every character stays at its place. */
+export function forParser(text: string, language: Language): string {
+	return language === 'cpp' ? text.replace(unknownToCpp, unknown => unknown.replace(/\S/g, ' ')) : text;
+}
+
 function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out: Collector): void {
-	for (const child of children(block)) {
+	// Macros can make the parser put what is around them into an error, with whole functions in it.
+	for (const child of children(block).flatMap(part => part.type === 'ERROR' ? children(part) : [part])) {
 		let node = child;
 		while (node.type === 'template_declaration') {
 			node = children(node).at(-1)!;
@@ -322,13 +331,14 @@ function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out
 			// Left out of the names: a class is known by its own name elsewhere.
 			cppBlock(node.childForFieldName('body'), scope, false, out);
 		} else if (node.type === 'linkage_specification' || node.type.startsWith('preproc_if') || node.type.startsWith('preproc_el') || node.type === 'declaration_list') {
-			cppBlock(node.type === 'linkage_specification' ? node.childForFieldName('body') : node, scope, inClass, out);
+			cppBlock(node, scope, inClass, out);
 		} else if (node.type === 'function_definition' || (inClass && (node.type === 'declaration' || node.type === 'field_declaration'))) {
 			const declarator = cppFunction(node.childForFieldName('declarator'));
 			const name = declarator?.childForFieldName('declarator');
 			if (declarator && name) {
-				const isMember = inClass || name.type === 'qualified_identifier';
-				out.add(isMember ? 'method' : 'function', inside(scope, cppName(name)), child, { signature: signature(node, name) });
+				// After an unknown macro the type can be taken for a part of the name: `float f`.
+				const own = cppName(name).replace(/^(?!operator\b)\w+\s+(?=\w+$)/, '');
+				out.add(inClass || (name.type === 'qualified_identifier' && own.includes('.')) ? 'method' : 'function', inside(scope, own), child, { signature: signature(node, name) });
 			}
 			cppClass(node.childForFieldName('type'), child, scope, out);
 		} else if (node.type === 'declaration' || node.type === 'type_definition' || node.type === 'field_declaration') {
@@ -624,8 +634,7 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 }
 
 /** The code of each symbol; of a class without its methods and inner classes, which are symbols of their own. */
-function codeOf(root: SyntaxNode, { symbols, ranges }: Collector): string[] {
-	const text = root.text;
+function codeOf(root: SyntaxNode, text: string, { symbols, ranges }: Collector): string[] {
 	const order = ranges.map((range, index) => ({ ...range, index })).sort((a, b) => a.start - b.start || b.end - a.end);
 	const codes: string[] = [];
 	for (const [place, { start, end, index }] of order.entries()) {
@@ -643,8 +652,7 @@ function codeOf(root: SyntaxNode, { symbols, ranges }: Collector): string[] {
 }
 
 /** The code of the file outside of its symbols. */
-function codeOutside(root: SyntaxNode, { ranges }: Collector): string {
-	const text = root.text;
+function codeOutside(root: SyntaxNode, text: string, { ranges }: Collector): string {
 	let code = '';
 	let from = root.startIndex;
 	for (const { start, end } of [...ranges].sort((a, b) => a.start - b.start || b.end - a.end)) {
@@ -659,8 +667,9 @@ function codeOutside(root: SyntaxNode, { ranges }: Collector): string {
 /** Comments and what only names other files. */
 const withoutCode = /comment|^import|^future_import|^package|^use_declaration$|^mod_item$|^extern_crate|^preproc_include$/;
 
-/** `codes` gets the code of each symbol, and as its last entry the code outside of them, when it is given. */
-export function extract(root: SyntaxNode, language: Language, codes: string[] = []): RawFile {
+/** `codes` gets the code of each symbol, and as its last entry the code outside of them, when it is given. `source` is the file before `forParser`. */
+export function extract(root: SyntaxNode, language: Language, codes: string[] = [], source?: string): RawFile {
+	const text = source?.slice(root.startIndex, root.endIndex) ?? root.text;
 	const out = new Collector();
 	switch (language) {
 		case 'python':
@@ -679,8 +688,8 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 		case 'rust': rustBlock(root, '', false, out); break;
 	}
 	const calls = findCalls(root, language, out);
-	const outside = codeOutside(root, out);
-	codes.push(...codeOf(root, out), outside);
+	const outside = codeOutside(root, text, out);
+	codes.push(...codeOf(root, text, out), outside);
 	const isSummarized = out.symbols.length || children(root).some(child => !withoutCode.test(child.type));
 	return {
 		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]) })),

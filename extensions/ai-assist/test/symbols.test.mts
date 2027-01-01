@@ -10,7 +10,7 @@ import { before, test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { Parser, Language } = require('@vscode/tree-sitter-wasm');
-const { extract, languageOf } = require('../out/symbolExtract.js');
+const { extract, forParser, languageOf } = require('../out/symbolExtract.js');
 const { SymbolModel } = require('../out/symbolModel.js');
 const { SymbolCalls } = require('../out/symbolCalls.js');
 const { listText, mapFiles, promptText, findText } = require('../out/symbolText.js');
@@ -29,7 +29,7 @@ async function parse(sources: Sources) {
 	for (const [name, text] of Object.entries(sources)) {
 		const parser = new Parser();
 		parser.setLanguage(await Language.load(path.join(grammars, `tree-sitter-${languageOf(name)}.wasm`)));
-		files.set(name, extract(parser.parse(text).rootNode, languageOf(name)));
+		files.set(name, extract(parser.parse(forParser(text, languageOf(name))).rootNode, languageOf(name), [], text));
 	}
 	return files;
 }
@@ -423,4 +423,30 @@ test('The hash of a file: its names and the code outside of them', async () => {
 		'name.py': 'import a\nx = 1\ndef g(): return 1\n', 'script.py': 'x = 1\n', 'imports.py': '# re-exports\nfrom a import b\n',
 	})).values()].map(file => file.hash);
 	assert.deepStrictEqual([hashes[0] === hashes[1], hashes[0] === hashes[2], !!hashes[3], !!hashes[4]], [true, false, true, false]);
+});
+
+test('C++: qualifiers of CUDA and macros that only the project knows', async () => {
+	assert.deepStrictEqual(await linesOf('ops.cu', `
+template <int A>
+__launch_bounds__(256, A) __global__ void kernel(float* x) { }
+extern "C" __global__ void plain(float* x) { }
+static MY_INLINE float scale(float x) { return x; }
+class TORCH_API Linear final : public Module {
+  public:
+    __host__ __device__ int size() const { return n; }
+    int n;
+};
+struct FOO other = {1};
+`), await linesOf('ops.cu', `
+template <int A>
+void kernel(float* x) { }
+extern "C" { void plain(float* x) { } }
+static float scale(float x) { return x; }
+class Linear final : public Module {
+  public:
+    int size() const { return n; }
+    int n;
+};
+struct FOO other = {1};
+`));
 });
