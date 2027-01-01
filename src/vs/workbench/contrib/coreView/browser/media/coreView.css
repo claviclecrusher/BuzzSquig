@@ -698,6 +698,13 @@
 	cursor: default;
 }
 
+.algorithm-view .core-view-message .core-button {
+	height: 26px;
+	margin-top: 12px;
+	padding: 0 12px;
+	pointer-events: auto;
+}
+
 .algorithm-view-content {
 	position: relative;
 }

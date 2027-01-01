@@ -146,6 +146,8 @@ The algorithm view shows the code itself, as much of it as fits: all important c
 
 The arrows at the top right of a piece of important code move it up and down, also between the code of other files. The order is saved with the marks in `.nazar/view/algorithm.json`. AI changes outside of the important code stay next to the code around them. **Order by File** at the top goes back to the order of files and lines.
 
+**Recommend** at the top, or **Recommend Important Code** while nothing is there, has the AI look for the important algorithms: it gets the README, the names of the other documents (Markdown, reStructuredText, AsciiDoc, LaTeX) and the symbol map, and reads the documents and code it needs. It recommends at most ten places, each with a reason, in a list; only those you leave checked are added. Code that is marked already stays as it is, and pressing the button again recommends other code. This uses the model for code summaries (`aiAssist.summary.model`) and asks for one when none is chosen.
+
 In the editor, the star at the top right highlights the important code and opens a bar:
 
 - **Up and down** (`Alt+,` and `Alt+.`; with `Ctrl` on macOS) go through the important code of the file and then on to the next file.

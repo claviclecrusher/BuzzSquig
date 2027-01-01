@@ -411,7 +411,7 @@
           "type": "string",
           "default": "",
           "scope": "application",
-          "markdownDescription": "The model that writes one sentence about each function and class for the symbol map, as `connection:model`, such as `connector:connector-haiku`. Empty: none are written. [Choose a model…](command:aiAssist.selectSummaryModel) The summaries are written when you press **Update** below the chat's input box."
+          "markdownDescription": "The model that writes one sentence about each function and class for the symbol map, as `connection:model`, such as `connector:connector-haiku`. Empty: none are written. [Choose a model…](command:aiAssist.selectSummaryModel) The summaries are written when you press **Update** below the chat's input box. The same model recommends important code in the algorithm view."
         },
         "aiAssist.summary.autoUpdate": {
           "type": "boolean",
