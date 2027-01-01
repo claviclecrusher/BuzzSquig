@@ -5,6 +5,7 @@
 
 import { raceTimeout, RunOnceScheduler, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -24,6 +25,7 @@ import { getFileNamesMessage, IDialogService } from '../../../../platform/dialog
 import { FileChangesEvent, FileChangeType, FileOperation, FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
@@ -150,6 +152,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IDialogService private readonly _dialogService: IDialogService,
+		@INotificationService private readonly _notificationService: INotificationService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 	) {
 		super();
@@ -427,7 +430,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		await this._decide(uri, async file => {
 			await file.settled();
 			if (file.isNew.get()) {
-				await this._delete(uri);
+				try {
+					await this._delete(uri);
+				} catch (error) {
+					// For example in a folder without write permission. It goes on waiting.
+					this._notificationService.error(localize('notDeleted', "Could not reject {0}, because it could not be deleted: {1}", basename(uri), toErrorMessage(error)));
+					return;
+				}
 				this._untrack(uri);
 			} else {
 				await this._keepingSaved(uri, () => file.rejectAll());

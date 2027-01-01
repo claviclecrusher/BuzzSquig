@@ -22,6 +22,8 @@ import { FileSystemProviderErrorCode, createFileSystemProviderError, IFileServic
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
@@ -34,6 +36,7 @@ import { AiReviewService } from '../../browser/aiReviewService.js';
 /** Files behind a connection that can be down. */
 class RemoteFiles extends InMemoryFileSystemProvider {
 	isDown = false;
+	isReadonly = false;
 	onWrite: (() => void) | undefined;
 	/** What a write waits for. */
 	beforeWrite: Promise<void> | undefined;
@@ -63,6 +66,13 @@ class RemoteFiles extends InMemoryFileSystemProvider {
 		this.onWrite?.();
 		await this.beforeWrite;
 		return super.writeFile(...args);
+	}
+
+	override async delete(...args: Parameters<InMemoryFileSystemProvider['delete']>): Promise<void> {
+		if (this.isReadonly) {
+			throw createFileSystemProviderError('permission denied', FileSystemProviderErrorCode.NoPermissions);
+		}
+		return super.delete(...args);
 	}
 }
 
@@ -498,6 +508,26 @@ suite('AiReviewService', () => {
 			counts.push(waiting());
 		});
 		assert.deepStrictEqual(counts, [0, 1, 0]);
+	});
+
+	test('a created file that cannot be deleted goes on waiting, and the user is told', async () => {
+		const { files, instantiationService, inWindow } = setup();
+		const errors: string[] = [];
+		instantiationService.stub(INotificationService, new class extends TestNotificationService {
+			override error(error: string | Error) {
+				errors.push(String(error));
+				return super.error(error);
+			}
+		});
+		await inWindow(async service => {
+			await service.createFile(uri, text, 'AI');
+			files.isReadonly = true;
+			await service.rejectAll();
+			files.isReadonly = false;
+			const waiting = service.pendingFiles.get().length;
+			await service.rejectAll();
+			assert.deepStrictEqual({ errors, waiting, left: service.pendingFiles.get().length }, { errors: ['Could not reject file.txt, because it could not be deleted: permission denied'], waiting: 1, left: 0 });
+		});
 	});
 
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {
