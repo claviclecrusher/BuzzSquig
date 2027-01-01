@@ -206,6 +206,12 @@ test('An update tells of files whose names mean something else now', async () =>
 	});
 });
 
+test('a class that appears later is found by a file that imports it under another name', async () => {
+	const model = await mapOf({ 'a.ts': `import { Base as Parent } from './pkg/b';\nclass A extends Parent { }\n`, 'pkg/b.ts': '' });
+	model.update(await parse({ 'pkg/b.ts': 'export class Base { }\n' }));
+	assert.deepStrictEqual(relations(model), ['a.ts#A Parent pkg/b.ts#Base']);
+});
+
 test('Rust: a trait implemented in another file', async () => {
 	const model = await mapOf({ 'a.rs': 'struct A;', 'b.rs': 'trait T {}\nimpl T for A { fn f(&self) {} }' });
 	assert.deepStrictEqual({ relations: relations(model), parent: model.files.get('b.rs')[1].parent }, { relations: ['a.rs#A T b.rs#T'], parent: 'a.rs#A' });

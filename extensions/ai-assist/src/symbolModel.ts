@@ -476,7 +476,7 @@ export function isSameLanguage(path: string, other: string): boolean {
 }
 
 function usesAny(file: RawFile, names: ReadonlySet<string>): boolean {
-	return names.size > 0 && (Object.values(file.imports ?? {}).some(imported => names.has(lastPart(imported))) || file.symbols.some((symbol: RawSymbol) =>
+	return names.size > 0 && (Object.values(file.imports ?? {}).some(imported => names.has(lastPart(imported.slice(imported.indexOf('#') + 1)))) || file.symbols.some((symbol: RawSymbol) =>
 		(symbol.kind === 'class' && names.has(lastPart(symbol.name)))
 		|| symbol.bases?.some(base => names.has(lastPart(base)))
 		|| symbol.has?.some(entry => names.has(lastPart(entry.name)))
