@@ -13,6 +13,7 @@ import { ChatEntry, ChatStore, FileSnapshot } from './chatStore';
 import { BackgroundCommands, describeBackground } from './background';
 import { canRunCommands, describeShell } from './commands';
 import { DecisionLog, LoggedRequest } from './decisionLog';
+import { selectedLines } from './documents';
 import { Marks } from './marks';
 import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
 import { isRiskyCommand, Mode, toMode } from './modes';
@@ -345,6 +346,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.marks.clear();
 		await this.context.workspaceState.update(currentKey, chat);
 		await this.postState();
+		// The size is the one of the conversation that was left.
+		this.post({ type: 'usage', tokens: 0 });
 		if (run?.queue.length) {
 			this.giveBack(joinDrafts(run.queue.splice(0)));
 		}
@@ -402,15 +405,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (!editor || editor.selection.isEmpty) {
 			return;
 		}
-		const selection = editor.selection;
-		const endLine = selection.end.character === 0 && selection.end.line > selection.start.line ? selection.end.line - 1 : selection.end.line;
-		const range = new vscode.Range(selection.start.line, 0, endLine, editor.document.lineAt(endLine).text.length);
+		const range = selectedLines(editor);
 		await this.attach({
 			kind: 'lines',
 			// A cell has an address of its own.
 			path: this.tools.display(vscode.window.activeNotebookEditor?.notebook.uri ?? editor.document.uri),
-			startLine: selection.start.line + 1,
-			endLine: endLine + 1,
+			startLine: range.start.line + 1,
+			endLine: range.end.line + 1,
 			text: editor.document.getText(range),
 		});
 		await this.show();
@@ -618,10 +619,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (!this.useActiveFile || !editor || !vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
 			return undefined;
 		}
-		const selection = editor.selection;
-		const where = selection.isEmpty
-			? `cursor at line ${selection.active.line + 1}`
-			: `lines ${selection.start.line + 1}-${selection.end.line + 1} selected`;
+		const { start, end } = selectedLines(editor);
+		const where = editor.selection.isEmpty
+			? `cursor at line ${start.line + 1}`
+			: `lines ${start.line + 1}-${end.line + 1} selected`;
 		return `<editor file="${this.tools.display(editor.document.uri)}" language="${editor.document.languageId}">${where}</editor>`;
 	}
 

@@ -19,7 +19,7 @@ import type { SSHClient, SSHExecChannel } from './ssh/sshClient';
 import SSHConfiguration, { type HostConfiguration } from './ssh/sshConfig';
 import { getProxyJumpPort, resolveProxyJumps, spawnProxyCommand } from './ssh/proxy';
 import { getSendEnvVars } from './ssh/sendEnv';
-import { gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
+import { agentSocketOf, gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
 import { untildify, exists as fileExists } from './common/files';
 import { findRandomPort } from './common/ports';
 import { disposeAll } from './common/disposable';
@@ -91,7 +91,6 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
     private proxyConnections: SSHConnection[] = [];
     private sshConnection: SSHClient | undefined;
-    private sshAgentSock: string | undefined;
     private proxyCommandProcess: cp.ChildProcessWithoutNullStreams | undefined;
     private agentForwardSession: SSHExecChannel | undefined;
     /** Opens a connection to a node of the Slurm cluster through the host. */
@@ -291,46 +290,51 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             return this.connectNative(destination, settings, connectTimeout, inputs);
         }
 
-        const valuesToInterpolate = {
-            '%': '%',
-            'd': os.homedir(),
-            'h': sshHostName,
-            'i': os.userInfo().uid.toString(),
-            'k': sshHostConfig['HostKeyAlias'] || destination.hostname,
-            'L': os.hostname(),
-            'l': os.hostname(),
-            'n': destination.hostname,
-            'p': sshPort.toString(),
-            'r': sshUser,
-            'u': os.userInfo().username || '',
+        // Each host on the way has its own: `name` is the one it has in the configuration.
+        const interpolatorFor = (name: string, { hostname, port, user }: ConnectionTarget, config: HostConfiguration) => {
+            const values = {
+                '%': '%',
+                'd': os.homedir(),
+                'h': hostname,
+                'i': os.userInfo().uid.toString(),
+                'k': config['HostKeyAlias'] || name,
+                'L': os.hostname(),
+                'l': os.hostname(),
+                'n': name,
+                'p': port.toString(),
+                'r': user,
+                'u': os.userInfo().username || '',
+            };
+            return (value: string) => SSHConfiguration.interpolatePath(value, values);
         };
-        const interpolatePath = (value: string) => SSHConfiguration.interpolate(value, valuesToInterpolate);
-
-        const identityAgent = sshHostConfig['IdentityAgent'] ? interpolatePath(sshHostConfig['IdentityAgent']) : undefined;
-        this.sshAgentSock = identityAgent || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
-        this.sshAgentSock = this.sshAgentSock ? untildify(this.sshAgentSock) : undefined;
         // Like OpenSSH: without an agent there is nothing to forward, and the connection works all the same.
-        const agentToForward = (config: HostConfiguration) => enableAgentForwarding && this.sshAgentSock && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes'
-            ? new ssh2.OpenSSHAgent(this.sshAgentSock)
+        const agentToForward = (config: HostConfiguration, socket: string | undefined) => enableAgentForwarding && socket && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes'
+            ? new ssh2.OpenSSHAgent(socket)
             : undefined;
 
         let proxyStream: ssh2.ClientChannel | stream.Duplex | undefined;
 
-        const preferredAuthentications = sshHostConfig['PreferredAuthentications'] ? sshHostConfig['PreferredAuthentications'].split(',').map(s => s.trim()) : ['publickey', 'password', 'keyboard-interactive'];
-
         // A node mostly has the users of its host, so the password of the host is tried there for the same user before asking
-        let hostLogin: { readonly user: string; readonly password: string } | undefined;
+        let hostLogin: { readonly user: string; readonly password: string; readonly interpolate: (value: string) => string } | undefined;
 
         // To the host itself, or to one on the way to it, through what was opened before it. Or to one of its nodes.
         const createConnection = async (name: string, { hostname, port, user }: ConnectionTarget, config: HostConfiguration, isNode = false, sock = proxyStream) => {
-            const identityFiles = config['IdentityFile']?.map(file => untildify(interpolatePath(file))) ?? [];
+            // A node is logged in to like its host, so with the same keys.
+            const interpolate = isNode && hostLogin ? hostLogin.interpolate : interpolatorFor(name, { hostname, port, user }, config);
+            const agentSocket = agentSocketOf(config['IdentityAgent'], interpolate);
+            const preferredAuthentications = config['PreferredAuthentications']?.split(',').map(s => s.trim()) ?? ['publickey', 'password', 'keyboard-interactive'];
+            const identityFiles = config['IdentityFile']?.map(file => untildify(interpolate(file))) ?? [];
             const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
-            const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
-            const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, preferredAuthentications, isNode && hostLogin?.user === user ? hostLogin.password : undefined);
+            const identityKeys = await gatherIdentityFiles(identityFiles, agentSocket, identitiesOnly, this.logger);
+            const authHandler = this.getSSHAuthHandler(user, hostname, port, identityKeys, agentSocket, preferredAuthentications, isNode && hostLogin?.user === user ? hostLogin.password : undefined);
             if (!isNode) {
-                hostLogin = { user, password: passwordKey(user, hostname, port) };
+                hostLogin = { user, password: passwordKey(user, hostname, port), interpolate };
             }
-            const agent = agentToForward(config);
+            const agent = agentToForward(config, agentSocket);
+            const knownHostsConfig: KnownHostsFilesConfig = {
+                ...config,
+                UserKnownHostsFile: config['UserKnownHostsFile'] && [config['UserKnownHostsFile']].flat().map(interpolatorFor(name, { hostname, port, user }, config)),
+            };
             return new SSHConnection({
                 host: !sock ? hostname : undefined,
                 port: !sock ? port : undefined,
@@ -342,7 +346,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 strictVendor: false,
                 agentForward: !!agent,
                 agent,
-                hostVerifier: this.createHostVerifier(name, hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
+                hostVerifier: this.createHostVerifier(name, hostname, port, knownHostsConfig, verifyUnknownHosts, verifyKnownHosts),
                 authHandler: (methodsLeft, partialSuccess, callback) => (authHandler(methodsLeft, partialSuccess, callback), undefined)
             });
         };
@@ -401,7 +405,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
-        if (agentToForward(sshHostConfig)) {
+        if (agentToForward(sshHostConfig, agentSocketOf(sshHostConfig['IdentityAgent'], interpolatorFor(destination.hostname, this.target, sshHostConfig)))) {
             // The agent-forwarding socket sshd creates is scoped to the ssh channel that
             // requested it and is torn down as soon as that channel closes. The server
             // install/start script runs on its own short-lived exec channel, so any
@@ -450,7 +454,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
             const marker = crypto.randomBytes(12).toString('hex');
             const connection: NativeSshConnectionOptions = {
-                authorityKey: destination.hostname,
+                // Another user or port is another connection
+                authorityKey: encodeURIComponent(destination.toString()),
                 sshExecutable,
                 sshArgs,
                 scpExecutable,
@@ -838,7 +843,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         }
     }
 
-    private getSSHAuthHandler(sshUser: string, sshHostName: string, sshPort: number, identityKeys: SSHKey[], preferredAuthentications: string[], likePassword?: string) {
+    private getSSHAuthHandler(sshUser: string, sshHostName: string, sshPort: number, identityKeys: SSHKey[], agentSocket: string | undefined, preferredAuthentications: string[], likePassword?: string) {
         let passwordRetryCount = PASSWORD_RETRY_COUNT;
         let keyboardRetryCount = PASSWORD_RETRY_COUNT;
         identityKeys = identityKeys.slice();
@@ -871,7 +876,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                                 override getIdentities(callback: (err: Error | undefined, publicKeys?: ParsedKey[]) => void): void {
                                     callback(undefined, [parsedKey]);
                                 }
-                            }(this.sshAgentSock!)
+                            }(agentSocket!)
                         });
                     }
                     if (identityKey.isPrivate) {

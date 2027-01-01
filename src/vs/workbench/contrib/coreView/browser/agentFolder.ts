@@ -53,10 +53,11 @@ export async function hasLink(folder: URI, path: string, fileService: IFileServi
 
 /** Until the end of December 2026 the marks were in `.nazar/core.json`. Moves them, unless there are newer ones. */
 export async function moveMarks(folder: URI, fileService: IFileService): Promise<void> {
-	const from = joinPath(folder, '.nazar/core.json');
+	const oldPath = '.nazar/core.json';
+	const from = joinPath(folder, oldPath);
 	const to = joinPath(folder, coreMarksPath);
 	const text = await fileService.readFile(from).then(content => content.value.toString(), () => undefined);
-	if (text !== undefined && isMarksFile(text) && !await fileService.exists(to)) {
+	if (text !== undefined && isMarksFile(text) && !await fileService.exists(to) && !await hasLink(folder, oldPath, fileService) && !await hasLink(folder, coreMarksPath, fileService)) {
 		await fileService.move(from, to);
 	}
 }

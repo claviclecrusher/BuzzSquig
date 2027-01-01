@@ -10,6 +10,7 @@ import { runLocation } from './runLocation';
 import { BackgroundCommands, describeBackground } from './background';
 import { runCommand } from './commands';
 import { Action } from './decisionLog';
+import { editorGlobs, literalGlob, splitGlobs } from './globs';
 import { Mark, Marks } from './marks';
 import { ToolInput, ToolOutcome } from './model';
 import { planName, tempPath } from './modes';
@@ -89,12 +90,19 @@ const maxListed = 500;
 const maxNamedProjects = 50;
 const maxHits = 200;
 const maxHitsInFile = 20;
+/** How many files are looked at for being ignored: more than the ones in question, whose names can fit others. */
+const maxFound = 5000;
+const maxGlobLength = 2000;
+/** Longest text of a line with a match. */
+const maxHitLength = 300;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
 const ignored = ['**/node_modules/**', '**/.git/**', '**/.hg/**', '**/.svn/**', '**/.venv/**', '**/__pycache__/**', '**/.nazar/symbols/**', '**/.nazar/view/**'];
 const useIgnoreFiles = { local: true, parent: true, global: true };
 
 /** Longest output of a background command in one look. */
 const maxOutputLength = 30_000;
+/** What the model is told about a file in which there is no text to find, such as a new `__init__.py`. */
+const emptyFile = 'The file exists and is empty. Fill it by propose_edit with an empty find.';
 /** What a background command gets to fail at once, for example over a missing file. */
 const firstLookSeconds = 4;
 
@@ -102,6 +110,13 @@ const firstLookSeconds = 4;
 function reasonOf(input: ToolInput): string | undefined {
 	const reason = typeof input.reason === 'string' ? input.reason.replace(/\s+/g, ' ').trim() : '';
 	return reason || undefined;
+}
+
+/** The part of a line around the match at `start`, for a line that is too long to show. */
+function excerpt(line: string, start: number): string {
+	const from = start > maxHitLength / 2 && line.length > maxHitLength ? start - maxHitLength / 3 : 0;
+	const text = line.slice(from, from + maxHitLength).trim();
+	return `${from ? '…' : ''}${text}${from + maxHitLength < line.length ? '…' : ''}`;
 }
 
 /** The workspace as the tools see it. */
@@ -143,7 +158,7 @@ export class WorkspaceTools {
 		}
 		if (path.posix.isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)) {
 			// On the side of a remote connection where the files are not, they have an address of another kind.
-			const uri = folders[0].uri.with({ path: vscode.Uri.file(raw).path });
+			const uri = folders[0].uri.with({ path: vscode.Uri.file(path.posix.normalize(raw)).path });
 			if (!vscode.workspace.getWorkspaceFolder(uri)) {
 				throw new Error('The path is outside the workspace.');
 			}
@@ -284,24 +299,58 @@ export class WorkspaceTools {
 		}
 	}
 
+	/** The files the model means by a glob, which may start with the name or the path of a workspace folder. */
+	private patterns(given: string, isAnywhere: boolean): vscode.GlobPattern[] {
+		return editorGlobs(given, isAnywhere).flatMap((glob): vscode.GlobPattern[] => {
+			for (const folder of this.folders) {
+				for (const start of [folder.uri.path.replace(/^\/+/, ''), ...(this.folders.length > 1 ? [folder.name] : [])]) {
+					if (glob.startsWith(`${start}/`)) {
+						return [new vscode.RelativePattern(folder, glob.slice(start.length + 1))];
+					}
+				}
+			}
+			return [glob];
+		});
+	}
+
 	/** The files that match one of `patterns`. */
-	async files(patterns: string[], max: number, token?: vscode.CancellationToken, scope?: Scope): Promise<vscode.Uri[]> {
+	async files(patterns: vscode.GlobPattern[], max: number, token?: vscode.CancellationToken, scope?: Scope): Promise<vscode.Uri[]> {
 		const found = await vscode.workspace.findFiles2(patterns, { exclude: this.excluded(scope), useIgnoreFiles, maxResults: max }, token);
 		return scope ? found.filter(uri => scope.contains(uri)) : found;
+	}
+
+	/** Those of `uris` that the project does not ignore: a search in a folder or for a kind of file finds ignored ones, too. */
+	private async withoutIgnored(uris: readonly vscode.Uri[], token: vscode.CancellationToken): Promise<Set<string>> {
+		const patterns = this.folders.flatMap(folder => {
+			// The editor does not take a glob that is too long.
+			const groups: string[][] = [];
+			let length = maxGlobLength;
+			for (const uri of uris.filter(uri => vscode.workspace.getWorkspaceFolder(uri)?.index === folder.index)) {
+				const path = uri.path.slice(folder.uri.path.length).replace(/^\//, '').replace(/[*{}[\],]/g, '?');
+				if (length + path.length > maxGlobLength) {
+					groups.push([]);
+					length = 0;
+				}
+				groups[groups.length - 1].push(path);
+				length += path.length + 1;
+			}
+			return groups.map(paths => new vscode.RelativePattern(folder, paths.length > 1 ? `{${paths.join(',')}}` : paths[0]));
+		});
+		return new Set((await this.files(patterns, maxFound, token)).map(String));
 	}
 
 	/** What is not searched: other projects are left out from the start, so that they do not use up the limit. */
 	private excluded(scope: Scope | undefined): vscode.GlobPattern[] {
 		return [...ignored, ...(scope?.others ?? []).filter(other => !scope!.touches(other)).map(other => {
 			const folder = vscode.workspace.getWorkspaceFolder(other)!;
-			const path = other.path.slice(folder.uri.path.length).replace(/^\//, '').replace(/[*?{}[\]]/g, '[$&]');
+			const path = literalGlob(other.path.slice(folder.uri.path.length).replace(/^\//, ''));
 			return new vscode.RelativePattern(folder, path ? `${path}/**` : '**');
 		})];
 	}
 
 	private async listFiles(input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome> {
 		const pattern = typeof input.pattern === 'string' && input.pattern.trim() ? input.pattern.trim() : '**/*';
-		const found = await this.files([pattern], maxListed + 1, token, scope);
+		const found = await this.files(this.patterns(pattern, false), maxListed + 1, token, scope);
 		if (!found.length) {
 			return { ok: true, text: 'No files match.' };
 		}
@@ -316,9 +365,14 @@ export class WorkspaceTools {
 		const document = await openCurrent(uri);
 		const total = document.lineCount;
 		const first = Math.max(1, Number(input.start_line ?? 1));
-		const asked = Math.min(total, Number(input.end_line ?? total));
+		const end = Number(input.end_line ?? total);
+		// Some models write -1 for the end of the file.
+		const asked = end < 1 ? total : Math.min(total, end);
 		if (first > total) {
 			return { ok: false, text: `The file has only ${total} lines.` };
+		}
+		if (asked < first) {
+			return { ok: false, text: 'end_line is before start_line.' };
 		}
 		const last = Math.min(asked, first + maxReadLines - 1);
 		const { text, lastLine, cutLines } = numberedLines(document.getText(), first, last, maxReadLength, maxLineLength);
@@ -361,40 +415,44 @@ export class WorkspaceTools {
 		if (!query) {
 			return { ok: false, text: 'The query is empty.' };
 		}
-		const include = typeof input.include === 'string' && input.include.trim() ? [input.include.trim()] : undefined;
+		const include = typeof input.include === 'string' && input.include.trim() ? splitGlobs(input.include).flatMap(glob => this.patterns(glob, true)) : undefined;
 		const response = vscode.workspace.findTextInFiles2(
 			{ pattern: query, isRegExp: !!input.is_regex, isCaseSensitive: /[A-Z]/.test(input.is_regex ? query.replace(/\\./g, '') : query) },
 			// More than is shown: one file can have most of the matches.
-			{ include, exclude: this.excluded(scope), useIgnoreFiles, maxResults: maxHits * 10, previewOptions: { charsPerLine: 300 } },
+			{ include, exclude: this.excluded(scope), useIgnoreFiles, maxResults: maxHits * 10, previewOptions: { charsPerLine: maxHitLength } },
 			token,
 		);
-		const files = new Map<string, Map<number, string>>();
+		const files = new Map<string, { readonly uri: vscode.Uri; readonly lines: Map<number, string> }>();
 		for await (const result of response.results) {
 			if (result instanceof vscode.TextSearchMatch2 && scope.contains(result.uri)) {
 				const name = this.display(result.uri);
-				const lines = files.get(name) ?? new Map<number, string>();
-				files.set(name, lines);
-				lines.set(result.ranges[0].sourceRange.start.line + 1, result.previewText.split(/\r?\n/)[0].trim().slice(0, 300));
+				const file = files.get(name) ?? { uri: result.uri, lines: new Map<number, string>() };
+				files.set(name, file);
+				file.lines.set(result.ranges[0].sourceRange.start.line + 1, excerpt(result.previewText.split(/\r?\n/)[0], result.ranges[0].previewRange.start.character));
 			}
 		}
 		const complete = await response.complete;
 
 		const hits: string[] = [];
-		let shortened = false;
-		for (const [name, lines] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
-			const sorted = [...lines].sort(([a], [b]) => a - b);
-			hits.push(...sorted.slice(0, maxHitsInFile).map(([line, text]) => `${name}:${line}: ${text}`));
-			if (sorted.length > maxHitsInFile) {
-				hits.push(`${name}: … and ${sorted.length - maxHitsInFile} more lines`);
-			}
-			if (hits.length > maxHits) {
-				hits.length = maxHits;
-				shortened = true;
-				break;
+		const sortedFiles = [...files].sort(([a], [b]) => a.localeCompare(b));
+		for (let i = 0; i < sortedFiles.length && hits.length <= maxHits; i += maxHits) {
+			const some = sortedFiles.slice(i, i + maxHits);
+			const wanted = include && await this.withoutIgnored(some.map(([, { uri }]) => uri), token);
+			for (const [name, { lines }] of some.filter(([, { uri }]) => !wanted || wanted.has(uri.toString()))) {
+				const sorted = [...lines].sort(([a], [b]) => a - b);
+				hits.push(...sorted.slice(0, maxHitsInFile).map(([line, text]) => `${name}:${line}: ${text}`));
+				if (sorted.length > maxHitsInFile) {
+					hits.push(`${name}: … and ${sorted.length - maxHitsInFile} more lines`);
+				}
 			}
 		}
+		const shortened = hits.length > maxHits;
+		hits.splice(maxHits);
+		if (!files.size && include && !(await this.files(include, 1, token, scope)).length) {
+			return { ok: true, text: `No matches: there is no file to search for include ${input.include}. Paths start at the workspace folder.` };
+		}
 		const note = shortened || complete?.limitHit ? '\n(There are more matches. Narrow the query or the include glob.)' : '';
-		return { ok: true, text: hits.length ? hits.join('\n') + note : 'No matches.' };
+		return { ok: true, text: (hits.join('\n') || 'No matches.') + note };
 	}
 
 	/** When a tool last changed a file. */
@@ -428,7 +486,7 @@ export class WorkspaceTools {
 		const lines: string[] = [];
 		let more = 0;
 		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
-			if (only ? uri.toString() !== only : !vscode.workspace.getWorkspaceFolder(uri) || !scope.contains(uri)) {
+			if (only ? uri.toString() !== only && !uri.toString().startsWith(`${only}/`) : !vscode.workspace.getWorkspaceFolder(uri) || !scope.contains(uri)) {
 				continue;
 			}
 			for (const diagnostic of diagnostics) {
@@ -497,8 +555,8 @@ export class WorkspaceTools {
 		const document = await openCurrent(uri);
 		const look = () => {
 			const text = document.getText();
-			if (!find && !text.trim()) {
-				return { offset: 0, length: text.length };
+			if (!text) {
+				return find ? emptyFile : { offset: 0, length: 0 };
 			}
 			const found = findUnique(text, find);
 			switch (found.kind) {
@@ -524,19 +582,13 @@ export class WorkspaceTools {
 		if (isNotebook(uri)) {
 			return notebookRefusal;
 		}
-		let exists = false;
 		try {
-			await vscode.workspace.fs.stat(uri);
-			exists = true;
+			const { size, type } = await vscode.workspace.fs.stat(uri);
+			return { ok: false, text: size || type & vscode.FileType.Directory ? 'The file exists. Change it with propose_edit.' : emptyFile };
 		} catch {
 			// Not there: it can be created.
 		}
 		const content = String(input.content);
-		if (exists) {
-			// A file without text, such as most __init__.py, has nothing that propose_edit could find.
-			const isEmpty = !(await openCurrent(uri)).getText().trim();
-			return isEmpty ? this.proposeEdit({ ...input, find: '', replace: content }, call) : { ok: false, text: 'The file exists. Change it with propose_edit.' };
-		}
 		return this.change(uri, content, input, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)),
 			() => `Created ${this.display(uri)}. It waits for the user to accept or reject it.`);
 	}

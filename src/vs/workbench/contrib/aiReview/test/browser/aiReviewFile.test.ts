@@ -215,6 +215,25 @@ suite('AiReviewFile', () => {
 		assert.deepStrictEqual(results, ['a\nOLD\n# b', 'a\nOLD\nmine\nb', 'a\nOLD\nmine\nb', 'OLD\nmine b', 'a mine\nOLD', 'a\nmine\nOLD', 'a\r\nOLD\r\n# b']);
 	});
 
+	test('lines that the user deletes next to a change are no part of it', async () => {
+		const results: string[] = [];
+		for (const [text, range] of [
+			['a\nmine\nOLD\nb', new Range(2, 1, 3, 1)], ['mine\n\nOLD\nb', new Range(1, 1, 3, 1)], ['a\nOLD\nmine\nb', new Range(3, 1, 4, 1)], ['a\r\nmine\r\nOLD\r\nb', new Range(2, 1, 3, 1)],
+			// This joins the line with the one above it.
+			['mine\nOLD\nb', new Range(1, 3, 2, 1)],
+		] as const) {
+			const { file, model } = create(text);
+			await aiEdit(file, 'OLD', 'NEW');
+			model.pushEditOperations(null, [{ range, text: '' }], () => null);
+			await file.settled();
+			const waiting = changes(file);
+			file.rejectAll();
+			await file.settled();
+			results.push(...waiting, model.getValue());
+		}
+		assert.deepStrictEqual(results, ['OLD -> NEW', 'a\nOLD\nb', 'OLD -> NEW', 'OLD\nb', 'OLD -> NEW', 'a\nOLD\nb', 'OLD -> NEW', 'a\r\nOLD\r\nb', 'mine|OLD -> miNEW', 'mine\nOLD\nb']);
+	});
+
 	test('what the user types in an empty line of a change is not joined with a line of the original', async () => {
 		const results: string[] = [];
 		for (const [replace, line] of [['new\n', 3], ['\nnew', 2]] as const) {

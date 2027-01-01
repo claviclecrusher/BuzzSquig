@@ -203,6 +203,10 @@ export function isCancellation(err: unknown): boolean {
 
 /** The models an OpenAI-compatible server reports. */
 export async function listModels(baseUrl: string, key: string | undefined): Promise<ServerModel[]> {
+	if (!baseUrl) {
+		// The client would take the one of OpenAI, and send the key there.
+		throw new Error(vscode.l10n.t("There is no address in the settings."));
+	}
 	const client = new OpenAI({ apiKey: key || 'local', baseURL: baseUrl, timeout: 3000, maxRetries: 0 });
 	const out: ServerModel[] = [];
 	for await (const model of client.models.list()) {
@@ -507,7 +511,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 		}, { signal });
 		let content = '';
 		let finish: string | null = null;
-		const calls: { id: string; name: string; arguments: string }[] = [];
+		const calls: { readonly index: number | undefined; id: string; name: string; arguments: string }[] = [];
 		for await (const chunk of stream) {
 			if (chunk.usage) {
 				request.onUsage((chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0));
@@ -525,20 +529,25 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 				request.onText(piece);
 			}
 			for (const call of delta?.tool_calls ?? []) {
-				const slot = (calls[call.index] ??= { id: '', name: '', arguments: '' });
-				slot.id = call.id ?? slot.id;
-				slot.name += call.function?.name ?? '';
+				// Some local servers give every call the same index, or none. Then another id starts another call.
+				const index: number | undefined = call.index;
+				let slot = calls.findLast(other => other.index === index);
+				if (!slot || (call.id && slot.id && call.id !== slot.id)) {
+					slot = { index, id: '', name: '', arguments: '' };
+					calls.push(slot);
+				}
+				slot.id = call.id || slot.id;
+				slot.name = call.function?.name || slot.name;
 				slot.arguments += call.function?.arguments ?? '';
 			}
 		}
-		const list = calls.filter(call => call !== undefined);
 		messages.push({
 			role: 'assistant',
 			// The Connector goes on with a session only when it gets its answer back as it keeps it.
 			content: request.pick.provider === 'connector' ? content.trim() : content,
-			...(list.length ? { tool_calls: list.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
+			...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
 		});
-		if (!list.length || finish === 'length') {
+		if (!calls.length || finish === 'length') {
 			if (finish === 'length') {
 				request.onNotice(vscode.l10n.t("The answer was cut off at the length limit."));
 			}
@@ -548,7 +557,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			request.onNotice(vscode.l10n.t("Stopped after {0} rounds of lookups and edits.", request.maxRounds));
 			break;
 		}
-		for (const call of list) {
+		for (const call of calls) {
 			let input: unknown;
 			let outcome: ToolOutcome;
 			try {

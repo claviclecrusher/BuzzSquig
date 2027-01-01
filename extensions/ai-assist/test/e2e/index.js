@@ -182,12 +182,18 @@ function lastResults(requests) {
 }
 
 async function lookingAround() {
+	// The first line with its line break: the cursor is in the second one then.
+	await vscode.window.showTextDocument(file('src/app.js'), { selection: new vscode.Range(0, 0, 1, 0) });
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Look around', 'ask');
+	assert.ok(JSON.stringify((await log('/log/claude'))[0].messages).includes('lines 1-1 selected</editor>'));
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',
+		// Not in `generated`, which the project ignores.
+		'src/app.js:1: function greet(name) {',
 		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', '.vscode/settings.json', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
+		'Tool failed: The path is outside the workspace.',
 		'Tool failed: The path is outside the workspace.',
 	]);
 }
@@ -395,6 +401,7 @@ async function changedMeanwhile() {
 	await typed.done;
 
 	await vscode.workspace.fs.writeFile(file('formatted.txt'), new TextEncoder().encode('one\ntwo\n'));
+	await vscode.workspace.fs.writeFile(file('format.js'), new TextEncoder().encode(`require('fs').writeFileSync('formatted.txt', 'one\\ntwo formatted\\n');`));
 	const formatted = await vscode.window.showTextDocument(file('formatted.txt'));
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Format and edit', 'auto');
@@ -409,6 +416,25 @@ async function changedMeanwhile() {
 	await document.save();
 	await vscode.workspace.fs.delete(file('.vscode/typed.txt'));
 	await vscode.workspace.fs.delete(file('formatted.txt'));
+	await vscode.workspace.fs.delete(file('format.js'));
+}
+
+/** There is no text to find in it, and it cannot be created either. */
+async function emptyFile() {
+	await vscode.workspace.fs.writeFile(file('empty.py'), new Uint8Array());
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Fill the empty file', 'edit');
+	const results = lastResults(await log('/log/claude'));
+	const filled = await onDisk('empty.py');
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const hint = 'The file exists and is empty. Fill it by propose_edit with an empty find.';
+	assert.deepStrictEqual({ results, filled, rejected: await onDisk('empty.py') }, {
+		results: [hint, hint, 'Applied to empty.py (now lines 1-2). It waits for the user to accept or reject it.'],
+		// An empty file has the line ends of the system
+		filled: process.platform === 'win32' ? 'a = 1\r\n' : 'a = 1\n',
+		rejected: '',
+	});
+	await vscode.workspace.fs.delete(file('empty.py'));
 }
 
 async function messageWhileWorking() {
@@ -667,23 +693,6 @@ async function unsavedFile() {
 }
 
 /** A file without text, such as most __init__.py, has nothing that an edit could replace. */
-async function emptyFiles() {
-	const files = ['empty1.txt', 'empty2.txt'];
-	await Promise.all(files.map(name => vscode.workspace.fs.writeFile(file(name), new Uint8Array())));
-	await vscode.commands.executeCommand('aiAssist.newChat');
-	await vscode.commands.executeCommand('aiAssist.ask', 'Fill the empty files', 'edit', 'claude:claude-opus-5-6');
-	const results = lastResults(await log('/log/claude'));
-	const filled = await Promise.all(files.map(onDisk));
-	await vscode.commands.executeCommand('aiReview.rejectAll');
-	const rejected = await Promise.all(files.map(onDisk));
-	await Promise.all(files.map(name => vscode.workspace.fs.delete(file(name))));
-	assert.deepStrictEqual({ results, filled, rejected }, {
-		results: ['Applied to empty1.txt (now lines 1-2). It waits for the user to accept or reject it.', 'Applied to empty2.txt (now lines 1-2). It waits for the user to accept or reject it.', 'The file exists. Change it with propose_edit.'],
-		filled: ['one\n', 'two\n'],
-		rejected: ['', ''],
-	});
-}
-
 async function askMode() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', 'ask', 'claude:claude-opus-5-6');
@@ -930,7 +939,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, emptyFiles, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, emptyFile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

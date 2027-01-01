@@ -407,11 +407,11 @@ export class RemoteMerge {
 	async diffs(): Promise<{ readonly mine: string; readonly remote: string }> {
 		const { session, base, head, mine, theirs, entries } = this.current();
 		if (session.kind === 'remote' || session.kind === 'merge') {
-			const [own, other] = await Promise.all([session.kind === 'remote' ? mine : head, theirs].map(tree => this.git(['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', base, tree])));
+			const [own, other] = await Promise.all([session.kind === 'remote' ? mine : head, theirs].map(tree => this.git(['-c', 'core.quotePath=false', 'diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', base, tree])));
 			return { mine: own.toString('utf8'), remote: other.toString('utf8') };
 		}
 		const against = async (stage: 2 | 3) => (await inParallel(entries.filter(({ mine, remote }) => mine && remote), ({ path: file }) =>
-			this.git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${file}`, `:${stage}:${file}`], { codes: [0, 1, 128] }))).join('\n');
+			this.git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${file}`, `:${stage}:${file}`], { codes: [0, 1, 128] }))).join('\n');
 		const [second, third] = await Promise.all([against(2), against(3)]);
 		return session.kind === 'other' ? { mine: second, remote: third } : { mine: third, remote: second };
 	}
@@ -430,11 +430,15 @@ export class RemoteMerge {
 		return splitZero(await this.git(['ls-tree', '-r', '-z', '--name-only', this.current().preview]));
 	}
 
-	async previewSearch(query: string, isRegex: boolean, isCaseSensitive: boolean, include: string | undefined): Promise<string> {
+	/** The lines of the merged project that have `query`, as path:line:text. */
+	async previewSearch(query: string, isRegex: boolean, isCaseSensitive: boolean): Promise<string> {
 		const { preview } = this.current();
-		const output = await this.git(['grep', '-n', '-I', '--no-color', ...(isCaseSensitive ? [] : ['-i']), isRegex ? '-E' : '-F', '-e', query, preview, ...(include ? ['--', `:(glob)${include}`] : [])], { codes: [0, 1] });
+		const search = (kind: string) => this.git(['-c', 'core.quotePath=false', 'grep', '-n', '-I', '--no-color', ...(isCaseSensitive ? [] : ['-i']), kind, '-e', query, preview], { codes: [0, 1] });
+		// Only the expressions of Perl know `\d`, which the others take for a d. Some git are made without them.
+		const output = isRegex ? await search('-P').catch(() => search('-E')) : await search('-F');
 		return output.toString('utf8').split('\n').map(line => line.startsWith(`${preview}:`) ? line.slice(preview.length + 1) : line).join('\n').trim();
 	}
+
 
 	async blobText(oid: string): Promise<string | undefined> {
 		if (!/^[0-9a-f]{40,64}$/.test(oid)) {

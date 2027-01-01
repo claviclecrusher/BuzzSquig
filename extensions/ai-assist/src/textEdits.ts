@@ -31,7 +31,7 @@ export function findUnique(text: string, needle: string): FindResult {
 		}
 		return { kind: 'ambiguous', count };
 	}
-	if (text.includes('\r\n') && !needle.includes('\r\n')) {
+	if (text.includes('\r\n') && needle.includes('\n') && !needle.includes('\r\n')) {
 		// The model writes \n; the file uses \r\n.
 		return findUnique(text, needle.replace(/\n/g, '\r\n'));
 	}
@@ -119,12 +119,71 @@ export function keepEnds(text: string, max: number): string {
 	return `${text.slice(0, start)}\n[… ${text.length - max} characters left out …]\n${text.slice(-end)}`;
 }
 
+const escapes = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+/** What goes back to earlier lines, or moves in a line. Several progress bars below each other do that. */
+const moves = /\x1b\[\d*[A-GJ]|\x08/;
+
 /** The text a terminal would show for `output`: without colours and with overwritten lines (progress bars) in their last state. */
 export function plainOutput(output: string): string {
+	if (moves.test(output)) {
+		return movedOutput(output);
+	}
 	return output
-		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
+		.replace(escapes, '')
 		.replace(/\r+\n/g, '\n')
+		// A line that returns to its start shows until something is written over it.
+		.replace(/\r+$/, '')
 		.replace(/^.*\r(?!\n)/gm, '');
+}
+
+/** `plainOutput` for an output that moves the cursor. */
+function movedOutput(output: string): string {
+	const lines = [''];
+	let row = 0;
+	let column = 0;
+	/** After a return to the start: what is written next takes the place of the whole line. */
+	let isReturned = false;
+	const moveTo = (toRow: number, toColumn: number) => {
+		row = Math.max(0, toRow);
+		column = Math.max(0, toColumn);
+		isReturned = false;
+		while (lines.length <= row) {
+			lines.push('');
+		}
+	};
+	for (const { 0: part, groups } of output.matchAll(/\x1b\[(?<count>\d*)(?<move>[A-GJK])|(?<escape>\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])|[\r\n\x08]|[^\r\n\x08\x1b]+|\x1b/g)) {
+		// No screen is larger.
+		const count = Math.min(1000, Number(groups!.count) || 1);
+		switch (groups!.move ?? part) {
+			case '\n': moveTo(row + 1, 0); break;
+			case '\r': column = 0; isReturned = true; break;
+			case '\x08':
+			case 'D': moveTo(row, column - (groups!.move ? count : 1)); break;
+			case 'A': moveTo(row - count, column); break;
+			case 'B': moveTo(row + count, column); break;
+			case 'C': moveTo(row, column + count); break;
+			case 'E': moveTo(row + count, 0); break;
+			case 'F': moveTo(row - count, 0); break;
+			case 'G': moveTo(row, count - 1); break;
+			case 'J':
+				// Not the whole screen: what came before is still a part of the output.
+				if (!Number(groups!.count)) {
+					lines.length = row + 1;
+					lines[row] = lines[row].slice(0, column);
+				}
+				break;
+			case 'K':
+				lines[row] = groups!.count === '1' ? ' '.repeat(column) + lines[row].slice(column) : groups!.count === '2' ? '' : lines[row].slice(0, column);
+				break;
+			default:
+				if (!groups!.escape && part !== '\x1b') {
+					lines[row] = isReturned ? part : lines[row].slice(0, column).padEnd(column) + part + lines[row].slice(column + part.length);
+					column += part.length;
+					isReturned = false;
+				}
+		}
+	}
+	return lines.join('\n');
 }
 
 /**
@@ -140,8 +199,7 @@ export function isSettingsPath(relative: string): boolean {
 /** The last `count` lines of `output`, as a terminal would show them. `isCut` tells that it starts in the middle. */
 export function lastLines(output: string, count: number, isCut = false): string {
 	const text = isCut ? output.slice(output.search(/[\r\n]/) + 1) : output;
-	// A progress bar that returns to the start of its line shows until something is written over it.
-	const lines = plainOutput(text.replace(/\r+$/, '')).trimEnd().split('\n');
+	const lines = plainOutput(text).trimEnd().split('\n');
 	return lines.slice(-count).join('\n');
 }
 
@@ -151,6 +209,19 @@ export function duration(milliseconds: number): string {
 	const units: [number, string][] = [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'], [Math.floor(seconds / 60) % 60, 'm'], [seconds % 60, 's']];
 	const first = units.findIndex(([value]) => value);
 	return first < 0 ? '0s' : units.slice(first, first + 2).filter(([value]) => value).map(([value, unit]) => `${value}${unit}`).join(' ');
+}
+
+/** Whether a bracket is opened in `text` and not closed. */
+function opensBracket(text: string): boolean {
+	let open = 0;
+	for (const char of text) {
+		if ('([{'.includes(char)) {
+			open++;
+		} else if (')]}'.includes(char)) {
+			open = Math.max(0, open - 1);
+		}
+	}
+	return open > 0;
 }
 
 /**
@@ -163,8 +234,8 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	if (fence?.groups) {
 		text = fence.groups.body;
 	}
-	// Models like to start with the line they were given.
-	if (linePrefix.trim() && text.startsWith(linePrefix)) {
+	// Models like to start with the line they were given, also when it is only indentation.
+	if (linePrefix && text.startsWith(linePrefix)) {
 		text = text.slice(linePrefix.length);
 	} else if (linePrefix.trim().length > 2 && text.trimStart().startsWith(linePrefix.trim())) {
 		text = text.trimStart().slice(linePrefix.trim().length);
@@ -180,13 +251,17 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	if (lineSuffix.trim()) {
 		// Text after the cursor stays, so one line has to do, without what is there already.
 		text = text.split('\n')[0];
-		if (text.trimEnd().endsWith(lineSuffix.trim())) {
-			text = text.trimEnd().slice(0, -lineSuffix.trim().length);
+		const end = lineSuffix.trim();
+		// Not when it closes what the answer itself opened, as in `f(x)` before a `)`.
+		if (text.trimEnd().endsWith(end) && !opensBracket(text.trimEnd().slice(0, -end.length))) {
+			text = text.trimEnd().slice(0, -end.length);
 		}
 	} else if (nextLine.trim().length > 2) {
 		// … or to go on with what follows the cursor.
 		const lines = text.split('\n');
-		const repeated = lines.findIndex((line, index) => index > 0 && line.trim() === nextLine.trim());
+		// Brackets alone are in many places: only those at the same depth are the ones that follow.
+		const isSame = (line: string) => /\w/.test(nextLine) ? line.trim() === nextLine.trim() : line.trimEnd() === nextLine.trimEnd();
+		const repeated = lines.findIndex((line, index) => index > 0 && isSame(line));
 		if (repeated > 0) {
 			text = lines.slice(0, repeated).join('\n');
 		}

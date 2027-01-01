@@ -104,7 +104,8 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual(session.merged.map(({ path, change }) => [path, change]), [['b.py', 'modified'], ['c.py', 'deleted'], ['new/d.py', 'added']]);
 		assert.deepStrictEqual([session.ahead, session.behind, session.hasUncommitted], [0, 1, true]);
 		assert.ok((await merging.previewFiles()).includes('e.py'));
-		assert.strictEqual(await merging.previewSearch('REMOTE', false, false, undefined), 'a.py:5:remote\na.py:6:>>>>>>> remote');
+		assert.strictEqual(await merging.previewSearch('REMOTE', false, false), 'a.py:5:remote\na.py:6:>>>>>>> remote');
+		assert.strictEqual(await merging.previewSearch('^>{7}\\s\\w+$|\\d{9}', true, true), 'a.py:6:>>>>>>> remote');
 		assert.deepStrictEqual([status(), read('a.py'), read('b.py')], [before, '1\nmine\n3\n', 'b\n']);
 
 		const outcome = await merging.apply(session.id, resolve(session.files, both));
@@ -119,12 +120,13 @@ suite('git remote merge', () => {
 	});
 
 	test('commits on both sides: a merge commit, without the uncommitted edits', async () => {
-		prepare({ 'a.py': '1\n2\n3\n4\n5\n6\n7\n8\n9\n', 'b.py': 'b\n' }, { 'a.py': '1\nremote\n3\n4\n5\n6\n7\n8\n9\n', 'r.py': 'r\n' });
+		prepare({ 'a.py': '1\n2\n3\n4\n5\n6\n7\n8\n9\n', 'b.py': 'b\n', '한글.py': 'k\n' }, { 'a.py': '1\nremote\n3\n4\n5\n6\n7\n8\n9\n', 'r.py': 'r\n', '한글.py': 'remote\n' });
 		commit(here, { 'a.py': '1\nmine\n3\n4\n5\n6\n7\n8\n9\n' });
 		write(here, { 'a.py': '1\nmine\n3\n4\n5\n6\n7\n8\nedited\n', 'b.py': 'edited\n' });
 		const head = git(here, 'rev-parse', 'HEAD').trim();
 		const merging = merge();
 		const session = (await merging.start())!;
+		assert.ok((await merging.diffs()).remote.includes('+++ b/한글.py'));
 		const outcome = await merging.apply(session.id, resolve(session.files, both));
 		assert.deepStrictEqual(outcome.included, []);
 		assert.strictEqual(git(here, 'show', 'HEAD:a.py'), '1\nmine\nremote\n3\n4\n5\n6\n7\n8\n9\n');

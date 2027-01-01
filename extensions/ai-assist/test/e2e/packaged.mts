@@ -71,6 +71,12 @@ const pause = isPowerShell ? 'Start-Sleep 4' : 'sleep 4';
 const countSlowly = isPowerShell ? '1..12 | ForEach-Object { "tick $_"; Start-Sleep 1 }' : 'for i in $(seq 12); do echo "tick $i"; sleep 1; done';
 const train = isPowerShell ? '1..600 | ForEach-Object { "epoch $_"; Start-Sleep 1 }' : 'for i in $(seq 600); do echo "epoch $i"; sleep 1; done';
 const lossAnswer = 'The loss is $L = -\\sum_i y_i \\log p_i$, with [the $L$ term](src/app.js), and costs $5 or $6:\n\n$$\n\\frac{a}{b}\n$$\n\nThat is all.';
+const formattedAnswer = [
+	'Pass **`*args`** and **2 * 3 with *care***, see [the page](https://example.com/A_(b)) about snake\\_case \\*.',
+	'> First line\n> of a quote:\n>\n> ```py\n> a = 1\n> ```',
+	'1. **Step one**\n\n   What it does.\n2. Step two',
+	'This is formatted.',
+].join('\n\n');
 const claude: Record<string, object[][]> = {
 	'Rename in app.js': edits('src/app.js'),
 	'Rename in dos.js': edits('src/dos.js'),
@@ -107,6 +113,7 @@ const claude: Record<string, object[][]> = {
 		[{ text: 'Changed meanwhile.' }],
 	],
 	'Explain the loss': [[{ text: lossAnswer }]],
+	'Format it': [[{ text: formattedAnswer }]],
 	'Greet with Hi in both': [
 		[
 			{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'Hello', replace: 'Hi' } },
@@ -371,6 +378,20 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.page.keyboard.press('Control+KeyC');
 		const copied = async () => (await editor.app.evaluate(({ clipboard }) => clipboard.readText())).replace(/\s+/g, ' ').trim();
 		await editor.until('the source of the formulas is copied', async () => await copied() === lossAnswer.replace('[the $L$ term](src/app.js)', 'the $L$ term').replace(/\s+/g, ' '), 10_000);
+	},
+	async 'formatted text'() {
+		await assistant.send('Format it');
+		await assistant.answered('This is formatted.');
+		const answer = (await assistant.chat()).locator('.message.assistant').last().locator('.markdown');
+		const texts = (selector: string) => answer.locator(selector).evaluateAll(nodes => nodes.map(node => node.textContent!.replace(/\s+/g, ' ').trim()));
+		check({
+			first: (await texts(':scope > p'))[0], bold: await texts('strong'), code: await texts('strong > code'), italic: await texts('em'), quote: await texts('blockquote > p, blockquote pre'), item: await texts('li > p'),
+			address: await answer.locator('a').first().getAttribute('href'),
+		}, {
+			first: 'Pass *args and 2 * 3 with care, see the page about snake_case *.', bold: ['*args', '2 * 3 with care', 'Step one'], code: ['*args'], italic: ['care'], quote: ['First line of a quote:', 'a = 1'], item: ['What it does.'],
+			address: 'https://example.com/A_(b)',
+		}, 'bold, italics, code, a link, a quote and a list');
+		await assistant.picture('formatted');
 	},
 	async 'a command'() {
 		await assistant.send('Show the file', 'run');

@@ -51,6 +51,11 @@ suite('Comparison view', () => {
 			{ text: 'Do not change data/.', line: 18, section: 'For the data' },
 			{ text: 'Use this:\n```py\n- x = 1\n\n# no heading\n```', line: 21, section: 'Training' },
 		]);
+		assert.deepStrictEqual(parseRules('Data:\n  - a\n    - more of a\n  - b\n\n 1. c\n'), [
+			{ text: 'a\n    - more of a', line: 2, section: 'Data' },
+			{ text: 'b', line: 4, section: 'Data' },
+			{ text: 'c', line: 6, section: 'Data' },
+		]);
 		assert.deepStrictEqual([parseRules(''), parseRules('# Title\r\n- a\r\n')], [[], [{ text: 'a', line: 2, section: 'Title' }]]);
 	});
 

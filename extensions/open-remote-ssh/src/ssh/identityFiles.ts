@@ -6,6 +6,7 @@ import type { ParsedKey } from 'ssh2';
 import * as ssh2 from 'ssh2';
 import { untildify } from '../common/files';
 import { ILogger } from '../common/logger';
+import { isWindows } from '../common/platform';
 
 const homeDir = os.homedir();
 const PATH_SSH_CLIENT_ID_DSA = path.join(homeDir, '.ssh', '/id_dsa');
@@ -32,6 +33,19 @@ export interface SSHKey {
     fingerprint?: string;
     agentSupport?: boolean;
     isPrivate?: boolean;
+}
+
+/** Where the agent listens. `IdentityAgent` is `none`, the name of an environment variable, or a path; without it the usual agent is used. */
+export function agentSocketOf(identityAgent: string | undefined, interpolate: (value: string) => string): string | undefined {
+    if (identityAgent?.toLowerCase() === 'none') {
+        return undefined;
+    }
+    const variable = identityAgent === 'SSH_AUTH_SOCK' ? identityAgent : identityAgent?.match(/^\$(?<name>\w+)$/)?.groups?.name;
+    if (variable && variable !== 'SSH_AUTH_SOCK') {
+        return process.env[variable] || undefined;
+    }
+    const socket = (!variable && identityAgent ? interpolate(identityAgent) : undefined) || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
+    return socket ? untildify(socket) : undefined;
 }
 
 // From https://github.com/openssh/openssh-portable/blob/acb2059febaddd71ee06c2ebf63dcf211d9ab9f2/sshconnect2.c#L1689-L1690
@@ -113,7 +127,7 @@ export async function gatherIdentityFiles(identityFiles: string[], sshAgentSock:
     let sshAgentParsedKeys: ParsedKey[] = [];
     try {
         if (!sshAgentSock) {
-            throw new Error(`SSH_AUTH_SOCK environment variable not defined`);
+            throw new Error(`There is no agent: SSH_AUTH_SOCK is not defined, or IdentityAgent turns it off`);
         }
 
         sshAgentParsedKeys = await new Promise<ParsedKey[]>((resolve, reject) => {

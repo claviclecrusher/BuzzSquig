@@ -7,7 +7,7 @@ import { Language as Grammar, Parser } from '@vscode/tree-sitter-wasm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parentPort, workerData } from 'worker_threads';
-import { extract, Language, RawFile } from './symbolExtract';
+import { extract, forParser, Language, RawFile } from './symbolExtract';
 
 // Parses source files with tree-sitter, away from the thread that all extensions share.
 
@@ -67,10 +67,10 @@ async function parse({ id, language, path: file, text, known, withCodes }: Parse
 		parser = createParser(language);
 		parsers.set(language, parser);
 	}
-	const tree = (await parser).parse(text);
+	const tree = (await parser).parse(forParser(text, language));
 	try {
 		const codes: string[] = [];
-		return { id, version, file: tree ? extract(tree.rootNode, language, codes) : { symbols: [] }, ...(withCodes ? { codes } : {}) };
+		return { id, version, file: tree ? extract(tree.rootNode, language, codes, text) : { symbols: [] }, ...(withCodes ? { codes } : {}) };
 	} finally {
 		tree?.delete();
 	}

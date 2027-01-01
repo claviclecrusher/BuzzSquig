@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
-import { createFileSystemProviderError, FileChangeType, FileSystemProviderErrorCode, IFileChange } from '../../../../../platform/files/common/files.js';
+import { createFileSystemProviderError, FileChangeType, FileSystemProviderErrorCode, FileType, IFileChange, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -29,6 +29,14 @@ class RemoteFiles extends InMemoryFileSystemProvider {
 	isDown = false;
 	readonly changes = new Emitter<readonly IFileChange[]>();
 	override readonly onDidChangeFile = this.changes.event;
+
+	/** The path of a symbolic link. */
+	link: string | undefined;
+
+	override async stat(resource: URI): Promise<IStat> {
+		const stat = await super.stat(resource);
+		return resource.path === this.link ? { ...stat, type: stat.type | FileType.SymbolicLink } : stat;
+	}
 
 	override async readFile(resource: URI): Promise<Uint8Array> {
 		if (this.isDown) {
@@ -106,6 +114,13 @@ suite('CoreMarksService', () => {
 		files.isDown = false;
 		await service.add(at('a.py'), 9, 10);
 		assert.deepStrictEqual(await saved(), [two, markOf('a.py', 9, 10, 'def three():', 'return 3'), other]);
+	});
+
+	test('does not write through a symbolic link of the project', async () => {
+		const { files, service, saved, shown } = await setup([two]);
+		files.link = '/project/.nazar/view';
+		const isAdded = await service.add(at('a.py'), 9, 10);
+		assert.deepStrictEqual({ isAdded, saved: await saved(), shown: shown() }, { isAdded: false, saved: [two], shown: ['a.py 6-7'] });
 	});
 
 	test('keeps marks that came from elsewhere without notice', async () => {

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { editorGlobs, splitGlobs } from './globs';
 import { agentLoop, friendly, isCancellation, ToolInput, ToolOutcome } from './model';
 import { mergeMessage, mergePrompt } from './prompts';
 import { withoutChat } from './readFiles';
@@ -142,7 +143,7 @@ export class MergeAssist implements vscode.Disposable {
 					}
 					case 'read_file': return read(input, await git<string | undefined>('text', String(input.path)));
 					case 'list_files': {
-						const files = (await git<string[]>('files')).filter(pathMatcher(String(input.pattern || '**')));
+						const files = (await git<string[]>('files')).filter(globMatcher(editorGlobs(String(input.pattern || '**'), false)));
 						return { ok: true, text: [...files.slice(0, maxListed), ...(files.length > maxListed ? [`[… ${files.length - maxListed} more]`] : [])].join('\n') || 'No files match.' };
 					}
 					case 'search': return search(input, (...args) => git<string>('search', ...args));
@@ -182,16 +183,24 @@ function read(input: ToolInput, text: string | undefined): ToolOutcome {
 	return { ok: true, text: `${lines.text}${lines.lastLine < count ? `\n[The file has ${count} lines.]` : ''}` };
 }
 
-async function search(input: ToolInput, run: (query: string, isRegex: boolean, isCaseSensitive: boolean, include?: string) => Thenable<string>): Promise<ToolOutcome> {
+/** Whether a path fits one of `globs`. */
+function globMatcher(globs: readonly string[]): (path: string) => boolean {
+	const matchers = globs.map(pathMatcher);
+	return path => matchers.some(matches => matches(path));
+}
+
+async function search(input: ToolInput, run: (query: string, isRegex: boolean, isCaseSensitive: boolean) => Thenable<string>): Promise<ToolOutcome> {
 	const query = String(input.query);
-	const include = input.include ? String(input.include) : undefined;
+	const isIncluded = input.include ? globMatcher(splitGlobs(String(input.include)).flatMap(glob => editorGlobs(glob, true))) : () => true;
 	try {
-		const lines = (await run(query, input.is_regex === true, /[A-Z]/.test(query), include && !include.includes('/') ? `**/${include}` : include)).split('\n').filter(line => line);
+		const isRegex = input.is_regex === true;
+		const found = await run(query, isRegex, /[A-Z]/.test(isRegex ? query.replace(/\\./g, '') : query));
+		const lines = found.split('\n').filter(line => line && isIncluded(line.slice(0, line.search(/:\d+:/))));
 		return {
 			ok: true,
 			text: lines.length ? [...lines.slice(0, maxFound).map(line => line.length > 500 ? `${line.slice(0, 500)}…` : line), ...(lines.length > maxFound ? [`[… ${lines.length - maxFound} more lines. Narrow the search.]`] : [])].join('\n') : 'Nothing found.',
 		};
 	} catch {
-		return { ok: false, text: 'This search is not possible. Regular expressions are those of grep -E.' };
+		return { ok: false, text: 'This search is not possible. Look at the regular expression.' };
 	}
 }
