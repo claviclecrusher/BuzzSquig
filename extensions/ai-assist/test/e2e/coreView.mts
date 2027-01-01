@@ -203,7 +203,7 @@ const scripts: Record<string, object[][]> = {
 const mock = await startMockServer({ claude: scripts, inlineEdit: '        y = att @ v * 2\n' });
 
 let folder = pathToFileURL(root).toString();
-const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key', SYMBOL_MAP_TRACE: path.join(out, 'symbols.log') };
+const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
 const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders': 'never', 'window.dialogStyle': 'custom', 'aiAssist.summary.model': 'claude:claude-haiku-5-5' };
 if (isRemote) {
 	const relay = new Relay(Number(options.port));
@@ -1017,8 +1017,6 @@ for (const [name, step] of Object.entries(steps)) {
 		console.error(error);
 		console.error('In view:', (await core.locator('.core-container-header .name, .core-block-header .name').allInnerTexts()).join(', '));
 		await picture('failed');
-		console.error('Symbol map:', fs.readFileSync(env.SYMBOL_MAP_TRACE, 'utf8').split('\n').slice(-60).join('\n'));
-		console.error('Blocks:', await page.evaluate(() => [...document.querySelectorAll('.core-view .core-container, .core-view .core-block')].map(node => `${node.className} ${node.getAttribute('aria-label')}`).join('\n')));
 		failed = true;
 		break;
 	}
