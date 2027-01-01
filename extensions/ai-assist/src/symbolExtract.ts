@@ -50,6 +50,8 @@ export interface RawFile {
 	readonly symbols: readonly RawSymbol[];
 	/** What an imported name stands for. Python: a module path (`nn`: `torch.nn`). JavaScript: the module and the name in it (`./layers#Block`). */
 	readonly imports?: Readonly<Record<string, string>>;
+	/** Of the names in it and the code outside of them, for its summary. Missing when there is nothing but imports. */
+	readonly hash?: string;
 	/** The calls outside of its classes and functions. */
 	readonly calls?: RawCalls;
 	/** Rust: traits that a type of possibly another file implements. */
@@ -74,6 +76,8 @@ export function languageOf(path: string): Language | undefined {
 }
 
 const maxSignature = 160;
+
+const hashOf = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16);
 
 function children(node: SyntaxNode | null | undefined): SyntaxNode[] {
 	return (node?.namedChildren ?? []).filter(child => child !== null);
@@ -638,7 +642,24 @@ function codeOf(root: SyntaxNode, { symbols, ranges }: Collector): string[] {
 	return codes;
 }
 
-/** `codes` gets the code of each symbol, when it is given. */
+/** The code of the file outside of its symbols. */
+function codeOutside(root: SyntaxNode, { ranges }: Collector): string {
+	const text = root.text;
+	let code = '';
+	let from = root.startIndex;
+	for (const { start, end } of [...ranges].sort((a, b) => a.start - b.start || b.end - a.end)) {
+		if (start >= from) {
+			code += text.slice(from - root.startIndex, start - root.startIndex);
+			from = end;
+		}
+	}
+	return (code + text.slice(from - root.startIndex)).replace(/\n\s*\n/g, '\n').trim();
+}
+
+/** Comments and what only names other files. */
+const withoutCode = /comment|^import|^future_import|^package|^use_declaration$|^mod_item$|^extern_crate|^preproc_include$/;
+
+/** `codes` gets the code of each symbol, and as its last entry the code outside of them, when it is given. */
 export function extract(root: SyntaxNode, language: Language, codes: string[] = []): RawFile {
 	const out = new Collector();
 	switch (language) {
@@ -658,10 +679,13 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 		case 'rust': rustBlock(root, '', false, out); break;
 	}
 	const calls = findCalls(root, language, out);
-	codes.push(...codeOf(root, out));
+	const outside = codeOutside(root, out);
+	codes.push(...codeOf(root, out), outside);
+	const isSummarized = out.symbols.length || children(root).some(child => !withoutCode.test(child.type));
 	return {
-		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: createHash('sha1').update(codes[index]).digest('hex').slice(0, 16) })),
+		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]) })),
 		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
+		...(isSummarized ? { hash: hashOf([...out.symbols.map(({ name, signature }) => `${name}${signature ?? ''}`), outside].join('\n')) } : {}),
 		...(calls.length ? { calls } : {}),
 		...(out.implemented.length ? { implemented: out.implemented } : {}),
 	};

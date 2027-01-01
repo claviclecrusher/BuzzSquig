@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as crypto from 'crypto';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { setApiKey } from './apiKey';
 import { Attachments, Reference, referenceText } from './attachments';
@@ -569,6 +570,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return `<editor file="${this.tools.display(editor.document.uri)}" language="${editor.document.languageId}">${where}</editor>`;
 	}
 
+	/** The folder of the file that is open, when that goes along. */
+	private activeFolder(): string | undefined {
+		const uri = this.useActiveFile ? vscode.window.activeTextEditor?.document.uri : undefined;
+		return uri && vscode.workspace.getWorkspaceFolder(uri) ? path.posix.dirname(this.tools.display(uri)).replace(/^\.$/, '') : undefined;
+	}
+
 	/** A user message as the model gets it. `before` is what the assistant did since the last one. */
 	private userTurn(message: ChatMessage, before = ''): ChatTurn {
 		const parts = [
@@ -756,7 +763,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			run.answer.model = pick.model;
 			const withCommands = canRunCommands(this.context);
 			const folders = vscode.workspace.workspaceFolders ?? [];
-			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), readRules(folders, this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage()]);
+			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), readRules(folders, this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage(this.activeFolder())]);
 			this.showRules(run, rules);
 			await agentLoop({
 				pick,

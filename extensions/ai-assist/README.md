@@ -26,8 +26,8 @@ The built-in AI assistant of Nazar, a fork of VS Code. It talks to Claude, OpenA
     - `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and the always-applied files of `.cursor/rules` are read too.
 
     Where they conflict, your message comes first, then `.nazar/rules.md`, the other files, and the global rules. The rules also hold for commit messages, but not for inline edits and the completion while typing. The conversation shows which ones went along under the first message, and again when that changes.
-  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-nazar-folder).
-  - **Code summaries** add one sentence to each class and function of the map, written by a model. They are off until you choose that model. The assistant sees them in the map, and finds code by the words in them. See [Code summaries](#code-summaries).
+  - **Symbol map.** With the first message the assistant maps the classes, methods and top-level functions of the project and how the classes relate: what a class extends, and which classes its fields hold. A short map goes along whole; of a longer one an overview does, and the assistant looks the rest up, by words of names and summaries too. It then reads the lines it needs rather than whole files. No model is involved and nothing is sent to make it. See [The `.nazar` folder](#the-nazar-folder).
+  - **Code summaries** add one sentence to each file, class and function of the map, written by a model. They are off until you choose that model. The assistant sees them in the map, and finds code by the words in them. See [Code summaries](#code-summaries).
   - **Structure view.** `Alt+Q` (`Ctrl+Alt+Q` on macOS), or **Structure** in the title bar, switches between the code and a diagram of the folders, files, classes and functions with their calls. See [The structure view](#the-structure-view).
   - **Algorithm view.** Pressing `Alt+Q` once more shows only the important code and the AI changes, without the diagram. See [The algorithm view](#the-algorithm-view-and-important-code).
   - **Comparison view.** Shows each rule of `.nazar/rules.md` next to the code it is about, and whether the rule is kept. See [The comparison view](#the-comparison-view).
@@ -112,14 +112,15 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 
 ### Code summaries
 
-**Update**, below the input box of the chat, has a model write one sentence about each class, method and top-level function that the symbol map has. The first time it asks for the model; **AI Assist: Choose Model for Code Summaries…** changes it. A local model or the Connector costs nothing extra; with Claude or OpenAI the button first tells how many tokens it is about to send.
+**Update**, below the input box of the chat, has a model write one sentence about each class, method and top-level function that the symbol map has, and then about each file. The first time it asks for the model; **AI Assist: Choose Model for Code Summaries…** changes it. A local model or the Connector costs nothing extra; with Claude or OpenAI the button first tells how many tokens it is about to send.
 
 - Pressing it again only sends what is new or changed. Canceling keeps what was written until then.
 - **Auto**, next to it, turns the automatic update on and off, for all projects:
   - **Off.** A function that changed has no summary until you press **Update** again.
   - **On.** When at least 20% of the lines of a function are different, or it is new, its summary is written again after the code has rested for 10 seconds. After a smaller change it keeps the one it had. The first summaries of a project still wait for **Update**, and so do changes of more than 200 functions at once, such as another branch.
-- Of a class the model sees the code without its methods, and of code over 8,000 characters the start.
-- When the map with its summaries is too long to go along with a message, it goes without them, and `find_symbols` still shows them.
+- Of a class the model sees the code without its methods, and of code over 8,000 characters the start. Of a file it sees the code outside of its functions and classes, and the list of those with their summaries.
+- The summary of a file is outdated when its names, or the code outside of its functions and classes, change. Until it is written again the file keeps the old one.
+- A map goes along with a message in at most 24,000 characters. When it is longer, these take its place, whichever fits first: all names with the summaries of the files only; the files with their summaries; the folders, with the summaries of the files nearest to the one that is open. `find_symbols` shows the rest.
 
 ### The structure view
 

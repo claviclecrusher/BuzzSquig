@@ -262,7 +262,7 @@ async function codeSummaries() {
 		const lines = await map();
 		return lines.length === 3 ? lines[0] : undefined;
 	};
-	const asked = async (/** @type {number} */ from) => (await log('/log/openai')).slice(from).map((/** @type {any} */ { messages }) => messages.at(-1).content.match(/#\S+(?=\)$)/gm).join(' '));
+	const asked = async (/** @type {number} */ from) => (await log('/log/openai')).slice(from).map((/** @type {any} */ { messages }) => messages.at(-1).content.match(/(?<=^\d+\. \(\w+ )\S+(?=\)$)/gm).join(' '));
 	const config = vscode.workspace.getConfiguration('aiAssist');
 	await write(body() + other);
 	await new Promise(resolve => setTimeout(resolve, 2000));
@@ -273,13 +273,17 @@ async function codeSummaries() {
 		await until(async () => await exists(file('.nazar/symbols/summed.md')) && (await firstLine())?.includes('Summary') === true);
 		const requests = (await log('/log/openai')).length;
 		const first = (await map()).map(line => line.replace(/Summary \d+/, 'Summary'));
+		// The file comes after what is in it, of which the model gets the summaries.
+		const ofFile = (await log('/log/openai')).slice(before).map((/** @type {any} */ { messages }) => messages.at(-1).content).find((/** @type {string} */ text) => text.includes('(file summed/a.py#)'));
+		const heading = async () => (await onDisk('.nazar/symbols/summed.md')).split('\n').find(line => line.startsWith('### '))?.replace(/Summary \d+/, 'Summary');
+		await until(async () => (await heading())?.includes('Summary') === true);
 
 		// Off: what changed has no summary until the button is pressed again.
 		await write(body('x -= 1') + other);
 		await until(async () => (await firstLine())?.includes('Summary') === false);
-		assert.deepStrictEqual({ first, other: (await map())[1].includes('Summary'), requests: (await log('/log/openai')).length - requests }, {
+		assert.deepStrictEqual({ first, ofFile: /`long\(x\)` :1-13 — Summary \d+ of long\./.test(ofFile), heading: await heading(), other: (await map())[1].includes('Summary'), requests: (await log('/log/openai')).length - requests }, {
 			first: ['- `long(x)` :1-13 — Summary of long.', '- class **Other** :14-15 — Summary of Other.', '  - `f(self)` :15 — Summary of Other.f.'],
-			other: true, requests: 0,
+			ofFile: true, heading: '### summed/a.py — Summary of summed/a.py.', other: true, requests: 0,
 		});
 
 		// On: a small change keeps the summary, a large one brings a new one of that function only.
@@ -289,7 +293,7 @@ async function codeSummaries() {
 		await write(body('x -= 1', 'x -= 2', 'x -= 3', 'x -= 4') + other);
 		await until(async () => (await asked(requests)).length > 0);
 		await until(async () => (await firstLine())?.includes(`Summary ${requests + 1} of long.`) === true);
-		assert.deepStrictEqual({ asked: await asked(requests), isFirst: before === requests }, { asked: ['#long'], isFirst: false });
+		assert.deepStrictEqual({ asked: await asked(requests), isFirst: before === requests }, { asked: ['summed/a.py#long'], isFirst: false });
 	} finally {
 		await config.update('summary.autoUpdate', undefined, vscode.ConfigurationTarget.Global);
 		await config.update('summary.model', undefined, vscode.ConfigurationTarget.Global);

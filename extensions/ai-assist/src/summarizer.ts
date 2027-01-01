@@ -11,7 +11,7 @@ import { ModelPick, Settings } from './settings';
 import { readSummaries } from './summaryStore';
 import { SymbolMap, Unsummarized } from './symbolMap';
 
-// Has a model write the summaries in the symbol map: when the user presses the button, and by itself for what
+// Has a model write the summaries of files, classes and functions in the symbol map: when the user presses the button, and by itself for what
 // changed much when the user turned that on.
 
 const partsPerRequest = 8;
@@ -28,8 +28,14 @@ const maxUnasked = 1000;
 
 const costsMoney = ({ provider }: ModelPick) => provider === 'claude' || provider === 'openai';
 
-/** About how many tokens the request for `items` takes. */
-const tokensOf = (items: readonly Unsummarized[]) => Math.ceil(items.reduce((sum, { part }) => sum + part.code.length + 200, 0) / 3.5);
+/** About how many tokens the requests for `items` take. The request for a file also has the summaries of what is in it. */
+const tokensOf = (items: readonly Unsummarized[]) => Math.ceil(items.reduce((sum, { part }) => sum + part.code.length + 350, 0) / 3.5);
+
+/** What has no summary. */
+interface Missing {
+	readonly symbols: readonly Unsummarized[];
+	readonly files: readonly Unsummarized[];
+}
 
 export class Summarizer implements vscode.Disposable {
 	private isRunning = false;
@@ -67,18 +73,19 @@ export class Summarizer implements vscode.Disposable {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t("Code summaries"), cancellable: true }, async (progress, token) => {
 				const pick = await this.settings.resolveSummaryModel();
 				progress.report({ message: vscode.l10n.t("Reading the code…") });
-				const items = await this.unsummarized(token);
-				if (!items) {
+				const found = await this.unsummarized(token);
+				if (!found) {
 					return;
 				}
+				const items = [...found.symbols, ...found.files];
 				if (!items.length) {
 					vscode.window.showInformationMessage(vscode.l10n.t("All summaries are up to date."));
 					return;
 				}
-				if ((costsMoney(pick) || items.length > maxUnasked) && !await this.confirm(pick, items)) {
+				if ((costsMoney(pick) || items.length > maxUnasked) && !await this.confirm(pick, found)) {
 					return;
 				}
-				const missing = await this.write(pick, items, token, done => progress.report({
+				const missing = await this.writeAll(pick, found, token, done => progress.report({
 					message: vscode.l10n.t("{0} of {1}", done.toLocaleString(), items.length.toLocaleString()), increment: partsPerRequest / items.length * 100,
 				}));
 				vscode.window.showInformationMessage(missing
@@ -96,19 +103,24 @@ export class Summarizer implements vscode.Disposable {
 	}
 
 	/** Everything without a summary, or undefined when the user cancels. In a big project that takes minutes the first time. */
-	private async unsummarized(token: vscode.CancellationToken): Promise<readonly Unsummarized[] | undefined> {
+	private async unsummarized(token: vscode.CancellationToken): Promise<Missing | undefined> {
 		let listener: vscode.Disposable | undefined;
 		const cancelled = new Promise<undefined>(resolve => listener = token.onCancellationRequested(() => resolve(undefined)));
 		try {
-			return await Promise.race([this.symbols.unsummarized(undefined, token), cancelled]);
+			return await Promise.race([this.missing(undefined, token), cancelled]);
 		} finally {
 			listener?.dispose();
 		}
 	}
 
-	private async confirm(pick: ModelPick, items: readonly Unsummarized[]): Promise<boolean> {
+	private async missing(names?: readonly string[], token?: vscode.CancellationToken): Promise<Missing> {
+		return { symbols: await this.symbols.unsummarized(names, token), files: await this.symbols.unsummarizedFiles(names, token) };
+	}
+
+	private async confirm(pick: ModelPick, { symbols, files }: Missing): Promise<boolean> {
+		const items = [...symbols, ...files];
 		const start = vscode.l10n.t("Start");
-		return await vscode.window.showInformationMessage(vscode.l10n.t("Summarize {0} functions and classes with {1}?", items.length.toLocaleString(), pick.label), {
+		return await vscode.window.showInformationMessage(vscode.l10n.t("Summarize {0} functions and classes and {1} files with {2}?", symbols.length.toLocaleString(), files.length.toLocaleString(), pick.label), {
 			modal: true, detail: costsMoney(pick)
 				? vscode.l10n.t("It sends about {0} tokens of code, which costs money.", tokensOf(items).toLocaleString())
 				: vscode.l10n.t("It takes {0} requests, one after the other. You can cancel at any time and go on later.", Math.ceil(items.length / partsPerRequest).toLocaleString()),
@@ -146,13 +158,16 @@ export class Summarizer implements vscode.Disposable {
 		this.changed.clear();
 		let failed: readonly string[] = [];
 		try {
-			const items = (await this.symbols.unsummarized(names)).filter(({ store, part }) => store.size && store.isOutdated(part, this.settings.summaryChangedPart));
+			const isOutdated = ({ store, part }: Unsummarized) => store.size > 0 && store.isOutdated(part, this.settings.summaryChangedPart);
+			const { symbols, files } = await this.missing(names);
+			const outdated = { symbols: symbols.filter(isOutdated), files: files.filter(isOutdated) };
+			const count = outdated.symbols.length + outdated.files.length;
 			this.symbols.summariesChanged();
-			if (items.length > maxAutomatic) {
-				vscode.window.showInformationMessage(vscode.l10n.t("{0} functions and classes changed at once. Update their summaries with the button below the input box of the chat.", items.length));
-			} else if (items.length) {
+			if (count > maxAutomatic) {
+				vscode.window.showInformationMessage(vscode.l10n.t("{0} functions, classes and files changed at once. Update their summaries with the button below the input box of the chat.", count));
+			} else if (count) {
 				await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: vscode.l10n.t("Updating code summaries") }, async () =>
-					this.write(await this.settings.resolveSummaryModel(), items, this.automatic.token));
+					this.writeAll(await this.settings.resolveSummaryModel(), outdated, this.automatic.token));
 				this.isFailureKnown = false;
 			}
 		} catch (error) {
@@ -167,6 +182,14 @@ export class Summarizer implements vscode.Disposable {
 			// With the next change, not at once: the model may be out of reach for long.
 			failed.forEach(name => this.changed.add(name));
 		}
+	}
+
+	/** The files come last: the model gets the summaries of what is in them. */
+	private async writeAll(pick: ModelPick, { symbols, files }: Missing, token: vscode.CancellationToken, onProgress?: (done: number) => void): Promise<number> {
+		const missing = await this.write(pick, symbols, token, onProgress);
+		const wanted = new Set(files.map(({ part }) => part.id));
+		const withSummaries = files.length ? (await this.symbols.unsummarizedFiles(files.map(({ name }) => name), token)).filter(({ part }) => wanted.has(part.id)) : [];
+		return missing + await this.write(pick, withSummaries, token, done => onProgress?.(symbols.length + done));
 	}
 
 	/** Has the model write the summaries of `items` and keeps them, also those before a failure. Returns how many it left out. */
