@@ -45,6 +45,8 @@ test('text helpers', () => {
 		ownFence: cleanOutput('```py\nb\n```\n', '```py\r\na\r\n```'),
 		ownFenceInAnother: cleanOutput('```md\n```py\nb\n```\n```', '```py\na\n```'),
 		innerFence: cleanOutput('a\n```\nb\n```\nc'),
+		blankLines: cleanOutput('def f():\n    return 2\n', '\n\ndef f():\n    return 1  \n\n'),
+		onlyBlankLines: cleanOutput('x = 1\n', '\n  \n'),
 		numbered: numberedLines('a\nb\nc\nd', 2, 9),
 		numberedWithLimits: numberedLines('aaaaaa\nbb\ncc\ndd', 1, 4, 9, 4),
 	}, {
@@ -53,6 +55,8 @@ test('text helpers', () => {
 		ownFence: '```py\nb\n```',
 		ownFenceInAnother: '```py\nb\n```',
 		innerFence: 'a\n```\nb\n```\nc',
+		blankLines: '\n\ndef f():\n    return 2\n\n',
+		onlyBlankLines: 'x = 1',
 		numbered: { text: '2\tb\n3\tc\n4\td', lastLine: 4, cutLines: 0 },
 		numberedWithLimits: { text: '1\taaaa…\n2\tbb\n3\tcc', lastLine: 3, cutLines: 1 },
 	});
