@@ -19,7 +19,7 @@ import type { SSHClient, SSHExecChannel } from './ssh/sshClient';
 import SSHConfiguration, { type HostConfiguration } from './ssh/sshConfig';
 import { getProxyJumpPort, resolveProxyJumps, spawnProxyCommand } from './ssh/proxy';
 import { getSendEnvVars } from './ssh/sendEnv';
-import { gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
+import { agentSocketOf, gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
 import { untildify, exists as fileExists } from './common/files';
 import { findRandomPort } from './common/ports';
 import { disposeAll } from './common/disposable';
@@ -305,11 +305,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 'r': user,
                 'u': os.userInfo().username || '',
             };
-            return (value: string) => SSHConfiguration.interpolate(value, values);
-        };
-        const agentSocketOf = (config: HostConfiguration, interpolate: (value: string) => string): string | undefined => {
-            const socket = (config['IdentityAgent'] ? interpolate(config['IdentityAgent']) : undefined) || process.env['SSH_AUTH_SOCK'] || (isWindows ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
-            return socket ? untildify(socket) : undefined;
+            return (value: string) => SSHConfiguration.interpolatePath(value, values);
         };
         // Like OpenSSH: without an agent there is nothing to forward, and the connection works all the same.
         const agentToForward = (config: HostConfiguration, socket: string | undefined) => enableAgentForwarding && socket && (config['ForwardAgent'] || 'no').toLowerCase() === 'yes'
@@ -325,7 +321,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const createConnection = async (name: string, { hostname, port, user }: ConnectionTarget, config: HostConfiguration, isNode = false, sock = proxyStream) => {
             // A node is logged in to like its host, so with the same keys.
             const interpolate = isNode && hostLogin ? hostLogin.interpolate : interpolatorFor(name, { hostname, port, user }, config);
-            const agentSocket = agentSocketOf(config, interpolate);
+            const agentSocket = agentSocketOf(config['IdentityAgent'], interpolate);
             const preferredAuthentications = config['PreferredAuthentications']?.split(',').map(s => s.trim()) ?? ['publickey', 'password', 'keyboard-interactive'];
             const identityFiles = config['IdentityFile']?.map(file => untildify(interpolate(file))) ?? [];
             const identitiesOnly = (config['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
@@ -409,7 +405,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         onProgress('Preparing the server, longer the first time...');
 
         const envVariables: Record<string, string | null> = {};
-        if (agentToForward(sshHostConfig, agentSocketOf(sshHostConfig, interpolatorFor(destination.hostname, this.target, sshHostConfig)))) {
+        if (agentToForward(sshHostConfig, agentSocketOf(sshHostConfig['IdentityAgent'], interpolatorFor(destination.hostname, this.target, sshHostConfig)))) {
             // The agent-forwarding socket sshd creates is scoped to the ssh channel that
             // requested it and is torn down as soon as that channel closes. The server
             // install/start script runs on its own short-lived exec channel, so any

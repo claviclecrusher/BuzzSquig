@@ -45,6 +45,7 @@ const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
 const ssh2 = require('ssh2');
 const { default: SSHConfiguration, isSSHConfigFile } = require('../out/ssh/sshConfig.js');
+const { agentSocketOf } = require('../out/ssh/identityFiles.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 const { RemoteSSHResolver } = require('../out/authResolver.js');
 const { default: SSHConnection } = require('../out/ssh/sshConnection.js');
@@ -89,6 +90,22 @@ test('a file that is included in a block counts only for the hosts of the block'
 		['me', '1', undefined, undefined],
 		['me', undefined, undefined, undefined],
 	]);
+});
+
+test('paths and the agent come from the environment as in OpenSSH', () => {
+	process.env.NAZAR_TEST = '/from/%h';
+	const inPath = (value: string) => SSHConfiguration.interpolatePath(value, { h: 'box' });
+	const before = process.env.SSH_AUTH_SOCK;
+	process.env.SSH_AUTH_SOCK = '/usual';
+	const agents = [undefined, 'none', 'SSH_AUTH_SOCK', '$SSH_AUTH_SOCK', '$NAZAR_TEST', '$NAZAR_UNSET', '${NAZAR_TEST}/%h', '/own'].map(value => agentSocketOf(value, inPath));
+	delete process.env.NAZAR_TEST;
+	if (before === undefined) {
+		delete process.env.SSH_AUTH_SOCK;
+	} else {
+		process.env.SSH_AUTH_SOCK = before;
+	}
+	assert.deepStrictEqual([...agents, inPath('${NAZAR_UNSET}/%h')],
+		['/usual', undefined, '/usual', '/usual', '/from/%h', undefined, '/from/%h/box', '/own', '${NAZAR_UNSET}/box']);
 });
 
 test('addresses, also of IPv6', () => {

@@ -215,6 +215,13 @@ export default class SSHConfiguration {
         return results.join('');
     }
 
+    /** For the paths in which OpenSSH also replaces `${NAME}` by the environment variable. One that is not set stays as it is. */
+    static interpolatePath(str: string, values: Record<string, string>): string {
+        return str.split(/(\$\{\w+\})/).map((part, i) => i % 2
+            ? process.env[part.slice(2, -1)] ?? part
+            : SSHConfiguration.interpolate(part, values)).join('');
+    }
+
     static async loadFromFS(): Promise<SSHConfiguration> {
         const config = await parseSSHConfigFromFile(getSSHConfigPath(), true);
         config.push(...await parseSSHConfigFromFile(systemSSHConfig, false));
