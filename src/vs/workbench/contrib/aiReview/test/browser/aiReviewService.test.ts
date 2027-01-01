@@ -168,6 +168,22 @@ suite('AiReviewService', () => {
 		});
 	});
 
+	test('a file of the user that replaces a new one of the AI does not wait', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const [from, to] = ['/from.txt', '/to.txt'].map(path => uri.with({ path }));
+		await inWindow(async service => {
+			await fileService.writeFile(from, VSBuffer.fromString(text));
+			await service.createFile(to, 'new', 'AI');
+			const before = service.summary().length;
+			await instantiationService.get(IWorkingCopyFileService).move([{ file: { source: from, target: to }, overwrite: true }], CancellationToken.None);
+			await service.getFile(to)?.settled();
+			const after = service.summary().length;
+			await service.rejectAll();
+			assert.deepStrictEqual({ before, after, text: (await fileService.readFile(to)).value.toString() }, { before: 1, after: 0, text });
+		});
+	});
+
 	test('a new file gets the encoding of the settings', async () => {
 		const { read, inWindow } = setup({ encoding: 'euckr' });
 		await inWindow(service => service.createFile(uri, '\uc548\ub155', 'AI'));
