@@ -16,3 +16,13 @@ export async function openCurrent(uri: vscode.Uri): Promise<vscode.TextDocument>
 	}
 	return vscode.workspace.openTextDocument(uri);
 }
+
+/** The whole lines a selection touches. A selection that ends at the start of a line does not include that line. */
+export function selectedLines(editor: vscode.TextEditor): vscode.Range {
+	const selection = editor.selection;
+	let last = selection.end.line;
+	if (!selection.isEmpty && selection.end.character === 0 && last > selection.start.line) {
+		last--;
+	}
+	return new vscode.Range(selection.start.line, 0, last, editor.document.lineAt(last).text.length);
+}

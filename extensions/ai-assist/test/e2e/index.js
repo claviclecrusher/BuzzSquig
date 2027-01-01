@@ -182,8 +182,11 @@ function lastResults(requests) {
 }
 
 async function lookingAround() {
+	// The first line with its line break: the cursor is in the second one then.
+	await vscode.window.showTextDocument(file('src/app.js'), { selection: new vscode.Range(0, 0, 1, 0) });
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Look around', 'ask');
+	assert.ok(JSON.stringify((await log('/log/claude'))[0].messages).includes('lines 1-1 selected</editor>'));
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',

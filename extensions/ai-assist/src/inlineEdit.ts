@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { selectedLines } from './documents';
 import { complete, friendly, isCancellation } from './model';
 import { isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
@@ -12,16 +13,6 @@ import { ModelChoice, ModelPick, Settings } from './settings';
 import { cleanOutput } from './textEdits';
 
 const contextLines = 40;
-
-/** The whole lines a selection touches. A selection that ends at the start of a line does not include that line. */
-function selectedLines(editor: vscode.TextEditor): vscode.Range {
-	const selection = editor.selection;
-	let last = selection.end.line;
-	if (!selection.isEmpty && selection.end.character === 0 && last > selection.start.line) {
-		last--;
-	}
-	return new vscode.Range(selection.start.line, 0, last, editor.document.lineAt(last).text.length);
-}
 
 /** Follows the place of `range` in `document` while the user goes on typing elsewhere. */
 class Place implements vscode.Disposable {
