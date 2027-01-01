@@ -230,11 +230,12 @@ suite('git remote merge', () => {
 
 	test('files that the attributes say are not merged line by line, or keep the lines of both sides', async () => {
 		const text = '1\n2\n3\n4\n5\n6\n7\n8\n9\n';
-		prepare({ '.gitattributes': '*.lock -merge\nCHANGES merge=union\n', 'uv.lock': text, 'CHANGES': 'old\n' }, { 'uv.lock': text.replace('1', 'remote'), 'CHANGES': 'remote\nold\n' });
-		commit(here, { 'uv.lock': text.replace('9', 'mine'), 'CHANGES': 'mine\nold\n' });
+		prepare({ '.gitattributes': '*.lock -merge\nCHANGES merge=union\n*.gen merge=keep\n', 'uv.lock': text, 'a.gen': text, 'CHANGES': 'old\n' }, { 'uv.lock': text.replace('1', 'remote'), 'a.gen': text.replace('1', 'remote'), 'CHANGES': 'remote\nold\n' });
+		commit(here, { 'uv.lock': text.replace('9', 'mine'), 'a.gen': text.replace('9', 'mine'), 'CHANGES': 'mine\nold\n' });
+		git(here, 'config', 'merge.keep.driver', 'true');
 		const merging = merge();
 		const session = (await merging.start())!;
-		assert.deepStrictEqual([session.files, session.merged.map(({ path }) => path), await merging.previewText('CHANGES')], [[{ path: 'uv.lock', hasMine: true, hasRemote: true, parts: undefined }], ['CHANGES'], 'mine\nremote\nold\n']);
+		assert.deepStrictEqual([session.files, session.merged.map(({ path }) => path), await merging.previewText('CHANGES')], [['a.gen', 'uv.lock'].map(path => ({ path, hasMine: true, hasRemote: true, parts: undefined })), ['CHANGES'], 'mine\nremote\nold\n']);
 	});
 
 	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
@@ -327,6 +328,17 @@ suite('git remote merge', () => {
 		await refuses({ 'd/y.py': 'mine\n' }, 'd/y.py');
 		const session = (await merge().start())!;
 		assert.strictEqual(session.files.length, 0);
+	});
+
+	test('a link to a folder for which the remote has a folder', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		fs.symlinkSync('folder', path.join(other, 'link'));
+		prepare({ 'folder/x.py': 'x\n' }, { 'link': undefined, 'link/x.py': 'new\n' });
+		const merging = merge();
+		await merging.apply((await merging.start())!.id, []);
+		assert.deepStrictEqual([read('folder/x.py'), read('link/x.py'), status()], ['x\n', 'new\n', '']);
 	});
 
 	test('a file renamed by the remote to the name of a new file here', async () => {

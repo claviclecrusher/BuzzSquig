@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as crypto from 'crypto';
-import { promises as fs } from 'fs';
+import { promises as fs, Stats } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -340,13 +340,16 @@ export class RemoteMerge {
 			return undefined;
 		}
 		const kinds = await this.attributes('merge', incoming.map(({ to }) => to));
+		const drivers = new Set(splitZero(await this.git(['config', '-z', '--name-only', '--get-regexp', '^merge\\..*\\.driver$'], { codes: [0, 1] })).map(name => name.slice('merge.'.length, -'.driver'.length)));
+		/** Whether lines of both sides together would break it, such as a file that a program writes, or git has a command of its own for it. */
+		const isWhole = (file: string) => ['unset', 'binary'].includes(kinds.get(file)!) || drivers.has(kinds.get(file)!);
 		const entries = (await inParallel(incoming, async ({ before, after, from, to }): Promise<Entry | undefined> => {
 			const own = before ? byOrigin.get(from) : byPath.get(to);
 			if (!own) {
 				// It is at its old place here, or, when it is new there, not here at all.
 				const inTheWay = after && to !== from ? byPath.get(to) : undefined;
 				return inTheWay
-					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!, kinds.get(to))
+					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!, isWhole(to), kinds.get(to) === 'union')
 					: { path: to, removes: from !== to && before ? [from] : [], mine: before, remote: after, merged: { blob: after, isMixed: false } };
 			}
 			if (isSame(own.after, after) && (!after || own.to === to)) {
@@ -359,13 +362,13 @@ export class RemoteMerge {
 					: { path: to, removes: [], remote: after };
 			}
 			const target = own.to !== from ? own.to : to;
-			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after, kinds.get(to));
+			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after, isWhole(to), kinds.get(to) === 'union');
 		})).filter(entry => !!entry);
 		const paths = entries.flatMap(({ path: file, removes }) => [file, ...removes]);
 		return withRenames && new Set(paths).size < paths.length ? undefined : entries;
 	}
 
-	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob, kind: string | undefined): Promise<Entry> {
+	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob, isWhole: boolean, isUnion: boolean): Promise<Entry> {
 		const entry = { path: file, removes: [...new Set(removes)], mine, remote };
 		const mode = base && mine.mode === base.mode ? remote.mode : mine.mode;
 		if (mine.oid === remote.oid) {
@@ -377,15 +380,11 @@ export class RemoteMerge {
 		if (base && (base.oid === mine.oid || base.oid === remote.oid)) {
 			return { ...entry, merged: { blob: { mode, oid: base.oid === mine.oid ? remote.oid : mine.oid }, isMixed: true } };
 		}
-		if (kind === 'unset' || kind === 'binary') {
-			// Lines of both sides together would break it, such as a file that a program writes.
-			return entry;
-		}
 		const contents = await Promise.all([mine, base, remote].map(async blob => blob ? this.blob(blob.oid) : Buffer.alloc(0)));
-		if (contents.some(content => textOf(content) === undefined)) {
+		if (isWhole || contents.some(content => textOf(content) === undefined)) {
 			return entry;
 		}
-		const text = await this.mergeTexts(contents, kind === 'union');
+		const text = await this.mergeTexts(contents, isUnion);
 		const parts = parseConflicts(text, markerSize);
 		if (!parts) {
 			return entry;
@@ -791,7 +790,7 @@ export class RemoteMerge {
 	 * files of `updates`. Git would remove it without a word. `added` are paths at which no file is known.
 	 */
 	private async checkPlaces(updates: ReadonlyMap<string, Blob | undefined>, added: readonly string[] = []): Promise<void> {
-		const stat = (file: string) => fs.lstat(path.join(this.root, file)).catch(() => undefined);
+		const stat = (file: string) => this.stat(file);
 		const isGone = (file: string) => updates.has(file) && !updates.get(file);
 		const firstLeft = async (folder: string): Promise<string | undefined> => {
 			for (const entry of await fs.readdir(path.join(this.root, folder), { withFileTypes: true })) {
@@ -823,6 +822,16 @@ export class RemoteMerge {
 		}
 	}
 
+	/** What is on disk at a path of the project. What is behind a link to a folder is not in the project, as for git. */
+	private async stat(file: string): Promise<Stats | undefined> {
+		for (let folder = path.dirname(file); folder !== '.'; folder = path.dirname(folder)) {
+			if ((await fs.lstat(path.join(this.root, folder)).catch(() => undefined))?.isSymbolicLink()) {
+				return undefined;
+			}
+		}
+		return fs.lstat(path.join(this.root, file)).catch(() => undefined);
+	}
+
 	private async withIndex<T>(run: (env: Record<string, string>, file: string) => Promise<T>): Promise<T> {
 		const folder = await fs.mkdtemp(path.join(this.gitDir, 'nazar-merge-'));
 		try {
@@ -850,7 +859,10 @@ export class RemoteMerge {
 				await this.git(['update-index', '--no-skip-worktree', '-z', '--stdin'], { env, input: overlooked.map(({ file }) => `${file}\0`).join('') });
 			}
 			await this.git(['add', '-u'], { env });
-			const extra = (await inParallel(others, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() || stat.isSymbolicLink(), () => false) ? [other] : [])).flat();
+			const extra = (await inParallel(others, async other => {
+				const stat = await this.stat(other);
+				return stat?.isFile() || stat?.isSymbolicLink() ? [other] : [];
+			})).flat();
 			if (withUntracked) {
 				const untracked = splitZero(await this.git(['ls-files', '--others', '--exclude-standard', '-z'])).slice(0, maxUntrackedFiles);
 				extra.push(...(await inParallel(untracked, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() && stat.size <= maxUntrackedSize, () => false) ? [other] : [])).flat());
