@@ -349,12 +349,24 @@ if [[ "$MODIFY_PRODUCT_JSON" == "true" ]]; then
   fi
 fi
 
+# The processes of this machine, with their ids. Small containers often have no ps.
+list_processes() {
+  if command -v ps >/dev/null 2>&1; then
+    ps -o pid,args -A 2>/dev/null || ps -o pid,args
+  else
+    local file
+    for file in /proc/[0-9]*/cmdline; do
+      echo "${file//[!0-9]/} $(tr '\0' ' ' < "$file")"
+    done 2>/dev/null
+  fi
+}
+
 # Try to find if server is already running
 if [[ -f "$SERVER_PIDFILE" ]]; then
   SERVER_PID="$(cat "$SERVER_PIDFILE")"
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A 2>/dev/null || ps -o pid,args) | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT" )"
+  SERVER_RUNNING_PROCESS="$(list_processes | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT")"
 else
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A || ps -o pid,args) | grep -F -- "$SERVER_SCRIPT" | grep -v grep )"
+  SERVER_RUNNING_PROCESS="$(list_processes | grep -F -- "$SERVER_SCRIPT" | grep -v grep)"
 fi
 
 if [[ -z $SERVER_RUNNING_PROCESS ]]; then
