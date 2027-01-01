@@ -70,6 +70,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { GettingStartedIndexList } from './gettingStartedList.js';
+import { GettingStartedServerInfo } from './gettingStartedServerInfo.js';
 import { GettingStartedServers } from './gettingStartedServers.js';
 import { createAgentsBanner } from '../../chat/browser/agentSessions/agentSessionsBanner.js';
 import { AgentsWindowGraphic, AgentsWindowGraphicDesign } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
@@ -182,6 +183,7 @@ export class GettingStartedPage extends EditorPane {
 
 	private readonly categoriesSlideDisposables: DisposableStore;
 	private readonly focusOutline: GettingStartedFocusOutline;
+	private readonly serverInfo: GettingStartedServerInfo;
 	private readonly servers: GettingStartedServers;
 	private readonly categoriesSlideShown = observableValue<boolean>(this, false);
 	private layoutAgentsWindowGraphic: (() => void) | undefined;
@@ -233,10 +235,13 @@ export class GettingStartedPage extends EditorPane {
 			});
 		this.focusOutline = this._register(new GettingStartedFocusOutline(this.container, sizeService, themeService));
 		this.servers = this._register(this.instantiationService.createInstance(GettingStartedServers));
-		this._register(this.servers.onDidChange(() => {
+		this.serverInfo = this._register(this.instantiationService.createInstance(GettingStartedServerInfo));
+		const onDidChangeHeight = () => {
 			this.layoutAgentsWindowGraphic?.();
 			this.categoriesPageScrollbar?.scanDomNode();
-		}));
+		};
+		this._register(this.serverInfo.onDidChange(onDidChangeHeight));
+		this._register(this.servers.onDidChange(onDidChangeHeight));
 		this._register(this.hostService.onDidChangeFocus(focused => {
 			if (focused && this.isVisible()) {
 				this.servers.refresh();
@@ -954,7 +959,8 @@ export class GettingStartedPage extends EditorPane {
 		this.categoriesSlideDisposables.clear();
 		const header = $('.header', {},
 			$('h1.product-name.caption', {}, this.productService.nameLong),
-			$('p.subtitle.description', {}, localize({ key: 'gettingStarted.editingEvolved', comment: ['Shown as subtitle on the Welcome page.'] }, "A light editor with AI edits you review"))
+			$('p.subtitle.description', {}, localize({ key: 'gettingStarted.editingEvolved', comment: ['Shown as subtitle on the Welcome page.'] }, "A light editor with AI edits you review")),
+			this.serverInfo.element
 		);
 
 		const leftColumn = $('.categories-column.categories-column-left', {},);

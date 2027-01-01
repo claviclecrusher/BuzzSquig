@@ -336,6 +336,38 @@ const reportRuleTool: ToolDefinition = {
 /** The tools to check the rules with: none of them changes anything. */
 export const ruleCheckTools: readonly ToolDefinition[] = [...readTools.filter(({ name }) => name !== 'get_problems'), reportRuleTool];
 
+/** The most places that are recommended at once. */
+export const maxRecommended = 10;
+
+const recommendTool: ToolDefinition = {
+	name: 'recommend_code',
+	description: 'Show the user the important code that you recommend, to choose from. Call it once, with all of it. Another call takes the place of the earlier one.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			places: {
+				type: 'array',
+				description: `At most ${maxRecommended} places, the most important first. Empty when there is nothing important that is not marked yet.`,
+				items: {
+					type: 'object',
+					properties: {
+						place: { type: 'string', description: 'The lines, as path:first-last, such as "src/train.py:12-14".' },
+						title: { type: 'string', description: 'What the code computes, in a few words.' },
+						reason: { type: 'string', description: 'Why it is important in this project, in one short sentence.' },
+					},
+					required: ['place', 'title', 'reason'],
+					additionalProperties: false,
+				},
+			},
+		},
+		required: ['places'],
+		additionalProperties: false,
+	},
+};
+
+/** The tools to recommend important code with: none of them changes anything. */
+export const recommendTools: readonly ToolDefinition[] = [...readTools.filter(({ name }) => name !== 'get_problems'), recommendTool];
+
 /** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	const look = withCommands ? [checkCommandTool] : [];

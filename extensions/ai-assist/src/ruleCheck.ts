@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { agentLoop, friendly, isCancellation, ToolInput, ToolOutcome } from './model';
 import { Projects, Scope } from './projects';
 import { ruleCheckMessage, ruleCheckPrompt } from './prompts';
+import { ReadFiles, withoutChat } from './readFiles';
 import { ModelPick, Settings } from './settings';
 import { SymbolMap } from './symbolMap';
 import { ruleCheckTools } from './toolDefinitions';
@@ -131,8 +132,7 @@ export class RuleChecker implements vscode.Disposable {
 
 	private async check(pick: ModelPick, workspace: string, scope: Scope, rules: readonly RuleRequest[], onReport: (id: string) => void, token: vscode.CancellationToken): Promise<void> {
 		const placeOf = ({ uri, startLine, endLine }: Lines) => `${this.tools.display(vscode.Uri.from(uri))}:${startLine}-${endLine}`;
-		/** What the files were when the model read them. */
-		const read = new Map<string, string>();
+		const files = new ReadFiles(this.tools, token, scope);
 		await agentLoop({
 			pick,
 			system: ruleCheckPrompt,
@@ -151,30 +151,19 @@ export class RuleChecker implements vscode.Disposable {
 			maxRounds: this.settings.maxToolRounds,
 			runTool: async (name, input) => {
 				if (name === 'report_rule') {
-					const outcome = await this.report(rules, input, read);
+					const outcome = await this.report(rules, input, files);
 					if (outcome.ok) {
 						onReport(rules[Number(input.rule) - 1].id);
 					}
 					return outcome;
 				}
-				const outcome = await this.tools.inspect(name, input, token, scope);
-				if (name === 'read_file' && outcome?.ok) {
-					const uri = this.tools.resolve(String(input.path));
-					read.set(uri.toString(), (await vscode.workspace.openTextDocument(uri)).getText());
-				}
-				return outcome ?? { ok: false, text: `Unknown tool: ${name}` };
+				return files.inspect(name, input);
 			},
-			takeMessage: () => undefined,
-			takeNote: () => undefined,
-			onText: () => { },
-			onProgress: () => { },
-			onStatus: () => { },
-			onNotice: () => { },
-			onUsage: () => { },
+			...withoutChat,
 		}, token);
 	}
 
-	private async report(rules: readonly RuleRequest[], input: ToolInput, read: ReadonlyMap<string, string>): Promise<ToolOutcome> {
+	private async report(rules: readonly RuleRequest[], input: ToolInput, files: ReadFiles): Promise<ToolOutcome> {
 		const rule = rules[Number(input.rule) - 1];
 		if (!rule) {
 			return { ok: false, text: `There is no rule ${input.rule}. They are numbered from 1 to ${rules.length}.` };
@@ -187,18 +176,11 @@ export class RuleChecker implements vscode.Disposable {
 			}
 			const lines: Lines[] = [];
 			for (const { path, startLine, endLine } of parsePlaces(places)) {
-				const uri = this.tools.resolve(path);
-				const before = read.get(uri.toString());
-				if (before === undefined) {
-					return { ok: false, text: `Read ${path} before you report code of it.` };
+				const document = await files.documentOf(path, endLine);
+				if (typeof document === 'string') {
+					return { ok: false, text: document };
 				}
-				const document = await vscode.workspace.openTextDocument(uri);
-				if (document.getText() !== before) {
-					return { ok: false, text: `${path} changed since you read it. Read it again, then report the rule.` };
-				}
-				if (endLine > document.lineCount) {
-					return { ok: false, text: `${path} has only ${document.lineCount} lines.` };
-				}
+				const { uri } = document;
 				if (vscode.workspace.getWorkspaceFolder(uri)?.uri.toString() !== folder) {
 					return { ok: false, text: `${path} is not in the project of this rule.` };
 				}

@@ -9,10 +9,12 @@ import { autorun } from '../../../../base/common/observable.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -28,6 +30,9 @@ import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
 import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewToolbar.js';
+
+/** Registered by the AI Assist extension. */
+const recommendCommand = '_aiAssist.recommendImportantCode';
 
 const margin = 12;
 const gap = 12;
@@ -62,8 +67,10 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 
 	private _content!: HTMLElement;
 	private _notes!: HTMLElement;
+	private _recommendButton!: HTMLButtonElement;
 
 	private _isReady = false;
+	private _isRecommending = false;
 	private _places: readonly IPlace[] = [];
 	private _columns = 1;
 	private _columnWidth = 0;
@@ -89,9 +96,11 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
+		@ICommandService private readonly _commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IDialogService private readonly _dialogService: IDialogService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) {
 		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService);
 		const pane = this;
@@ -111,7 +120,9 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 	protected createEditor(parent: HTMLElement): void {
 		this._createParts(parent, localize('toolbar', "Algorithm View"));
 		this._root.classList.add('algorithm-view');
-		this._message.classList.add('over');
+		this._message.classList.add('over', 'empty');
+		append(this._message, $('div')).textContent = localize('nothing', "No important code yet. Select code in the editor and choose Mark as Important Code in the context menu, or have the AI recommend some.");
+		this._recommendButton = this._addRecommendButton(this._message, 'text.primary', localize('recommendCode', "Recommend Important Code"), this._store);
 		this._content = append(this._scroller, $('.algorithm-view-content'));
 		this._notes = append(this._content, $('.algorithm-view-notes'));
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => {
@@ -185,6 +196,34 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 			const top = place.top + regionHeaderHeight + view.editor.getTopForLineNumber(next.startLine) - view.editor.getScrollTop();
 			this._scrollTo(Math.max(place.top, top - this._scroller.clientHeight / 3));
 			this._scheduleRender();
+		}
+	}
+
+	// --- recommendations
+
+	private _addRecommendButton(parent: HTMLElement, kind: string, label: string, store: DisposableStore): HTMLButtonElement {
+		const button = addButton(parent, kind, label, localize('recommendTip', "Have the AI read the documents and code of the project and recommend important code to choose from, with the model for summaries"), () => this._recommend(), store, this._hoverService);
+		button.disabled = this._isRecommending;
+		return button;
+	}
+
+	/** The assistant shows what it recommends and marks what the user chooses of it. */
+	private async _recommend(): Promise<void> {
+		if (!CommandsRegistry.getCommand(recommendCommand)) {
+			this._notificationService.warn(localize('noAssistant', "AI Assist does not run here, so nothing can be recommended."));
+			return;
+		}
+		this._isRecommending = true;
+		this._schedule();
+		try {
+			await this._marksService.whenReady();
+			const known = this._marksService.marks.get().filter(({ uri, isLost }) => !isLost && this._projectService.contains(uri)).map(({ uri, startLine, endLine, note }) => ({ uri, startLine, endLine, note }));
+			await this._commandService.executeCommand(recommendCommand, known);
+		} catch (error) {
+			this._notificationService.error(error);
+		} finally {
+			this._isRecommending = false;
+			this._schedule();
 		}
 	}
 
@@ -272,7 +311,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 			this._moved = undefined;
 		}
 		this._renderHeadings();
-		this._renderMessage(notes.length > 0);
+		this._renderMessage();
 
 		if (isNewWidth) {
 			for (const [, view] of this._views) {
@@ -370,14 +409,21 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		if (regions.some(region => region.marks.some(({ order }) => order !== undefined))) {
 			addButton(this._toolbar, 'text', localize('orderByFile', "Order by File"), localize('orderByFileTip', "Show the important code by file and line again"), () => this._resetOrder(), store, this._hoverService);
 		}
+		if (!this._isEmpty()) {
+			this._addRecommendButton(this._toolbar, 'text', localize('recommend', "Recommend"), store);
+		}
 		append(this._toolbar, $('.core-view-space'));
 		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
-	private _renderMessage(hasNotes: boolean): void {
-		const isEmpty = this._isReady && !hasNotes && !this._places.length && ![...this._marksService.marks.get(), ...this._reviewService.pendingFiles.get()].some(({ uri }) => this._projectService.contains(uri));
-		this._message.textContent = isEmpty ? localize('nothing', "No important code in this project yet. Select code in the editor and choose Mark as Important Code in the context menu.") : '';
-		this._message.classList.toggle('empty', !isEmpty);
+	/** There is neither important code nor an AI change in the project, also none that is still loaded or was lost. */
+	private _isEmpty(): boolean {
+		return this._isReady && ![...this._marksService.marks.get(), ...this._reviewService.pendingFiles.get()].some(({ uri }) => this._projectService.contains(uri));
+	}
+
+	private _renderMessage(): void {
+		this._message.classList.toggle('empty', !this._isEmpty());
+		this._recommendButton.disabled = this._isRecommending;
 	}
 }
 
