@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { selectModel } from './inlineEdit';
 import { complete, friendly, isCancellation } from './model';
 import { summaryMessage, summaryPrompt } from './prompts';
+import { Projects, Scope } from './projects';
 import { ModelPick, Settings } from './settings';
 import { readSummaries } from './summaryStore';
 import { SymbolMap, Unsummarized } from './symbolMap';
@@ -41,7 +42,7 @@ export class Summarizer implements vscode.Disposable {
 	private readonly automatic = new vscode.CancellationTokenSource();
 	private readonly listener: vscode.Disposable;
 
-	constructor(private readonly settings: Settings, private readonly symbols: SymbolMap) {
+	constructor(private readonly settings: Settings, private readonly symbols: SymbolMap, private readonly projects: Projects) {
 		symbols.keepSimilar(settings.summaryAutoUpdate);
 		this.listener = symbols.onDidChange(names => {
 			names.forEach(name => this.changed.add(name));
@@ -49,7 +50,7 @@ export class Summarizer implements vscode.Disposable {
 		});
 	}
 
-	/** Writes every summary that is missing. */
+	/** Writes every summary of the project that is missing. */
 	async run(): Promise<void> {
 		if (this.isRunning) {
 			vscode.window.showInformationMessage(vscode.l10n.t("The summaries are being written already."));
@@ -67,7 +68,7 @@ export class Summarizer implements vscode.Disposable {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t("Code summaries"), cancellable: true }, async (progress, token) => {
 				const pick = await this.settings.resolveSummaryModel();
 				progress.report({ message: vscode.l10n.t("Reading the code…") });
-				const items = await this.unsummarized(token);
+				const items = await this.unsummarized(await this.projects.scope(), token);
 				if (!items) {
 					return;
 				}
@@ -95,12 +96,12 @@ export class Summarizer implements vscode.Disposable {
 		}
 	}
 
-	/** Everything without a summary, or undefined when the user cancels. In a big project that takes minutes the first time. */
-	private async unsummarized(token: vscode.CancellationToken): Promise<readonly Unsummarized[] | undefined> {
+	/** Everything of the project without a summary, or undefined when the user cancels. In a big project that takes minutes the first time. */
+	private async unsummarized(scope: Scope, token: vscode.CancellationToken): Promise<readonly Unsummarized[] | undefined> {
 		let listener: vscode.Disposable | undefined;
 		const cancelled = new Promise<undefined>(resolve => listener = token.onCancellationRequested(() => resolve(undefined)));
 		try {
-			return await Promise.race([this.symbols.unsummarized(undefined, token), cancelled]);
+			return await Promise.race([this.symbols.unsummarized(scope, undefined, token), cancelled]);
 		} finally {
 			listener?.dispose();
 		}
@@ -146,7 +147,7 @@ export class Summarizer implements vscode.Disposable {
 		this.changed.clear();
 		let failed: readonly string[] = [];
 		try {
-			const items = (await this.symbols.unsummarized(names)).filter(({ store, part }) => store.size && store.isOutdated(part, this.settings.summaryChangedPart));
+			const items = (await this.symbols.unsummarized(await this.projects.scope(), names)).filter(({ store, part }) => store.size && store.isOutdated(part, this.settings.summaryChangedPart));
 			this.symbols.summariesChanged();
 			if (items.length > maxAutomatic) {
 				vscode.window.showInformationMessage(vscode.l10n.t("{0} functions and classes changed at once. Update their summaries with the button below the input box of the chat.", items.length));

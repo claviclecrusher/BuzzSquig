@@ -9,7 +9,6 @@ import { autorun } from '../../../../base/common/observable.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -23,12 +22,12 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
-import { algorithmViewEditorId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
+import { algorithmViewEditorId, ICoreMarksService, ICoreProjectService, ICoreSymbolMapService } from '../common/coreView.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
+import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewToolbar.js';
 
 const margin = 12;
 const gap = 12;
@@ -86,10 +85,10 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IDialogService private readonly _dialogService: IDialogService,
@@ -135,6 +134,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		}
 		// For the names of the methods.
 		this._symbolMapService.load();
+		this._projectService.load(options?.from?.uri);
 		this._from = options?.from && { file: options.from.uri.toString(), line: options.from.line };
 		this._schedule();
 	}
@@ -145,6 +145,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, true, undefined));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
+			this._projectService.current.read(reader);
 			this._marksService.marks.read(reader);
 			this._reviewService.pendingFiles.read(reader);
 			this._schedule();
@@ -363,18 +364,19 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 	}
 
 	private _fillAlgorithmToolbar(regions: readonly ICoreRegion[], store: DisposableStore): void {
+		store.add(this._instantiationService.createInstance(ProjectButton, this._toolbar));
 		const marks = regions.reduce((sum, region) => sum + region.marks.length, 0);
 		append(this._toolbar, $('span.core-view-hint.marks')).textContent = marks === 1 ? localize('oneMark', "1 piece of important code") : localize('marks', "{0} pieces of important code", marks);
 		if (regions.some(region => region.marks.some(({ order }) => order !== undefined))) {
 			addButton(this._toolbar, 'text', localize('orderByFile', "Order by File"), localize('orderByFileTip', "Show the important code by file and line again"), () => this._resetOrder(), store, this._hoverService);
 		}
 		append(this._toolbar, $('.core-view-space'));
-		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._commandService, store, this._hoverService);
+		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
 	private _renderMessage(hasNotes: boolean): void {
-		const isEmpty = this._isReady && !hasNotes && !this._places.length && !this._marksService.marks.get().length && !this._reviewService.pendingFiles.get().length;
-		this._message.textContent = isEmpty ? localize('nothing', "No important code yet. Select code in the editor and choose Mark as Important Code in the context menu.") : '';
+		const isEmpty = this._isReady && !hasNotes && !this._places.length && ![...this._marksService.marks.get(), ...this._reviewService.pendingFiles.get()].some(({ uri }) => this._projectService.contains(uri));
+		this._message.textContent = isEmpty ? localize('nothing', "No important code in this project yet. Select code in the editor and choose Mark as Important Code in the context menu.") : '';
 		this._message.classList.toggle('empty', !isEmpty);
 	}
 }

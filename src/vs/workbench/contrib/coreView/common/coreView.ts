@@ -4,13 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 import { Event } from '../../../../base/common/event.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable, ISettableObservable } from '../../../../base/common/observable.js';
+import { IObservable, IReader, ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IRuleItem } from './comparison.js';
 import { IAcceptedChange, ICoreMark, ILines } from './coreMarks.js';
+import { CoreProject } from './coreProject.js';
 import { ISymbolCall, ISymbolEntry } from './symbolMap.js';
 
 export const coreViewEditorId = 'workbench.editor.coreView';
@@ -37,6 +38,7 @@ export const enum CoreViewCommandId {
 	NextChange = 'coreView.nextChange',
 	PreviousChange = 'coreView.previousChange',
 	ToggleMarks = 'coreView.toggleMarks',
+	ChooseProject = 'coreView.chooseProject',
 	NextMark = 'coreView.nextMark',
 	PreviousMark = 'coreView.previousMark',
 }
@@ -79,6 +81,22 @@ export interface ICoreSymbolMapService {
 	readonly calls: IObservable<ReadonlyMap<string, readonly ISymbolCall[]>>;
 	/** Asks for the map, unless that was done before. */
 	load(): void;
+}
+
+// --- the project
+
+export const ICoreProjectService = createDecorator<ICoreProjectService>('coreProjectService');
+
+/** Which project of the opened folders the views show and AI Assist reads. */
+export interface ICoreProjectService {
+	readonly _serviceBrand: undefined;
+	/** A new object after each change, also of the repositories that are known. */
+	readonly current: IObservable<CoreProject>;
+	contains(uri: URI, reader?: IReader): boolean;
+	/** Looks for the repositories, unless that was done before. Until the user chooses, it is the project of `from` or of the active editor. */
+	load(from?: URI): Promise<void>;
+	/** Lets the user choose. */
+	choose(): Promise<void>;
 }
 
 // --- important code

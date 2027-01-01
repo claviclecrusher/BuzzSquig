@@ -17,7 +17,6 @@ import { URI } from '../../../../base/common/uri.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -30,7 +29,8 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
-import { coreViewEditorId, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
+import { CoreProject, inProject } from '../common/coreProject.js';
+import { coreViewEditorId, ICoreProjectService, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
 import { flowGap, IFlowWindow, layoutFlow } from '../common/coreViewFlow.js';
 import { ILayout, IPlacedNode, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { areaAround, findWays, IWayEnd, routeFlow } from '../common/coreViewWays.js';
@@ -38,7 +38,7 @@ import { callLines, containerOf, groupByShown, Structure } from '../common/struc
 import { buildCoreGraph, CoreGraph, fileName, ICoreCall, StructureChange } from '../common/symbolMap.js';
 import { addButton, blockEditorWidth, BlockView, containerSize, ContainerView, estimateEditorHeight, IBlock, IBlockHost, iconButton, IContainerBlock, isBackground, maxEditorHeight, rowOf, sizeOf } from './coreViewBlocks.js';
 import { CoreViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
+import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewToolbar.js';
 import { CoreChanges } from './coreChanges.js';
 import { blockLayer, CoreViewLines, IBox, ILine, ISelectedLine, relationDepth } from './coreViewLines.js';
 import { ProjectViewPane } from './projectViewPane.js';
@@ -83,7 +83,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _changes: CoreChanges | undefined;
 	private _graph = CoreGraph.empty;
 	private _structure = new Structure(CoreGraph.empty, () => undefined);
-	private _graphKey: { readonly structure: unknown; readonly shown: string } | undefined;
+	private _graphKey: { readonly structure: unknown; readonly project: CoreProject; readonly shown: string } | undefined;
 	/** The folders and files that are open. */
 	private _open = new Set<string>();
 	/** The user chose what is open; a map that comes later does not change it. */
@@ -126,10 +126,10 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 	) {
@@ -241,6 +241,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		}
 		this._symbolMapService.load();
 		const from = options?.from;
+		this._projectService.load(from?.uri);
 		if (from) {
 			const file = from.uri.toString();
 			if (this._isRestored) {
@@ -273,6 +274,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, false, this._changes));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
+			this._projectService.current.read(reader);
 			this._symbolMapService.state.read(reader);
 			this._symbolMapService.progress.read(reader);
 			this._changes?.structure.read(reader);
@@ -576,13 +578,27 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		}
 		const alsoShown = new Set([...regions, ...notes].filter(({ nodeId, uri }) => nodeId === uri.toString()).map(({ nodeId }) => nodeId));
 		const shown = [...alsoShown].sort().join('\n');
-		if (this._graphKey?.structure === structure && this._graphKey.shown === shown) {
+		const project = this._projectService.current.get();
+		const before = this._graphKey;
+		if (before?.structure === structure && before.project === project && before.shown === shown) {
 			return;
 		}
-		const isFirst = !this._graph.nodes.size;
-		this._graphKey = { structure, shown };
-		this._graph = buildCoreGraph(structure.files, structure.calls, alsoShown, structure.changes);
+		const isOtherProject = !!before && before.project.uri !== project.uri;
+		if (isOtherProject) {
+			// What was open belongs to the other project.
+			this._isChosen = this._isRestored = false;
+			this._selected = undefined;
+			this._reveal = undefined;
+			this._scroller.scrollLeft = this._scroller.scrollTop = 0;
+			this._forgetFlow();
+		}
+		const isFirst = isOtherProject || !this._graph.nodes.size;
+		this._graphKey = { structure, project, shown };
+		this._graph = buildCoreGraph(inProject(structure.files, project), inProject(structure.calls, project), alsoShown, structure.changes);
 		this._structure = new Structure(this._graph, file => {
+			if (project.uri !== undefined) {
+				return { uri: project.uri, name: project.name };
+			}
 			const folder = this._workspaceService.getWorkspaceFolder(URI.parse(file));
 			return folder ? { uri: folder.uri.toString(), name: folder.name } : undefined;
 		});
@@ -772,6 +788,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _fillStructureToolbar(store: DisposableStore): void {
 		// These wrap on their own, so that the buttons for the review stay under the pointer.
 		const tools = append(this._toolbar, $('.core-view-tools'));
+		store.add(this._instantiationService.createInstance(ProjectButton, tools));
 		if (this._structure.containers.size) {
 			const depth = append(tools, $('.core-view-group'));
 			iconButton(depth, Codicon.collapseAll, localize('foldAll', "Fold All"), () => this._chooseAll(new Set()), store, this._hoverService).disabled = !this._open.size;
@@ -813,7 +830,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
 		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
-		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._commandService, store, this._hoverService);
+		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
 	private _renderMessage(): void {

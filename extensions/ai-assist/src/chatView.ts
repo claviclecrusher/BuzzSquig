@@ -18,8 +18,9 @@ import { isRiskyCommand, Mode, toMode } from './modes';
 import { isNotebook } from './notebooks';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace, runsOnServer } from './place';
+import { Projects, Said, Scope } from './projects';
 import { chatPrompt } from './prompts';
-import { readRules, Rules } from './rules';
+import { readRules, Rules, RulesFolder } from './rules';
 import { followRunLocation, runLocation } from './runLocation';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
@@ -42,6 +43,8 @@ interface Run {
 	log: ToolLog;
 	/** Written while the answer was; goes to the model between two rounds. */
 	queue: Draft[];
+	/** What the answer may read: the project, and what the user named in the conversation. */
+	scope: Promise<Scope>;
 	/** The mode that the model knows of. */
 	toldMode: Mode;
 	/** The commands that wait for the user's answer. */
@@ -82,6 +85,7 @@ type FromView =
 	| { readonly type: 'background'; readonly action: 'show' | 'stop' | 'remove'; readonly id: number }
 	| { readonly type: 'setKey'; readonly provider: Provider }
 	| { readonly type: 'choosePlace' }
+	| { readonly type: 'chooseProject' }
 	| { readonly type: 'chooseRunLocation' }
 	| { readonly type: 'command'; readonly command: ViewCommand };
 
@@ -124,6 +128,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		private readonly marks: Marks,
 		private readonly background: BackgroundCommands,
 		private readonly symbols: SymbolMap,
+		private readonly projects: Projects,
 	) {
 		this.store = new ChatStore(context);
 		this.attachments = new Attachments(tools);
@@ -139,6 +144,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.mode = toMode(context.workspaceState.get(modeKey));
 		this.subscription = vscode.Disposable.from(
 			pending.onDidChangeEdits(() => this.post({ type: 'pending', files: this.pendingFiles() })),
+			projects.onDidChange(() => this.postProject()),
 			followRunLocation(() => this.post({ type: 'runsOn', name: this.runsOn() })),
 			background.onDidChange(() => this.post({ type: 'background', commands: this.backgroundCommands() })),
 			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
@@ -231,6 +237,24 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			hasFolder: !!vscode.workspace.workspaceFolders?.length,
 			autoSummaries: this.settings.summaryAutoUpdate,
 		});
+		await this.postProject();
+	}
+
+	/** Shows which project the assistant reads, and what the user named besides it in this conversation. */
+	private async postProject(): Promise<void> {
+		const { chat } = this;
+		const scope = await this.scope();
+		if (chat === this.chat) {
+			this.post({ type: 'project', name: this.projects.name, named: scope.named.map(uri => this.tools.display(uri)) });
+		}
+	}
+
+	/** What may be read for the next step of the conversation, with what `draft` names. */
+	private scope(draft?: Draft, history = this.history): Promise<Scope> {
+		const messages = history.filter(({ role }) => role === 'user').map(({ content, references }) => ({ text: content, references: references ?? [] }));
+		return this.projects.scope([...messages, ...(draft ? [draft] : [])].map(({ text, references }): Said => ({
+			text, paths: references.filter(({ kind }) => !kind || kind === 'lines' || kind === 'file' || kind === 'folder').map(({ path }) => path),
+		})));
 	}
 
 	/** The machine that commands run on, where there is a choice. */
@@ -499,6 +523,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			case 'chooseRunLocation':
 				await vscode.commands.executeCommand('openremotessh.nodes.chooseRunLocation');
 				break;
+			case 'chooseProject':
+				await vscode.commands.executeCommand('coreView.chooseProject');
+				break;
 			case 'choosePlace':
 				await choosePlace();
 				break;
@@ -553,7 +580,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	/** What the editor shows, for the model: the active file and where the cursor is. */
-	private editorContext(): string | undefined {
+	private editorContext(scope: Scope): string | undefined {
+		const active = vscode.window.activeNotebookEditor?.notebook.uri ?? vscode.window.activeTextEditor?.document.uri;
+		if (active && !scope.contains(active)) {
+			return this.useActiveFile && vscode.workspace.getWorkspaceFolder(active) ? '<editor>A file of another project is open, which you do not read.</editor>' : undefined;
+		}
 		const notebook = vscode.window.activeNotebookEditor?.notebook.uri;
 		if (this.useActiveFile && notebook && vscode.workspace.getWorkspaceFolder(notebook)) {
 			return `<editor file="${this.tools.display(notebook)}"></editor>`;
@@ -670,14 +701,15 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	private async userMessage(draft: Draft): Promise<ChatMessage> {
-		const references = await this.attachments.resolve(draft.references);
-		const context = await this.messageContext();
+		const scope = await this.scope(draft);
+		const references = await this.attachments.resolve(draft.references, scope);
+		const context = await this.messageContext(scope);
 		return { role: 'user', id: crypto.randomUUID(), content: draft.text, mode: this.mode, references, context };
 	}
 
 	/** What the editor adds to a message by itself. */
-	private async messageContext(): Promise<string | undefined> {
-		const editor = this.editorContext();
+	private async messageContext(scope: Scope): Promise<string | undefined> {
+		const editor = this.editorContext(scope);
 		await this.background.ready;
 		const commands = this.background.list().map(command => describeBackground({ ...command, command: command.command.replace(/\s+/g, ' ').slice(0, 300) }).replace('\n', ' '));
 		return [...(editor ? [editor] : []), ...(commands.length ? [`<background_commands>\n${commands.join('\n')}\n</background_commands>`] : [])].join('\n') || undefined;
@@ -710,6 +742,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			answer: newAnswer(),
 			log: newLog(),
 			queue: [],
+			scope: this.scope(),
 			toldMode: this.mode,
 			questions: new Map(),
 			choices: new Map(),
@@ -755,8 +788,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			provider = pick.provider;
 			run.answer.model = pick.model;
 			const withCommands = canRunCommands(this.context);
-			const folders = vscode.workspace.workspaceFolders ?? [];
-			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(), readRules(folders, this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage()]);
+			const scope = await run.scope;
+			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(scope), readRules(rulesFolders(scope), this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage(scope)]);
 			this.showRules(run, rules);
 			await agentLoop({
 				pick,
@@ -845,6 +878,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		};
 		run.toldMode = this.mode;
 		run.history.push(run.answer, message);
+		run.scope = this.scope(undefined, run.history);
 		run.answer = { ...newAnswer(), model };
 		run.log = newLog();
 		run.snapshots = [];
@@ -875,8 +909,10 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		const update = () => post({ type: 'step', step });
 		update();
 		let lastOutput = 0;
+		const scope = await run.scope;
 		const outcome = await this.tools.run(name, input, {
 			by,
+			scope,
 			log: run.log,
 			token: run.source.token,
 			willChange: uri => this.keepSnapshot(run, uri),
@@ -967,7 +1003,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	private async approve(run: Run, step: Step, update: () => void): Promise<boolean> {
-		if (this.mode === 'auto' && canAlwaysRun(step) && !isRiskyCommand(step.command ?? '')) {
+		if (this.mode === 'auto' && canAlwaysRun(step) && !step.reason && !isRiskyCommand(step.command ?? '')) {
 			return true;
 		}
 		// The folder and the node count too: the same command does something else elsewhere.
@@ -1089,6 +1125,13 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		await this.postState();
 		this.post({ type: 'draft', text: message.content });
 	}
+}
+
+/** The project has its own rules. Those of the opened folder are about everything in it, except what other tools read there. */
+function rulesFolders({ current }: Scope): RulesFolder[] {
+	const folders = vscode.workspace.workspaceFolders ?? [];
+	const around = current && vscode.workspace.getWorkspaceFolder(current);
+	return !current || !around ? [...folders] : around.uri.path === current.path ? [around] : [{ uri: current }, { uri: around.uri, isOwnOnly: true }];
 }
 
 function newLog(): ToolLog {

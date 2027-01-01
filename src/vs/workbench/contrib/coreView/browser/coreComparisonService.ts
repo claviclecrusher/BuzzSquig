@@ -21,7 +21,8 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
 import { codeHash, comparisonPath, IRuleBlock, IRuleItem, IRulePlace, IRuleRecord, isSamePlace, isVerdict, matchRecords, parseComparison, parseRules, placeAt, rulesPath, serializeComparison, withResult } from '../common/comparison.js';
-import { IComparedBlock, IComparedPlace, IComparedRule, IComparisonProgress, ICoreComparisonService, RuleState } from '../common/coreView.js';
+import { CoreProject } from '../common/coreProject.js';
+import { IComparedBlock, IComparedPlace, IComparedRule, IComparisonProgress, ICoreComparisonService, ICoreProjectService, RuleState } from '../common/coreView.js';
 import { hasLink } from './agentFolder.js';
 import { ITrackedLines, TrackedLines } from './trackedLines.js';
 
@@ -126,6 +127,8 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	private readonly _tried = new Set<string>();
 	/** The rules that are being checked, by their id. */
 	private _requests = new Map<string, IRuleRequest>();
+	/** The project that the running check is about. */
+	private _checkedProject: CoreProject | undefined;
 	/** The places that the running check of some blocks answers for: those it was asked about, and those of its last answer. */
 	private readonly _checkedPlaces = new Set<string>();
 	private readonly _saveSoon = this._register(new RunOnceScheduler(() => this._folders.forEach(({ folder }) => this._queue.queue(() => this._trySave(folder))), saveDelay));
@@ -138,6 +141,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		@ITextModelService private readonly _textModelService: ITextModelService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
 		@ICommandService private readonly _commandService: ICommandService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
@@ -572,7 +576,10 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			await this._ready;
 			await Promise.all([...this._files].map(([, { loaded }]) => loaded));
 			this._update();
-			const requests = select(this._rules.get()).map(({ rule, isPartial }) => this._requestOf(rule, isPartial)).filter(request => {
+			await this._projectService.load();
+			const project = this._checkedProject = this._projectService.current.get();
+			const rules = rulesInProject(this._rules.get(), project);
+			const requests = select(rules).map(({ rule, isPartial }) => this._requestOf(rule, isPartial)).filter(request => {
 				const key = keyOf(request);
 				const isNew = !this._tried.has(key);
 				// Also those that the user asks for: a check that they stop does not start again by itself.
@@ -587,7 +594,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 				throw new Error(brokenMessage);
 			}
 			this._requests = new Map(requests.map(request => [request.id, request]));
-			for (const { id, blocks } of this._rules.get()) {
+			for (const { id, blocks } of rules) {
 				if (this._requests.has(id)) {
 					blocks.filter(({ isOutdated }) => isOutdated).forEach(({ places }) => places.forEach(place => this._checkedPlaces.add(place.id)));
 				}
@@ -625,6 +632,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			}
 		} finally {
 			this._requests = new Map();
+			this._checkedProject = undefined;
 			this._checkedPlaces.clear();
 			this._progress.set(undefined, undefined);
 			following.dispose();
@@ -675,7 +683,10 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			return lines && model ? hashOf(model, lines.startLine, lines.endLine) : undefined;
 		};
 		const checked = new Set(this._checkedPlaces);
-		const isKept = request.isPartial ? ({ places }: IRuleBlock<IPlace>) => !places.some(({ id }) => checked.has(id)) : undefined;
+		const project = this._checkedProject;
+		// The assistant only saw the code of the project.
+		const isElsewhere = ({ places }: IRuleBlock<IPlace>) => !!places.length && !places.some(({ path }) => !project || project.contains(joinPath(state.folder.uri, path).toString()));
+		const isKept = (block: IRuleBlock<IPlace>) => isElsewhere(block) || request.isPartial && !block.places.some(({ id }) => checked.has(id));
 		found.forEach(({ places }) => places.forEach(({ id }) => this._checkedPlaces.add(id)));
 		this._takeOverPlaces(state);
 		const answer = (state: IFolderState) => changeRecord(state, request.rule, record => withResult(record, request.rule, found, codeOf, isKept));
@@ -703,6 +714,14 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			}
 		}
 	}
+}
+
+/** The rules for a project, those of the opened folder that it is in, without the blocks whose code is in other projects. */
+export function rulesInProject(rules: readonly IComparedRule[], project: CoreProject): readonly IComparedRule[] {
+	return project.uri === undefined ? rules : rules.filter(({ uri }) => project.touches(joinPath(uri, '../..').toString())).map(rule => {
+		const blocks = rule.blocks.filter(({ places }) => !places.length || places.some(({ uri }) => project.contains(uri.toString())));
+		return blocks.length === rule.blocks.length ? rule : { ...rule, blocks };
+	});
 }
 
 function keyOf(request: IRuleRequest): string {

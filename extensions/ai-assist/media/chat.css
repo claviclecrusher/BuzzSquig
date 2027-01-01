@@ -576,6 +576,18 @@ textarea::placeholder {
 	background: var(--vscode-toolbar-hoverBackground);
 }
 
+.runs-on.project {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.runs-on .named {
+	color: var(--vscode-descriptionForeground);
+	margin-left: 6px;
+}
+
 .controls {
 	align-items: center;
 	display: flex;

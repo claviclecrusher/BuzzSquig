@@ -58,13 +58,20 @@ export interface Rules {
 	readonly global: boolean;
 }
 
+/** Where project rules are. */
+export interface RulesFolder {
+	readonly uri: vscode.Uri;
+	/** Only its file for this editor: the others are about a project that is not meant. */
+	readonly isOwnOnly?: boolean;
+}
+
 /** The project rules of `folders` and the global rules, or undefined when there are none. `display` names a file. */
-export async function readRules(folders: readonly vscode.WorkspaceFolder[], globalRules: string, display: (uri: vscode.Uri) => string): Promise<Rules | undefined> {
+export async function readRules(folders: readonly RulesFolder[], globalRules: string, display: (uri: vscode.Uri) => string): Promise<Rules | undefined> {
 	const found = new Map<string /* text */, string /* path */>();
 	for (const folder of folders) {
-		const uris = ruleFiles.map(name => vscode.Uri.joinPath(folder.uri, name));
+		const uris = (folder.isOwnOnly ? [ownFile] : ruleFiles).map(name => vscode.Uri.joinPath(folder.uri, name));
 		try {
-			const rules = await vscode.workspace.fs.readDirectory(vscode.Uri.joinPath(folder.uri, ruleFolder));
+			const rules = folder.isOwnOnly ? [] : await vscode.workspace.fs.readDirectory(vscode.Uri.joinPath(folder.uri, ruleFolder));
 			uris.push(...rules.map(([name]) => name).filter(name => /\.mdc?$/.test(name)).sort().map(name => vscode.Uri.joinPath(folder.uri, ruleFolder, name)));
 		} catch {
 			// No such folder.

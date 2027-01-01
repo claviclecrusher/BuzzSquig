@@ -14,6 +14,7 @@ import { ToolInput, ToolOutcome } from './model';
 import { planName, tempPath } from './modes';
 import { isNotebook, notebookRefusal } from './notebooks';
 import { EditResult, PendingEdits } from './pendingEdits';
+import { Projects, Scope } from './projects';
 import { protectedReason } from './protectedFiles';
 import { exists, tempFolder, writeTempFile } from './tempFiles';
 import { findUnique, keepEnds, numberedLines, sameLinesAtStart } from './textEdits';
@@ -41,7 +42,7 @@ export interface Approval {
 	readonly folder?: string;
 	/** The node of the cluster it runs on, when that is not the machine of the window. */
 	readonly node?: string;
-	/** Why the user is asked about a change, or why the code is important. */
+	/** Why the user is asked about a change, or about a command in any mode, or why the code is important. */
 	readonly reason?: string;
 	/** The new text of a change, or the code to mark. */
 	readonly text?: string;
@@ -61,6 +62,8 @@ export interface ToolCall {
 	readonly by: string;
 	readonly log: ToolLog;
 	readonly token: vscode.CancellationToken;
+	/** What may be read and changed. */
+	readonly scope: Scope;
 	/** Called before a file is changed or created. When that then does not happen, the result has to be called. */
 	willChange(uri: vscode.Uri): Promise<() => Promise<void>>;
 	/** Asks the user. */
@@ -82,6 +85,7 @@ export interface ToolCall {
 /** Longest text of one read. Data files can have lines that alone would fill the conversation. */
 const maxReadLength = 120_000;
 const maxListed = 500;
+const maxNamedProjects = 50;
 const maxHits = 200;
 const maxHitsInFile = 20;
 /** Never searched, also when no ignore file names them. What a project ignores is left out as well. */
@@ -107,7 +111,8 @@ export class WorkspaceTools {
 		private readonly marks: Marks,
 		private readonly background: BackgroundCommands,
 		/** Looks up `query` in the symbol map, `within` a file or folder. */
-		private readonly findSymbols: (query: string, within: string | undefined) => Promise<string>,
+		private readonly findSymbols: (query: string, within: string | undefined, scope: Scope) => Promise<string>,
+		private readonly projects: Projects,
 	) { }
 
 	private get folders(): readonly vscode.WorkspaceFolder[] {
@@ -117,6 +122,12 @@ export class WorkspaceTools {
 	/** The path the model uses for a file. */
 	display(uri: vscode.Uri): string {
 		return vscode.workspace.asRelativePath(uri, this.folders.length > 1).replace(/\\/g, '/');
+	}
+
+	/** How a project is called: by its path, which the folder of the workspace itself does not have. */
+	private nameOf(uri: vscode.Uri): string {
+		const folder = this.folders.find(folder => folder.uri.path === uri.path);
+		return !folder ? this.display(uri) : this.folders.length > 1 ? folder.name : 'the workspace folder itself';
 	}
 
 	/** The file a path given by the model names. Throws when it is outside the workspace. */
@@ -155,20 +166,36 @@ export class WorkspaceTools {
 	}
 
 	/** A short description of the workspace for the model: its folders and what is at their top. */
-	async describe(): Promise<string> {
+	async describe(scope: Scope): Promise<string> {
 		const folders = this.folders;
 		if (!folders.length) {
 			return 'No folder is open in the editor: there are no files to read or change.';
 		}
-		const lines: string[] = ['The workspace (paths are relative to it):'];
-		for (const folder of folders) {
-			const prefix = folders.length > 1 ? `${folder.name}/` : '';
-			if (folders.length > 1) {
-				lines.push(`Folder ${folder.name}:`);
+		const { current, named, others } = scope;
+		const isMultiple = folders.length > 1;
+		const lines: string[] = [];
+		if (current) {
+			lines.push(`The current project, which the user chose, is ${this.nameOf(current)}. The tools only work with it.`);
+			if (named.length) {
+				lines.push(`The user also named these, so the tools work with them too: ${named.map(uri => this.nameOf(uri)).join(', ')}.`);
+			}
+			if (others.length) {
+				lines.push(`Other projects in the workspace: ${others.slice(0, maxNamedProjects).map(uri => this.nameOf(uri)).join(', ')}. Do not read them, with a command either. When you need one, say so: the user opens it by naming it or attaching it with @.`);
+			}
+			lines.push('Paths are relative to the workspace folder, not to the project, and commands start in the workspace folder unless you give folder.');
+		} else {
+			lines.push('The workspace (paths are relative to it):');
+		}
+		for (const folder of current ? [current, ...named] : folders.map(({ uri }) => uri)) {
+			const isWhole = folders.some(({ uri }) => uri.path === folder.path);
+			const name = isWhole && !isMultiple ? '' : this.nameOf(folder);
+			const prefix = name && `${name}/`;
+			if (name) {
+				lines.push(`Folder ${name}:`);
 			}
 			let entries: [string, vscode.FileType][] = [];
 			try {
-				entries = await vscode.workspace.fs.readDirectory(folder.uri);
+				entries = await vscode.workspace.fs.readDirectory(folder);
 			} catch {
 				// Unreadable folder: listed without content.
 			}
@@ -212,19 +239,31 @@ export class WorkspaceTools {
 	}
 
 	/** Runs a tool that only looks. Undefined for another one. */
-	async inspect(name: string, input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome | undefined> {
+	async inspect(name: string, input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome | undefined> {
+		const outside = this.outside(input.path, scope) ?? this.outside(input.folder, scope);
+		if (outside) {
+			return { ok: false, text: outside };
+		}
 		switch (name) {
-			case 'list_files': return this.listFiles(input, token);
+			case 'list_files': return this.listFiles(input, token, scope);
 			case 'read_file': return this.readFile(input);
-			case 'search': return this.search(input, token);
-			case 'find_symbols': return this.findSymbolsByName(input, token);
-			case 'get_problems': return this.getProblems(input, token);
+			case 'search': return this.search(input, token, scope);
+			case 'find_symbols': return this.findSymbolsByName(input, token, scope);
+			case 'get_problems': return this.getProblems(input, token, scope);
 			default: return undefined;
 		}
 	}
 
+	/** Why a tool does not work with a path: it is in a project that the user neither chose nor named. */
+	private outside(given: ToolInput[string], scope: Scope): string | undefined {
+		if (typeof given !== 'string' || !given.trim() || scope.touches(this.resolve(given))) {
+			return undefined;
+		}
+		return `${given} is not in the current project, ${this.nameOf(scope.current!)}. Only the user can open another project, by naming it in a message or attaching it with @. Go on without it, or tell them what you need it for.`;
+	}
+
 	async run(name: string, input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
-		const seen = await this.inspect(name, input, call.token);
+		const seen = await this.inspect(name, input, call.token, call.scope);
 		if (seen) {
 			return seen;
 		}
@@ -245,13 +284,23 @@ export class WorkspaceTools {
 	}
 
 	/** The files that match one of `patterns`. */
-	async files(patterns: string[], max: number, token?: vscode.CancellationToken): Promise<vscode.Uri[]> {
-		return vscode.workspace.findFiles2(patterns, { exclude: ignored, useIgnoreFiles, maxResults: max }, token);
+	async files(patterns: string[], max: number, token?: vscode.CancellationToken, scope?: Scope): Promise<vscode.Uri[]> {
+		const found = await vscode.workspace.findFiles2(patterns, { exclude: this.excluded(scope), useIgnoreFiles, maxResults: max }, token);
+		return scope ? found.filter(uri => scope.contains(uri)) : found;
 	}
 
-	private async listFiles(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
+	/** What is not searched: other projects are left out from the start, so that they do not use up the limit. */
+	private excluded(scope: Scope | undefined): vscode.GlobPattern[] {
+		return [...ignored, ...(scope?.others ?? []).filter(other => !scope!.touches(other)).map(other => {
+			const folder = vscode.workspace.getWorkspaceFolder(other)!;
+			const path = other.path.slice(folder.uri.path.length).replace(/^\//, '').replace(/[*?{}[\]]/g, '[$&]');
+			return new vscode.RelativePattern(folder, path ? `${path}/**` : '**');
+		})];
+	}
+
+	private async listFiles(input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome> {
 		const pattern = typeof input.pattern === 'string' && input.pattern.trim() ? input.pattern.trim() : '**/*';
-		const found = await this.files([pattern], maxListed + 1, token);
+		const found = await this.files([pattern], maxListed + 1, token, scope);
 		if (!found.length) {
 			return { ok: true, text: 'No files match.' };
 		}
@@ -286,7 +335,7 @@ export class WorkspaceTools {
 		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
 	}
 
-	private async findSymbolsByName(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
+	private async findSymbolsByName(input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome> {
 		const query = typeof input.query === 'string' ? input.query.trim() : '';
 		const within = typeof input.path === 'string' ? input.path.trim() : '';
 		if (!query && !within) {
@@ -299,14 +348,14 @@ export class WorkspaceTools {
 		let subscription: vscode.Disposable | undefined;
 		const stopped = new Promise<undefined>(resolve => subscription = token.onCancellationRequested(() => resolve(undefined)));
 		try {
-			const text = await Promise.race([this.findSymbols(query, folder), stopped]);
+			const text = await Promise.race([this.findSymbols(query, folder, scope), stopped]);
 			return text === undefined ? { ok: false, text: 'Stopped.' } : { ok: true, text };
 		} finally {
 			subscription?.dispose();
 		}
 	}
 
-	private async search(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
+	private async search(input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome> {
 		const query = String(input.query);
 		if (!query) {
 			return { ok: false, text: 'The query is empty.' };
@@ -315,12 +364,12 @@ export class WorkspaceTools {
 		const response = vscode.workspace.findTextInFiles2(
 			{ pattern: query, isRegExp: !!input.is_regex, isCaseSensitive: /[A-Z]/.test(input.is_regex ? query.replace(/\\./g, '') : query) },
 			// More than is shown: one file can have most of the matches.
-			{ include, exclude: ignored, useIgnoreFiles, maxResults: maxHits * 10, previewOptions: { charsPerLine: 300 } },
+			{ include, exclude: this.excluded(scope), useIgnoreFiles, maxResults: maxHits * 10, previewOptions: { charsPerLine: 300 } },
 			token,
 		);
 		const files = new Map<string, Map<number, string>>();
 		for await (const result of response.results) {
-			if (result instanceof vscode.TextSearchMatch2) {
+			if (result instanceof vscode.TextSearchMatch2 && scope.contains(result.uri)) {
 				const name = this.display(result.uri);
 				const lines = files.get(name) ?? new Map<number, string>();
 				files.set(name, lines);
@@ -367,18 +416,18 @@ export class WorkspaceTools {
 		}
 	}
 
-	private async getProblems(input: ToolInput, token: vscode.CancellationToken): Promise<ToolOutcome> {
+	private async getProblems(input: ToolInput, token: vscode.CancellationToken, scope: Scope): Promise<ToolOutcome> {
 		await this.problemsSettled(token);
-		return { ok: true, text: this.problems(typeof input.path === 'string' && input.path.trim() ? this.resolve(input.path) : undefined) };
+		return { ok: true, text: this.problems(typeof input.path === 'string' && input.path.trim() ? this.resolve(input.path) : undefined, scope) };
 	}
 
-	/** The errors and warnings of one file or of the workspace, as text. */
-	problems(uri: vscode.Uri | undefined): string {
+	/** The errors and warnings of one file or of all in `scope`, as text. */
+	problems(uri: vscode.Uri | undefined, scope: Scope): string {
 		const only = uri?.toString();
 		const lines: string[] = [];
 		let more = 0;
 		for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
-			if (only ? uri.toString() !== only : !vscode.workspace.getWorkspaceFolder(uri)) {
+			if (only ? uri.toString() !== only : !vscode.workspace.getWorkspaceFolder(uri) || !scope.contains(uri)) {
 				continue;
 			}
 			for (const diagnostic of diagnostics) {
@@ -483,7 +532,8 @@ export class WorkspaceTools {
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
 		// The one the user is asked about, also when they change the place meanwhile
 		const node = runLocation()?.node;
-		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label, node: node?.name })) {
+		const other = this.projects.namedIn(command, call.scope);
+		if (!await call.approve({ kind: input.background ? 'background' : 'run', command, folder: label, node: node?.name, reason: other && vscode.l10n.t("It names another project: {0}", this.nameOf(other)) })) {
 			return { ok: false, text: 'The user did not let this command run. Go on without it, or say what you need it for.' };
 		}
 		if (typeof input.decision === 'string') {
