@@ -15,7 +15,7 @@ import { idsOf, MapSymbol, SymbolModel } from './symbolModel';
 import { FileSummaries, findText, generatedMark, listText, Made, mapFiles, promptText } from './symbolText';
 import { Part, SummaryStore } from './summaryStore';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
-import { exists, writeWhole } from './tempFiles';
+import { exists, moveOver, writeWhole } from './tempFiles';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
 // or when the structure view asks for it, follows the files from then on, and is written to `.nazar/symbols`
@@ -713,7 +713,7 @@ export class SymbolMap implements vscode.Disposable {
 		try {
 			await fs.promises.mkdir(path.dirname(file.fsPath), { recursive: true });
 			await fs.promises.writeFile(`${file.fsPath}.new`, JSON.stringify({ version: cacheVersion, files: [...this.versions] }));
-			await fs.promises.rename(`${file.fsPath}.new`, file.fsPath);
+			await moveOver(`${file.fsPath}.new`, file.fsPath);
 		} catch (error) {
 			console.warn('[ai-assist] could not keep the symbol map', error);
 		}
