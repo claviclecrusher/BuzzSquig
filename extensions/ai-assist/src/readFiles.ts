@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { openCurrent } from './documents';
 import { ToolInput, ToolOutcome } from './model';
 import { Scope } from './projects';
 import { WorkspaceTools } from './tools';
@@ -31,7 +32,7 @@ export class ReadFiles {
 		const outcome = await this.tools.inspect(name, input, this.token, this.scope);
 		if (name === 'read_file' && outcome?.ok) {
 			const uri = this.tools.resolve(String(input.path));
-			this.texts.set(uri.toString(), (await vscode.workspace.openTextDocument(uri)).getText());
+			this.texts.set(uri.toString(), (await openCurrent(uri)).getText());
 		}
 		return outcome ?? { ok: false, text: `Unknown tool: ${name}` };
 	}
@@ -43,7 +44,7 @@ export class ReadFiles {
 		if (before === undefined) {
 			return `Read ${path} before you report code of it.`;
 		}
-		const document = await vscode.workspace.openTextDocument(uri);
+		const document = await openCurrent(uri);
 		if (document.getText() !== before) {
 			return `${path} changed since you read it. Read it again, then report its code.`;
 		}

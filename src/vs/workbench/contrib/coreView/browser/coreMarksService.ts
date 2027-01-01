@@ -26,7 +26,7 @@ import { MovedFiles } from '../../aiReview/browser/movedFiles.js';
 import { anchorOf, coreMarksPath, findMark, ICoreMark, parseMarks, serializeMarks, withoutLines } from '../common/coreMarks.js';
 import { placeBefore } from '../common/algorithmLayout.js';
 import { ICoreMarksService, IPlacedMark } from '../common/coreView.js';
-import { moveFromAgentFolder, moveMarks } from './agentFolder.js';
+import { hasLink, moveFromAgentFolder, moveMarks } from './agentFolder.js';
 import { TrackedLines } from './trackedLines.js';
 
 export const coreMarkColor = registerColor('coreView.importantCode', { dark: '#d7ae3a', light: '#b8860b', hcDark: '#ffd54a', hcLight: '#7a5a00' }, localize('importantCodeColor', "Color of code that is marked as important, in the editor and in the structure view."));
@@ -296,6 +296,9 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		}
 		const text = serializeMarks(this.marks.get().filter(mark => this._workspaceService.getWorkspaceFolder(mark.uri)?.uri.toString() === key));
 		if (text !== state?.text) {
+			if (await hasLink(folder.uri, coreMarksPath, this._fileService)) {
+				throw new Error(localize('link', "{0} leads elsewhere through a symbolic link.", coreMarksPath));
+			}
 			await this._fileService.writeFile(this._fileOf(folder), VSBuffer.fromString(text));
 			this._folders.set(key, { text, isBroken: false });
 		}

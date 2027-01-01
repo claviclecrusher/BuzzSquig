@@ -21,6 +21,8 @@ const here = import.meta.dirname;
 const root = path.resolve(here, '../../../..');
 
 const isWindows = process.platform === 'win32';
+/** A path that starts in the workspace and leads out of it. Set when the workspace is there. */
+const absolutePath = { path: '' };
 
 // What the "model" does for each message, by how many tool results it has seen since.
 const claudeScripts = {
@@ -98,6 +100,27 @@ const claudeScripts = {
 		],
 		[{ text: 'Tried.' }],
 	],
+	'Edit while I type': [
+		[{ tool: 'propose_edit', input: { path: '.vscode/typed.txt', find: 'beta', replace: 'BETA' } }],
+		[{ text: 'Edited.' }],
+	],
+	'Fill the empty file': [
+		[
+			{ tool: 'create_file', input: { path: 'empty.py', content: 'a = 1\n' } },
+			{ tool: 'propose_edit', input: { path: 'empty.py', find: 'a', replace: 'b' } },
+			{ tool: 'propose_edit', input: { path: 'empty.py', find: '', replace: 'a = 1\n' } },
+		],
+		[{ text: 'Filled.' }],
+	],
+	'Format and edit': [
+		// The command writes the open file, and what comes next uses it at once.
+		[
+			{ tool: 'run_command', input: { command: 'node format.js' } },
+			{ tool: 'read_file', input: { path: 'formatted.txt' } },
+			{ tool: 'propose_edit', input: { path: 'formatted.txt', find: 'one', replace: 'ONE' } },
+		],
+		[{ text: 'Done.' }],
+	],
 	'Follow the rules': [
 		[{ text: 'Followed.' }],
 	],
@@ -113,8 +136,10 @@ const claudeScripts = {
 		[
 			{ tool: 'search', input: { query: 'greet' } },
 			{ tool: 'search', input: { query: 'gre+t\\(', is_regex: true, include: '**/*.js' } },
+			{ tool: 'search', input: { query: 'greet(', include: './' } },
 			{ tool: 'list_files', input: {} },
 			{ tool: 'read_file', input: { path: '../outside.txt' } },
+			{ tool: 'read_file', input: absolutePath },
 		],
 		[{ text: 'Seen.' }],
 	],
@@ -181,6 +206,7 @@ const mock = server.url;
 // The long form: Windows names the folder of a user in a short one, too.
 const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-e2e-')));
 const workspace = path.join(scratch, 'workspace');
+absolutePath.path = `${workspace.replace(/\\/g, '/')}/../outside.txt`;
 fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
 fs.writeFileSync(path.join(workspace, 'src', 'app.js'), `function greet(name) {\n\treturn 'Hello ' + name;\n}\n\nmodule.exports = { greet };\n`);
 fs.writeFileSync(path.join(workspace, 'README.md'), '# Scratch project\n');

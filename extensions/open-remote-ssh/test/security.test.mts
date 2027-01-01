@@ -64,6 +64,43 @@ test('the connection token is in no command line while the server starts', { ski
 	}
 });
 
+test('the variables of SendEnv arrive as they are', { skip: process.platform !== 'linux' }, () => {
+	const sendEnvVars = { FIRST: 'p$HOME$$x', SECOND: 'C:\\folder\\', THIRD: '`echo run`', FOURTH: `it's "quoted"` };
+	const script = generateBashInstallScript({
+		id: 'test', quality: 'stable', version: '1.0.0', commit: 'c'.repeat(40), extensionIds: [], envVariables: [], sendEnvVars, useSocketPath: false,
+		serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: 'https://localhost/none',
+		serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', scriptPreventExit: false,
+	});
+	const start = script.slice(0, script.indexOf('TMP_DIR='));
+	const names = Object.keys(sendEnvVars);
+	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(0, -1), Object.values(sendEnvVars));
+});
+
+test('a folder for the server can have a space in its name, and the server that runs there is found again', { skip: process.platform !== 'linux' }, async () => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-space-'));
+	const commit = 'd'.repeat(40);
+	const data = path.join(home, 'my data');
+	fs.mkdirSync(path.join(data, 'bin', commit, 'bin'), { recursive: true });
+	fs.writeFileSync(path.join(data, 'bin', commit, 'bin', 'fake-server'), '#!/bin/sh\nfor argument; do echo "$argument" >> "$HOME/arguments"; done\necho "Extension host agent listening on 12345"\nsleep 5\n', { mode: 0o755 });
+	const script = generateBashInstallScript({
+		id: 'test', quality: 'stable', version: '1.0.0', commit, extensionIds: ['a.b', 'c.d'], envVariables: [], sendEnvVars: {}, useSocketPath: false,
+		serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: 'https://localhost/none', customInstallPath: data,
+		serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', scriptPreventExit: false,
+	});
+	try {
+		const run = () => /connectionToken==(.*)==/.exec(execFileSync('bash', ['-c', script], { env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))?.[1];
+		const token = run();
+		assert.deepStrictEqual({ isStarted: token?.length === 32, again: run() === token, arguments: fs.readFileSync(path.join(home, 'arguments'), 'utf8').split('\n').slice(0, -1) }, {
+			isStarted: true, again: true, arguments: [
+				'--start-server', '--host=127.0.0.1', '--port=0', `--server-data-dir=${data}`, '--install-extension', 'a.b', '--install-extension', 'c.d',
+				'--connection-token-file', path.join(data, `.${commit}.${os.hostname()}.token`), '--telemetry-level', 'off', '--enable-remote-auto-shutdown', '--accept-server-license-terms',
+			]
+		});
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+});
+
 test('a host that is recorded with keys of other types is told from one that is not recorded', () => {
 	const entry = (hostsPattern: string, keyType: string, revoked = false) => ({ hostsPattern, keyType, keyBase64: 'AAAA', revoked, file: 'known_hosts', line: 0 });
 	const entries = [entry('server', 'ssh-rsa'), entry('other', 'ssh-ed25519'), entry('server', 'ecdsa-sha2-nistp256', true)];

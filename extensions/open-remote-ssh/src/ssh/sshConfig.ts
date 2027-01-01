@@ -41,6 +41,11 @@ export function getSSHConfigPath() {
     return sshConfigPath ? untildify(sshConfigPath) : defaultSSHConfigPath;
 }
 
+/** Whether `uri` is the SSH configuration. On Windows its path has the letter of the drive in lower case, unlike the one of the home folder. */
+export function isSSHConfigFile(uri: vscode.Uri): boolean {
+    return uri.fsPath === vscode.Uri.file(getSSHConfigPath()).fsPath;
+}
+
 function isDirective(line: Line): line is Directive {
     return line.type === SSHConfig.DIRECTIVE;
 }
@@ -61,6 +66,21 @@ function isIncludeDirective(line: Line): line is Section {
 // They aren't regular SSH aliases the user configured, so they shouldn't be listed.
 function isSpecialHost(value: string) {
     return /(^|\/)\./.test(value);
+}
+
+/** The blocks around those that come from a file which is included inside of a block. */
+const enclosing = new WeakMap<Line, readonly Section[]>();
+
+/** The names of a `Host` line. */
+function namesOf({ value }: Section): string[] {
+    return Array.isArray(value) ? value.map(({ val }) => val) : [value];
+}
+
+/** Whether a `Host` or `Match` block applies to `host`. */
+function appliesTo(block: Section, host: string, matchExec: boolean): boolean {
+    const probe = new SSHConfig();
+    probe.push({ ...block, config: SSHConfig.parse('Applies yes') });
+    return probe.compute(host, { matchExec }).Applies === 'yes';
 }
 
 const SSH_CONFIG_PROPERTIES: Record<string, string> = {
@@ -104,15 +124,55 @@ function normalizeSSHConfig(config: SSHConfig) {
 }
 
 async function resolveInclude(line: Section, userConfig: boolean): Promise<SSHConfig[]> {
-    const values = (line.value as string).split(',').map(s => s.trim());
+    // Several files on one line come as an array
+    const values = Array.isArray(line.value) ? line.value.map(({ val }) => val) : line.value.split(',').map(s => s.trim());
     const configs: SSHConfig[] = [];
     for (const value of values) {
         const cwd = path.dirname(userConfig ? defaultSSHConfigPath : systemSSHConfig);
+        const files: string[] = [];
         for await (const p of fs.promises.glob(normalizeToSlash(untildify(value)), { cwd })) {
-            configs.push(await parseSSHConfigFromFile(path.resolve(cwd, p), userConfig));
+            const file = path.resolve(cwd, p);
+            // A pattern such as `config.d/*` can also match a folder
+            if (!(await fs.promises.stat(file).catch(() => undefined))?.isDirectory()) {
+                files.push(file);
+            }
+        }
+        // The first value of a setting counts, so the order matters. Like OpenSSH, by name.
+        for (const file of files.sort()) {
+            configs.push(await parseSSHConfigFromFile(file, userConfig));
         }
     }
     return configs;
+}
+
+/**
+ * A `Host` or `Match` block has no end of its own, so an `Include` after it is in the block: ssh takes the settings of
+ * that file only where the block applies. Returns the block in parts, with what is included between them.
+ */
+async function resolveIncludesIn(block: Section, userConfig: boolean): Promise<Line[]> {
+    const parts: Line[] = [];
+    let part: Section | undefined;
+    const add = (line: Line) => {
+        if (isSection(line)) {
+            enclosing.set(line, [...enclosing.get(line) ?? [], block]);
+            parts.push(line);
+            part = undefined;
+            return;
+        }
+        if (!part) {
+            part = { ...block, config: new SSHConfig() };
+            parts.push(part);
+        }
+        part.config.push(line);
+    };
+    for (const line of block.config) {
+        if (isIncludeDirective(line)) {
+            (await resolveInclude(line, userConfig)).flat().forEach(add);
+        } else {
+            add(line);
+        }
+    }
+    return parts.length ? parts : [block];
 }
 
 async function parseSSHConfigFromFile(filePath: string, userConfig: boolean) {
@@ -122,35 +182,17 @@ async function parseSSHConfigFromFile(filePath: string, userConfig: boolean) {
     }
     const config = normalizeSSHConfig(SSHConfig.parse(content));
 
-    const includedConfigs: [number, SSHConfig[]][] = [];
-    for (let i = 0; i < config.length; i++) {
-        const line = config[i];
+    const lines: Line[] = [];
+    for (const line of config) {
         if (isIncludeDirective(line)) {
-            includedConfigs.push([i, await resolveInclude(line, userConfig)]);
+            lines.push(...(await resolveInclude(line, userConfig)).flat());
         } else if (isSection(line)) {
-            // ssh config has no block terminator, so an `Include` written after a
-            // `Host` or `Match` block is parsed as a child of that block. ssh reads
-            // the file linearly, so any `Host` the included file declares ends the
-            // enclosing block — the included lines belong next to it, not inside it.
-            const hoisted: SSHConfig[] = [];
-            for (let j = line.config.length - 1; j >= 0; j--) {
-                const child = line.config[j];
-                if (isIncludeDirective(child)) {
-                    hoisted.unshift(...await resolveInclude(child, userConfig));
-                    line.config.splice(j, 1);
-                }
-            }
-            if (hoisted.length) {
-                includedConfigs.push([i + 1, hoisted]);
-            }
+            lines.push(...await resolveIncludesIn(line, userConfig));
+        } else {
+            lines.push(line);
         }
     }
-    for (const [idx, includeConfigs] of includedConfigs.reverse()) {
-        // A hoisted include is inserted after its section, everything else
-        // replaces the `Include` directive it came from.
-        const deleteCount = idx < config.length && isIncludeDirective(config[idx]) ? 1 : 0;
-        config.splice(idx, deleteCount, ...includeConfigs.flat());
-    }
+    config.splice(0, config.length, ...lines);
 
     return config;
 }
@@ -173,6 +215,13 @@ export default class SSHConfiguration {
         return results.join('');
     }
 
+    /** For the paths in which OpenSSH also replaces `${NAME}` by the environment variable. One that is not set stays as it is. */
+    static interpolatePath(str: string, values: Record<string, string>): string {
+        return str.split(/(\$\{\w+\})/).map((part, i) => i % 2
+            ? process.env[part.slice(2, -1)] ?? part
+            : SSHConfiguration.interpolate(part, values)).join('');
+    }
+
     static async loadFromFS(): Promise<SSHConfiguration> {
         const config = await parseSSHConfigFromFile(getSSHConfigPath(), true);
         config.push(...await parseSSHConfigFromFile(systemSSHConfig, false));
@@ -189,8 +238,7 @@ export default class SSHConfiguration {
             if (isHostSection(line)) {
                 // A single `Host` line can declare several names, all of which
                 // share the block's configuration.
-                const values = Array.isArray(line.value) ? line.value.map(v => v.val) : [line.value];
-                for (const value of values) {
+                for (const value of namesOf(line)) {
                     const isPattern = /^!/.test(value) || /[?*]/.test(value);
                     if (!isPattern && !isSpecialHost(value)) {
                         hosts.add(value);
@@ -208,7 +256,7 @@ export default class SSHConfiguration {
      */
     getServers(): ConfiguredServer[] {
         return this.getAllConfiguredHosts()
-            .map(name => ({ name, config: this.sshConfig.compute(name, { matchExec: false }) as HostConfiguration }))
+            .map(name => ({ name, config: this.compute(name, false) }))
             .filter(({ config }) => config.User !== 'git')
             .map(({ name, config }) => {
                 const hostname = config.HostName ? SSHConfiguration.interpolate(config.HostName, { '%': '%', 'h': name }) : name;
@@ -218,6 +266,23 @@ export default class SSHConfiguration {
     }
 
     getHostConfiguration(host: string): HostConfiguration {
-        return this.sshConfig.compute(host) as HostConfiguration;
+        const config = this.compute(host, true);
+        const isNone = (key: string) => String(config[key]).toLowerCase() === 'none';
+        // Like OpenSSH: the first one of the two counts, also when it is `none`. Only a command can follow `ProxyJump none`.
+        const [first, second] = Object.keys(config).filter(key => key === 'ProxyJump' || key === 'ProxyCommand');
+        if (second && !(first === 'ProxyJump' && isNone(first))) {
+            delete config[second];
+        }
+        for (const key of ['ProxyJump', 'ProxyCommand'].filter(isNone)) {
+            delete config[key];
+        }
+        return config;
+    }
+
+    private compute(host: string, matchExec: boolean): HostConfiguration {
+        const config = new SSHConfig();
+        // A host that a file names itself is found also when the file is included in the block of another one.
+        config.push(...this.sshConfig.filter(line => (isHostSection(line) && namesOf(line).includes(host)) || (enclosing.get(line) ?? []).every(block => appliesTo(block, host, matchExec))));
+        return config.compute(host, { matchExec }) as HostConfiguration;
     }
 }

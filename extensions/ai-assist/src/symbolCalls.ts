@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RawFile } from './symbolExtract';
-import { append, isPython, lastPart, MapSymbol, outerPart, SymbolModel } from './symbolModel';
+import { languageOf, RawFile } from './symbolExtract';
+import { append, asModule, isPython, isSameLanguage, isScript, lastPart, MapSymbol, outerPart, SymbolModel } from './symbolModel';
 
 // Which function or class of the project a call means. Only what the text makes certain is told: a call of
 // something in a variable, for example, is left out.
@@ -31,7 +31,7 @@ interface FunctionInfo {
 }
 
 const constructors = ['__init__', 'constructor', 'new'];
-const isScript = (path: string) => /\.[cm]?[jt]sx?$/.test(path);
+const isCpp = (path: string) => languageOf(path) === 'cpp';
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
 export class SymbolCalls {
@@ -41,6 +41,10 @@ export class SymbolCalls {
 	private classes = new Map<string /* id */, ClassInfo>();
 	private classesByName = new Map<string, ClassInfo[]>();
 	private functions = new Map<string /* last part of the name */, FunctionInfo[]>();
+	/** The files of JavaScript by their path as an import writes it. */
+	private scripts = new Map<string, string[]>();
+	/** What `modules` found. */
+	private readonly modulesByName = new Map<string, readonly string[]>();
 
 	of(path: string): readonly Call[] | undefined {
 		return this.calls.get(path);
@@ -52,7 +56,7 @@ export class SymbolCalls {
 		let isVisible = false;
 		for (const path of paths) {
 			const symbols = model.files.get(path);
-			const surface = symbols && JSON.stringify([model.rawFiles.get(path)?.imports, symbols.map(({ id, kind, parent, bases, has }) => [id, kind, parent, bases, has])]);
+			const surface = symbols && JSON.stringify([model.rawFiles.get(path)?.imports, model.rawFiles.get(path)?.passesOn, model.rawFiles.get(path)?.namespaces, symbols.map(({ id, kind, parent, bases, has }) => [id, kind, parent, bases, has])]);
 			if (surface === undefined) {
 				isVisible = this.surfaces.delete(path) || isVisible;
 			} else if (this.surfaces.get(path) !== surface) {
@@ -84,7 +88,12 @@ export class SymbolCalls {
 		this.classes = new Map();
 		this.classesByName = new Map();
 		this.functions = new Map();
+		this.scripts = new Map();
+		this.modulesByName.clear();
 		for (const [path, symbols] of files) {
+			if (isScript(path)) {
+				append(this.scripts, asModule(path), path);
+			}
 			for (const symbol of symbols) {
 				if (symbol.kind === 'class') {
 					const info: ClassInfo = { symbol, path, methods: new Map() };
@@ -138,7 +147,8 @@ export class SymbolCalls {
 		}
 		if (parts[0] === 'super') {
 			const bases = (own && this.classes.get(own)?.symbol.bases) || [];
-			for (const { target } of bases) {
+			// Elsewhere only the first can be the class that is extended; the others are interfaces.
+			for (const { target } of isPython(path) ? bases : bases.slice(0, 1)) {
 				const method = target && (parts.length > 1 ? this.method(target, parts[1]) : this.construct(target));
 				if (method) {
 					return method;
@@ -152,27 +162,67 @@ export class SymbolCalls {
 		if (isScript(path)) {
 			return this.scriptTarget(name, path, file, model);
 		}
-		// Java and C++ leave out `this`.
-		if (own && /\.(?:java|c|cc|cpp|cxx|cu|h|hh|hpp|hxx|cuh)$/.test(path)) {
-			const method = this.member(own, parts, false);
-			if (method) {
-				return method;
-			}
+		if (isCpp(path)) {
+			return this.cppTarget(name, path, file, own, model);
+		}
+		if (path.endsWith('.go')) {
+			return this.goTarget(name, path, file, model);
+		}
+		// Java leaves out `this`.
+		const method = own && path.endsWith('.java') ? this.member(own, parts, false) : undefined;
+		if (method) {
+			return method;
 		}
 		const outer = outerPart(name);
-		if (outer) {
-			const type = model.find(outer, path, file);
-			if (type) {
-				return this.method(type, last);
-			}
+		const outerType = outer ? model.find(outer, path, file) : undefined;
+		if (outerType) {
+			return this.method(outerType, last);
 		}
-		const isGo = path.endsWith('.go');
-		const all = (this.functions.get(last) ?? []).filter(entry => entry.path.slice(entry.path.lastIndexOf('.')) === path.slice(path.lastIndexOf('.')) || /\.(?:c|cu|h)/.test(path));
+		const all = (this.functions.get(last) ?? []).filter(entry => isSameLanguage(path, entry.path));
 		const within = lastPart(outer);
-		const functions = isGo ? all.filter(entry => outer ? folderOf(`/${entry.path}`).endsWith(`/${outer}/`) : folderOf(entry.path) === folderOf(path))
-			: path.endsWith('.rs') && outer && !['crate', 'super'].includes(within) ? all.filter(entry => `/${entry.path}`.replace(/(?:\/mod)?\.rs$/, '').endsWith(`/${within}`)) : all;
-		const type = isGo ? undefined : model.find(name, path, file);
+		const functions = path.endsWith('.rs') && outer && !['crate', 'super'].includes(within) ? all.filter(entry => `/${entry.path}`.replace(/(?:\/mod)?\.rs$/, '').endsWith(`/${within}`)) : all;
+		const type = model.find(name, path, file);
 		return this.only(functions, path) ?? (type && !functions.length ? this.construct(type) : undefined);
+	}
+
+	private cppTarget(name: string, path: string, file: RawFile, own: string | undefined, model: SymbolModel): string | undefined {
+		const scopes = name.split('::');
+		const last = scopes.pop()!;
+		// `a.f()` is a method of what is in `a`, which is known for the fields of the own class only.
+		const method = own && !scopes.length ? this.member(own, last.split('.'), false) : undefined;
+		if (method || last.includes('.') || scopes[0] === 'std') {
+			return method;
+		}
+		const outerType = scopes.length ? model.find(scopes.join('.'), path, file) : undefined;
+		if (outerType) {
+			return this.method(outerType, last);
+		}
+		const functions = (this.functions.get(last) ?? []).filter(entry => isCpp(entry.path) && (!scopes.length || model.rawFiles.get(entry.path)?.namespaces?.includes(scopes[scopes.length - 1])));
+		const type = functions.length ? undefined : model.find([...scopes, last].join('.'), path, file);
+		return this.only(functions, path) ?? (type && this.construct(type));
+	}
+
+	private goTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
+		const outer = outerPart(name);
+		const all = (this.functions.get(lastPart(name)) ?? []).filter(entry => entry.path.endsWith('.go'));
+		if (!outer) {
+			return this.only(all.filter(entry => folderOf(entry.path) === folderOf(path)), path);
+		}
+		const imported = file.imports && Object.hasOwn(file.imports, outer) ? file.imports[outer].split('/') : undefined;
+		if (!imported) {
+			const type = model.find(outer, path, file);
+			return type && this.method(type, lastPart(name));
+		}
+		// The path of a package starts with the name of the module, which is not in the folders of the project.
+		const shared = all.map(entry => {
+			const folder = folderOf(entry.path).split('/').slice(0, -1);
+			const length = [...folder].reverse().findIndex((part, i) => part !== imported[imported.length - 1 - i]);
+			const count = length < 0 ? folder.length : length;
+			// One name alone can be a package of someone else, such as `errors`.
+			return count > 1 || (count && folder.length === 1) ? count : 0;
+		});
+		const most = Math.max(1, ...shared);
+		return this.only(all.filter((_, i) => shared[i] === most), path);
 	}
 
 	private pythonTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -212,7 +262,11 @@ export class SymbolCalls {
 		const last = rest.at(-1) ?? first;
 		const imported = file.imports && Object.hasOwn(file.imports, first) ? file.imports[first] : undefined;
 		if (imported === undefined) {
-			const own = (this.functions.get(last) ?? []).filter(entry => entry.path === path && lastPart(entry.id.slice(entry.id.lastIndexOf('#') + 1)) === last && (rest.length > 0) === !entry.isTop);
+			const namespace = rest.at(-2) ?? (rest.length ? first : '');
+			const own = (this.functions.get(last) ?? []).filter(entry => {
+				const full = entry.id.slice(entry.id.lastIndexOf('#') + 1);
+				return entry.path === path && lastPart(full) === last && lastPart(outerPart(full)) === namespace;
+			});
 			const type = rest.length > 1 ? undefined : model.find(first, path, file);
 			return own.length ? own[own.length - 1].id
 				: type && this.classes.get(type)?.path === path ? (rest.length ? this.method(type, last) : this.construct(type)) : undefined;
@@ -221,15 +275,18 @@ export class SymbolCalls {
 		if (!/^(?:\.|@\/|~|#|src\/)/.test(module)) {
 			return undefined;
 		}
-		const isIn = (other: string) => this.isModule(module, path, other);
 		// `import * as x`, `import x`, `import { x }`
 		const [wanted, ...members] = original === '' ? rest : [original === 'default' ? first : original, ...rest];
 		if (!wanted || members.length > 1) {
 			return undefined;
 		}
+		const modules = this.modules(module, path);
+		const exported = original || wanted;
+		// A module can pass on what another file has. An alias can mean a folder that is not known.
+		const isElsewhere = modules.length ? modules.some(other => model.rawFiles.get(other)?.passesOn?.some(passed => passed === '*' || passed === exported)) : !module.startsWith('.');
 		const pick = <T extends { readonly path: string }>(all: readonly T[]): T | undefined => {
-			const near = all.filter(entry => isIn(entry.path));
-			return near.length === 1 ? near[0] : !near.length && all.length === 1 ? all[0] : undefined;
+			const near = all.filter(entry => modules.includes(entry.path));
+			return near.length === 1 ? near[0] : !near.length && isElsewhere && all.length === 1 ? all[0] : undefined;
 		};
 		if (!members.length) {
 			const found = pick((this.functions.get(wanted) ?? []).filter(entry => entry.isTop && isScript(entry.path)));
@@ -241,21 +298,26 @@ export class SymbolCalls {
 		return type && (members.length ? this.method(type.symbol.id, members[0]) : this.construct(type.symbol.id));
 	}
 
-	/** Whether the module that the file at `from` imports is the file at `path`. */
-	private isModule(module: string, from: string, path: string): boolean {
-		const plain = (name: string) => name.replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
-		if (!module.startsWith('.')) {
-			return `/${plain(path)}`.endsWith(`/${plain(module.replace(/^[@~#]?\/?/, ''))}`);
-		}
-		const parts = folderOf(from).split('/').filter(Boolean);
-		for (const part of module.split('/')) {
+	/** The files that the module which the file at `from` imports can be. */
+	private modules(module: string, from: string): readonly string[] {
+		const isRelative = module.startsWith('.');
+		const parts = isRelative ? folderOf(from).split('/').filter(Boolean) : [];
+		for (const part of isRelative ? module.split('/') : []) {
 			if (part === '..') {
 				parts.pop();
 			} else if (part !== '.') {
 				parts.push(part);
 			}
 		}
-		return plain(path) === plain(parts.join('/'));
+		if (isRelative) {
+			return this.scripts.get(asModule(parts.join('/'))) ?? [];
+		}
+		const name = `/${asModule(module.replace(/^[@~#]?\/?/, ''))}`;
+		let found = this.modulesByName.get(name);
+		if (!found) {
+			this.modulesByName.set(name, found = [...this.scripts].flatMap(([other, paths]) => `/${other}`.endsWith(name) ? paths : []));
+		}
+		return found;
 	}
 
 	/** The function in this file or else the only one. */
@@ -301,7 +363,7 @@ export class SymbolCalls {
 		const own = (info.symbol.has ?? []).filter(entry => entry.attribute === attribute);
 		if (own.length) {
 			// More than one name: a list of objects, for example, or one of two classes.
-			return own.length === 1 ? own[0].target : undefined;
+			return own.length === 1 && !own[0].isInside ? own[0].target : undefined;
 		}
 		for (const { target } of info.symbol.bases ?? []) {
 			const found = target && this.held(target, attribute, seen);

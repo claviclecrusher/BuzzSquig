@@ -70,6 +70,11 @@ export interface IMergeDecision {
 	readonly content: IMergeContent;
 }
 
+/** What the user is writing and has not decided for yet. Changed in place with every key. */
+export interface IMergeDraft {
+	text: string;
+}
+
 /** A place where both sides changed the same lines, or a file of which one side has to be taken. */
 export interface IMergeConflict {
 	readonly id: string;
@@ -78,6 +83,7 @@ export interface IMergeConflict {
 	readonly part?: { readonly index: number; readonly mine: string; readonly base?: string; readonly remote: string; readonly line: number; readonly before: string; readonly after: string };
 	readonly proposal?: IMergeProposal;
 	readonly decision?: IMergeDecision;
+	readonly draft?: IMergeDraft;
 }
 
 /** Code that git merges without a conflict but that does not work afterwards. Found by the AI. */
@@ -92,6 +98,7 @@ export interface IMergeBreak {
 	readonly reason: string;
 	/** What takes the place of `find`, or `undefined` in it when it stays. */
 	readonly decision?: { readonly choice: 'proposal' | 'edited' | 'keep'; readonly text: string };
+	readonly draft?: IMergeDraft;
 }
 
 export interface IMergeSummary {
@@ -141,7 +148,7 @@ export function keepDecisions(conflicts: readonly IMergeConflict[], before: read
 	}
 	return conflicts.map(conflict => {
 		const same = known.get(keyOf(conflict))?.shift();
-		return same ? { ...conflict, proposal: same.proposal, decision: same.decision } : conflict;
+		return same ? { ...conflict, proposal: same.proposal, decision: same.decision, draft: same.draft } : conflict;
 	});
 }
 

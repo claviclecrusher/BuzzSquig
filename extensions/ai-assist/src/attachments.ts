@@ -110,7 +110,14 @@ export class Attachments {
 	}
 
 	private async folder(path: string): Promise<string> {
-		const inside = (await this.paths()).filter(other => other.startsWith(path) && !other.endsWith('/')).sort();
+		// The folder of the workspace itself has an absolute path, unlike what is in it.
+		const wanted = this.tools.resolve(path.replace(/(?<=.)\/$/, '')).path;
+		const root = vscode.workspace.workspaceFolders?.find(({ uri }) => uri.path === wanted);
+		const start = !root ? path : vscode.workspace.workspaceFolders!.length > 1 ? `${root.name}/` : '';
+		const inside = (await this.paths()).filter(other => other.startsWith(start) && !other.endsWith('/')).sort();
+		if (!inside.length) {
+			return '(No files. Those that git ignores are not listed.)';
+		}
 		const shown = inside.slice(0, 500);
 		return shown.join('\n') + (inside.length > shown.length ? `\n(… and ${inside.length - shown.length} more files; use list_files)` : '');
 	}
@@ -121,7 +128,7 @@ export class Attachments {
 			return '(No folder is open.)';
 		}
 		const git = (...args: string[]) => new Promise<string>((resolve, reject) => {
-			execFile('git', args, { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
+			execFile('git', ['-c', 'core.quotePath=false', '-c', 'color.status=false', ...args], { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
 		});
 		const [status, diff] = await Promise.all([git('status', '--short', '--', '.'), git('diff', 'HEAD', '--no-color', '--no-ext-diff', '--', '.')]);
 		return status.trim() ? `${status}\n${keepEnds(diff, maxChangesLength)}` : '(No uncommitted changes.)';

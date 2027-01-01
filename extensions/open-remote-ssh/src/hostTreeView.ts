@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import SSHConfiguration, { getSSHConfigPath } from './ssh/sshConfig';
+import SSHConfiguration, { isSSHConfigFile } from './ssh/sshConfig';
 import { RemoteLocationHistory } from './remoteLocationHistory';
 import { Disposable } from './common/disposable';
 import { addNewHost, openRemoteSSHLocationWindow, openRemoteSSHWindow, openSSHConfigFile } from './commands';
@@ -49,7 +49,7 @@ export class HostTreeDataProvider extends Disposable implements vscode.TreeDataP
             }
         }));
         this._register(vscode.workspace.onDidSaveTextDocument(e => {
-            if (e.uri.fsPath === getSSHConfigPath()) {
+            if (isSSHConfigFile(e.uri)) {
                 this.refresh();
             }
         }));

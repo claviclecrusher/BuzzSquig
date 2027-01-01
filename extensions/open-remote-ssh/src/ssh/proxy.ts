@@ -111,7 +111,7 @@ export function spawnProxyCommand(value: string | string[], tokens: Record<strin
 }
 
 /**
- * The port a `ProxyJump` hop listens on.
+ * The port a `ProxyJump` hop listens on. One that the `ProxyJump` names goes before the one of the hop's own settings.
  *
  * A jump host does not inherit the target's `Port`; ssh falls back to 22 for it.
  * Both the connection made to a hop and the `forwardOut` that reaches the next
@@ -119,7 +119,7 @@ export function spawnProxyCommand(value: string | string[], tokens: Record<strin
  * non-default port is dialed on that port instead of its own.
  */
 export function getProxyJumpPort(dest: SSHDestination, config: Record<string, string>): number {
-    return (config['Port'] && parseInt(config['Port'], 10)) || dest.port || 22;
+    return dest.port || (config['Port'] && parseInt(config['Port'], 10)) || 22;
 }
 
 export const MAX_PROXY_JUMPS = 10;

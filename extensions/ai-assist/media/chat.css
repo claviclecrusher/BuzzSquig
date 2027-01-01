@@ -724,6 +724,14 @@ button.send.stop {
 	margin-bottom: 0;
 }
 
+.markdown li > p {
+	margin: 4px 0;
+}
+
+.markdown blockquote > :last-child {
+	margin-bottom: 0;
+}
+
 .markdown blockquote {
 	border-left: 2px solid var(--vscode-textBlockQuote-border);
 	color: var(--vscode-descriptionForeground);

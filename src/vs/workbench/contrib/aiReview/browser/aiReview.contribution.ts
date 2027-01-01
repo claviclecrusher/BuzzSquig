@@ -28,6 +28,7 @@ import { EditorsOrder, isDiffEditorInput } from '../../../common/editor.js';
 import { IDecorationData, IDecorationsProvider, IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
+import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { AiReviewCommandId, aiReviewOriginalScheme, ctxAiReviewFilePending, ctxAiReviewPending, ctxInAiChat, IAiReviewEdit, IAiReviewFile, IAiReviewService, IAiReviewSnapshot } from '../common/aiReview.js';
 import { ProjectViewPane } from '../../coreView/browser/projectViewPane.js';
 import { CoreViewCommandId, isProjectView } from '../../coreView/common/coreView.js';
@@ -48,6 +49,8 @@ CommandsRegistry.registerCommand('_aiReview.summary', async accessor => {
 });
 CommandsRegistry.registerCommand('_aiReview.snapshot', (accessor, uri: UriComponents) => accessor.get(IAiReviewService).snapshot(URI.revive(uri)));
 CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriComponents, snapshot: IAiReviewSnapshot) => accessor.get(IAiReviewService).restore(URI.revive(uri), snapshot));
+/** Takes over what is on disk. The editor can still have the text from before when a program has just written the file. */
+CommandsRegistry.registerCommand('_aiReview.refresh', (accessor, uri: UriComponents) => accessor.get(ITextFileService).files.get(URI.revive(uri))?.resolve());
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
 	const service = accessor.get(IAiReviewService);
 	const file = service.getFile(URI.revive(uri));

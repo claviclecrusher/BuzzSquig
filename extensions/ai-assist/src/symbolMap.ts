@@ -36,7 +36,7 @@ const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 4;
+const cacheVersion = 6;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
 const agentFolder = '.nazar';
@@ -572,7 +572,14 @@ export class SymbolMap implements vscode.Disposable {
 		this.disposables.push(
 			watcher,
 			watcher.onDidChange(changed),
-			watcher.onDidCreate(changed),
+			watcher.onDidCreate(async uri => {
+				changed(uri);
+				// Of a folder that was renamed or moved here only the folder is told.
+				if (!languageOf(uri.path) && !skipped.test(`${this.workspace.display(uri)}/`) && await isFolder(uri)) {
+					this.listChanged = true;
+					this.schedule();
+				}
+			}),
 			// Sooner than the watcher, for a look-up right after an edit.
 			vscode.workspace.onDidSaveTextDocument(document => changed(document.uri)),
 			watcher.onDidDelete(uri => {
@@ -767,6 +774,10 @@ async function readText(uri: vscode.Uri): Promise<string | undefined> {
 	} catch {
 		return undefined;
 	}
+}
+
+async function isFolder(uri: vscode.Uri): Promise<boolean> {
+	return vscode.workspace.fs.stat(uri).then(({ type }) => !!(type & vscode.FileType.Directory), () => false);
 }
 
 async function exists(uri: vscode.Uri): Promise<boolean> {

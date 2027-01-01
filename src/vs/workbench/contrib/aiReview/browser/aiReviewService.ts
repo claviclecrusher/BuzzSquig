@@ -618,9 +618,18 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				const files = this._tracked.get().map(({ file }) => file).filter(file => isEqualOrParent(file.uri, source));
 				const stored = files.filter(file => file.pending.get()).map(file => this._stored(file));
 				files.forEach(file => this._untrack(file.uri));
+				// A file that was there is replaced: what waited in it, also as a whole, is gone.
+				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, target))) {
+					this._untrack(file.uri);
+				}
 				for (const entry of stored) {
 					const uri = URI.revive(entry.uri);
-					await this._load({ ...entry, uri: isEqual(uri, source) ? target : joinPath(target, relativePath(source, uri)!) });
+					const moved = isEqual(uri, source) ? target : joinPath(target, relativePath(source, uri)!);
+					await this._work(moved, async () => {
+						// It can be followed again since, to look for lost changes.
+						this._untrack(moved);
+						await this._load({ ...entry, uri: moved });
+					});
 				}
 			}
 		}

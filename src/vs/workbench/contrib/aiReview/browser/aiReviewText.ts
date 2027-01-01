@@ -23,7 +23,7 @@ export interface IReviewedText {
 /**
  * Applies a change of the user to `original` as well, unless it is inside a waiting change: then it becomes
  * part of that. A waiting change consists of whole lines, so what the user types at the start or the end of
- * one of its lines is inside, and new lines of the user before or after it are not. Lines that a change only
+ * one of its lines is inside, and whole lines that the user adds or deletes before or after it are not. Lines that a change only
  * removed are not in the text, so nothing next to their place is inside.
  */
 export function applyUserEdit({ original, edit }: { original: string; edit: StringEdit }, change: StringReplacement): { original: string; edit: StringEdit; onOriginal: StringEdit } {
@@ -41,8 +41,10 @@ export function applyUserEdit({ original, edit }: { original: string; edit: Stri
 	const userChange = afterLastLine(edit, newRanges, change);
 	const userEdit = StringEdit.single(userChange);
 	const { start, endExclusive } = userChange.replaceRange;
+	// Whole lines of the user that are deleted right above a change are as little in it as new ones there.
+	const endsLine = () => userChange.newText ? userChange.newText.endsWith('\n') : !userChange.replaceRange.isEmpty && isLineStart(edit.apply(original), start);
 	const isAtEdge = edit.replacements.some(({ replaceRange, newText }, index) => newText && (
-		endExclusive === newRanges[index].start && !userChange.newText.endsWith('\n') && isLineStart(original, replaceRange.start) && (!/^\r?\n/.test(newText) || newText.endsWith('\n') || !replaceRange.isEmpty)
+		endExclusive === newRanges[index].start && isLineStart(original, replaceRange.start) && !endsLine() && (!/^\r?\n/.test(newText) || newText.endsWith('\n') || !replaceRange.isEmpty)
 		|| start === newRanges[index].endExclusive && (!newText.endsWith('\n') || hasNewLastLine(original, replaceRange)) && !/^\r?\n/.test(userChange.newText)));
 	const onOriginal = isAtEdge ? undefined : userEdit.tryRebase(edit.inverse(original));
 	if (!onOriginal) {

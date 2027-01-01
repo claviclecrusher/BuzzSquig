@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { openCurrent } from './documents';
 import { selectModel } from './inlineEdit';
 import { agentLoop, friendly, isCancellation, ToolInput } from './model';
 import { isNotebook } from './notebooks';
@@ -186,7 +187,7 @@ export class Recommender {
 		const changed: string[] = [];
 		for (const { description, place: { uri, startLine, endLine, title, reason, code } } of picked ?? []) {
 			// The user can have taken a while to choose.
-			const document = await vscode.workspace.openTextDocument(uri);
+			const document = await openCurrent(uri);
 			if (linesOf(document, startLine, endLine) !== code) {
 				changed.push(description);
 			} else if (!await vscode.commands.executeCommand<boolean>('_coreView.addMark', uri, startLine, endLine, `${title}: ${reason}`)) {

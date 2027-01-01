@@ -10,7 +10,7 @@ import { before, test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { Parser, Language } = require('@vscode/tree-sitter-wasm');
-const { extract, languageOf } = require('../out/symbolExtract.js');
+const { extract, forParser, languageOf } = require('../out/symbolExtract.js');
 const { SymbolModel } = require('../out/symbolModel.js');
 const { SymbolCalls } = require('../out/symbolCalls.js');
 const { listText, mapFiles, promptText, findText } = require('../out/symbolText.js');
@@ -29,7 +29,7 @@ async function parse(sources: Sources) {
 	for (const [name, text] of Object.entries(sources)) {
 		const parser = new Parser();
 		parser.setLanguage(await Language.load(path.join(grammars, `tree-sitter-${languageOf(name)}.wasm`)));
-		files.set(name, extract(parser.parse(text).rootNode, languageOf(name)));
+		files.set(name, extract(parser.parse(forParser(text, languageOf(name))).rootNode, languageOf(name), [], text));
 	}
 	return files;
 }
@@ -174,6 +174,13 @@ test('Rust: a trait implemented in another file', async () => {
 	assert.deepStrictEqual({ relations: relations(model), parent: model.files.get('b.rs')[1].parent }, { relations: ['a.rs#A T b.rs#T'], parent: 'a.rs#A' });
 });
 
+test('Rust: a trait that is gone, implemented in a third file', async () => {
+	const model = await mapOf({ 'a.rs': 'struct A;', 'b.rs': 'trait T {}', 'c.rs': 'impl T for A { fn f(&self) {} }' });
+	const before = relations(model);
+	model.update(new Map([['b.rs', undefined]]));
+	assert.deepStrictEqual({ before, after: relations(model) }, { before: ['a.rs#A T b.rs#T'], after: ['a.rs#A T -'] });
+});
+
 test('The files of .nazar/symbols', async () => {
 	const files = mapFiles((await mapOf(project)).files);
 	assert.deepStrictEqual([...files.keys()].sort(), ['_overview.md', '_root.md', 'pkg.md']);
@@ -244,6 +251,9 @@ class Block(nn.Module):
 def build(init, Block=None):
     init()
     layers.init(Block())
+def check():
+    class Block: pass
+    return Block()
 `,
 		'train.py': `
 from models.gpt import Block, build
@@ -278,7 +288,7 @@ function f() { return new A(null); }`,
 		}),
 		cpp: await callsOf({ 'a.cpp': 'struct B { void go() {} };\nstruct A { B* b; void f() { g(); this->g(); b->go(); h(); auto x = new B(); } void g() {} };\nint h() { return 0; }' }),
 		java: await callsOf({ 'A.java': 'class A { B b; A() {} void f() { g(); this.b.go(); new B(); B.make(); } void g() {} }\nclass B { void go() {} static void make() {} }' }),
-		go: await callsOf({ 'm/a.go': 'package m\ntype A struct { b B }\ntype B struct {}\nfunc (a *A) F() { a.G(); a.b.H(); help(); n.Out() }\nfunc (a *A) G() {}\nfunc (b B) H() {}\nfunc help() {}', 'n/b.go': 'package n\nfunc Out() {}\nfunc help() {}' }),
+		go: await callsOf({ 'm/a.go': 'package m\nimport "example.com/n"\ntype A struct { b B }\ntype B struct {}\nfunc (a *A) F() { a.G(); a.b.H(); help(); n.Out() }\nfunc (a *A) G() {}\nfunc (b B) H() {}\nfunc help() {}', 'n/b.go': 'package n\nfunc Out() {}\nfunc help() {}' }),
 		rust: await callsOf({ 'a.rs': 'struct A { b: B }\nstruct B {}\nimpl B { fn new() -> B { B {} } fn go(&self) {} }\nimpl A { fn f(&self) { self.g(); self.b.go(); B::new(); help(); Self::h(); } fn g(&self) {} fn h() {} }\nfn help() {}' }),
 	}, {
 		typescript: [
@@ -416,4 +426,160 @@ test('The hash of a file: its names and the code outside of them', async () => {
 		'name.py': 'import a\nx = 1\ndef g(): return 1\n', 'script.py': 'x = 1\n', 'imports.py': '# re-exports\nfrom a import b\n',
 	})).values()].map(file => file.hash);
 	assert.deepStrictEqual([hashes[0] === hashes[1], hashes[0] === hashes[2], !!hashes[3], !!hashes[4]], [true, false, true, false]);
+});
+
+test('C++: qualifiers of CUDA and macros that only the project knows', async () => {
+	assert.deepStrictEqual(await linesOf('ops.cu', `
+template <int A>
+__launch_bounds__(256, A) __global__ void kernel(float* x) { }
+extern "C" __global__ void plain(float* x) { }
+static MY_INLINE float scale(float x) { return x; }
+class TORCH_API Linear final : public Module {
+  public:
+    __host__ __device__ int size() const { return n; }
+    int n;
+};
+struct FOO other = {1};
+`), await linesOf('ops.cu', `
+template <int A>
+void kernel(float* x) { }
+extern "C" { void plain(float* x) { } }
+static float scale(float x) { return x; }
+class Linear final : public Module {
+  public:
+    int size() const { return n; }
+    int n;
+};
+struct FOO other = {1};
+`));
+});
+
+test('C++: CUDA macros of a project, beginnings that depend on a condition and functions of a friend', async () => {
+	const code = `
+#define CUTLASS_DEVICE __forceinline__ __device__
+struct Cache {
+	CUTLASS_DEVICE cute::tuple<int, int> indices() { return {}; }
+	CUTLASS_HOST_DEVICE
+	Cache(int n) { data = make(n)(_, _); }
+#ifdef ROCM
+	Cache() : id(1)
+#else
+	Cache() : id(2)
+#endif
+	, size(3) { }
+	friend Cache inverse(const Cache &m) { return m; }
+};
+#if defined(WIN32)
+DWORD WINAPI work(void *p)
+#else
+void *work(void *p)
+#endif
+{
+}
+struct __align__(8) Pair { int a; };
+int main() { }
+`;
+	const expected = ['class Cache', 'method Cache.indices', 'method Cache.Cache', 'method Cache.Cache', 'function inverse', 'function work', 'class Pair', 'function main'];
+	const found = async (text: string) => (await parse({ 'cache.cuh': text })).get('cache.cuh')!.symbols.map((symbol: { kind: string; name: string }) => `${symbol.kind} ${symbol.name}`);
+	assert.deepStrictEqual([await found(code), await found(code.replace(/\n/g, '\r\n'))], [expected, expected]);
+});
+
+test('Classes with the same name: the imported one, also through a module that only passes it on', async () => {
+	const model = await mapOf({
+		'lib/__init__.py': 'from .utils import Mixin\nfrom .layers import *\n',
+		'lib/utils.py': 'class Mixin: pass\n',
+		'lib/layers.py': 'class Block: pass\n',
+		'lib/dummies.py': 'class Mixin: pass\nclass Block: pass\n',
+		'lib/models/gpt.py': 'from ...lib import Mixin, Block as Part\nclass GPT(Mixin, Part): pass\n',
+		'web/line.ts': 'export class Line { }\nexport class Event { }\n',
+		'web/gpu/line.ts': 'export class Line { }\n',
+		'web/thick.ts': `import { Line } from './line';\nimport { Event } from '../../base/event';\nimport { Line as Other } from './gpu/line.js';\nclass Thick extends Line { event: Event; other: Other; }\n`,
+	});
+	const targets = (path: string) => model.files.get(path).flatMap((symbol: MapSymbol) => [...symbol.bases ?? [], ...symbol.has ?? []].map(({ name, target }) => `${name}: ${target}`));
+	assert.deepStrictEqual([targets('lib/models/gpt.py'), targets('web/thick.ts')], [
+		['Mixin: lib/utils.py#Mixin', 'Part: lib/layers.py#Block'],
+		['Line: web/line.ts#Line', 'Event: undefined', 'Other: web/gpu/line.ts#Line'],
+	]);
+});
+
+test('TypeScript: no call of something else with the same name', async () => {
+	assert.deepStrictEqual(await callsOf({
+		'path.ts': 'export const normalize = make();\n',
+		'other.ts': 'export function normalize() { }\nexport function passed() { }\n',
+		'index.ts': `export { passed } from './other';\n`,
+		'item.ts': 'export class Item { map() { } run() { } }\nexport interface Runs { dispose(): void }\n',
+		'use.ts': `
+import { normalize } from './path';
+import { passed } from './index';
+import { missing } from './gone';
+import { Item, Runs } from './item';
+import { Base } from 'library';
+namespace Registry { export function get() { } }
+class List extends Base implements Runs {
+	one = this.add(new Item(() => []));
+	many: Item[] = [];
+	dispose() { super.dispose(); }
+	go() { this.many.map(); this.one.map(); normalize(); passed(); missing(); Registry.get(); Other.INSTANCE.get(); }
+}
+`,
+		'gone/away.ts': 'export function missing() { }\n',
+	}), [
+		'use.ts#List > item.ts#Item',
+		'use.ts#List.go > item.ts#Item.map',
+		'use.ts#List.go > other.ts#passed',
+		'use.ts#List.go > use.ts#Registry.get',
+	]);
+});
+
+test('C++: a name in a variable, a library or another language is not one of the project', async () => {
+	const files = {
+		'text.h': 'namespace text { class string { public: void clear(); bool empty(); }; void sort(); }\n',
+		'util.cpp': 'namespace util { void size() { } void max() { } }\nvoid run() { }\nvoid plain() { }\n',
+		'set.py': 'def set_all():\n    pass\n\nclass Base:\n    pass\n',
+		'use.cpp': `
+template<class T> struct Box { static void make() { } };
+struct Part { void go() { } void size() { } };
+struct Use : Base {
+	std::string name;
+	std::vector<Part> parts;
+	std::unique_ptr<Part> one;
+	void all(Work & work, void (*plain)(int)) {
+		auto run = [](int a) { return a; };
+		name.clear(); parts.size(); one->go(); work.size(); std::max(1, 2); set_all();
+		run(1); plain(1); util::max(); Box<int>::make();
+	}
+};
+`,
+	};
+	assert.deepStrictEqual(await callsOf(files), [
+		'use.cpp#Use.all > use.cpp#Part.go',
+		'use.cpp#Use.all > util.cpp#max',
+		'use.cpp#Use.all > use.cpp#Box.make',
+	]);
+});
+
+test('Go: a package is what the imports say', async () => {
+	assert.deepStrictEqual(await callsOf({
+		'internal/errors/errors.go': 'package errors\nfunc New() { }\n',
+		'internal/server/server.go': 'package server\nfunc Start() { }\n',
+		'tools/server/server.go': 'package server\nfunc Start() { }\n',
+		'main.go': `package main
+import (
+	"errors"
+	"example.com/app/internal/server"
+	own "example.com/app/internal/errors"
+)
+func step() { }
+func (s *Server) Run(step func()) { s.stop(); step() }
+func (s *Server) stop() { }
+type Server struct { }
+func main() { errors.New(); own.New(); server.Start(); step() }
+func other() { server := find(); server.Start() }
+`,
+	}), [
+		'main.go#Server.Run > main.go#Server.stop',
+		'main.go#main > internal/errors/errors.go#New',
+		'main.go#main > internal/server/server.go#Start',
+		'main.go#main > main.go#step',
+	]);
 });

@@ -68,14 +68,17 @@ export default class SSHConnection {
                     if (err) {
                         return reject(err);
                     }
+                    // A character outside of ASCII can come in two pieces.
+                    stream.setEncoding('utf8');
+                    stream.stderr.setEncoding('utf8');
                     let stdout = '';
                     let stderr = '';
                     stream.on('close', function () {
                         return resolve({ stdout, stderr });
-                    }).on('data', function (data: Buffer | string) {
-                        stdout += data.toString();
-                    }).stderr.on('data', function (data: Buffer | string) {
-                        stderr += data.toString();
+                    }).on('data', function (data: string) {
+                        stdout += data;
+                    }).stderr.on('data', function (data: string) {
+                        stderr += data;
                     });
                 });
             });
@@ -114,6 +117,9 @@ export default class SSHConnection {
                     if (err) {
                         return reject(err);
                     }
+                    // A character outside of ASCII can come in two pieces.
+                    stream.setEncoding('utf8');
+                    stream.stderr.setEncoding('utf8');
                     let stdout = '';
                     let stderr = '';
                     let resolved = false;
@@ -121,16 +127,16 @@ export default class SSHConnection {
                         if (!resolved) {
                             return resolve({ stdout, stderr });
                         }
-                    }).on('data', function (data: Buffer | string) {
-                        stdout += data.toString();
+                    }).on('data', function (data: string) {
+                        stdout += data;
 
                         if (tester(stdout, stderr)) {
                             resolved = true;
 
                             return resolve({ stdout, stderr });
                         }
-                    }).stderr.on('data', function (data: Buffer | string) {
-                        stderr += data.toString();
+                    }).stderr.on('data', function (data: string) {
+                        stderr += data;
 
                         if (tester(stdout, stderr)) {
                             resolved = true;

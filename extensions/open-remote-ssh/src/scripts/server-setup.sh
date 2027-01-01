@@ -346,41 +346,41 @@ if [[ "$MODIFY_PRODUCT_JSON" == "true" ]]; then
 fi
 
 # Try to find if server is already running
-if [[ -f $SERVER_PIDFILE ]]; then
-  SERVER_PID="$(cat $SERVER_PIDFILE)"
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A 2>/dev/null || ps -o pid,args) | grep -E "^ *$SERVER_PID " | grep $SERVER_SCRIPT )"
+if [[ -f "$SERVER_PIDFILE" ]]; then
+  SERVER_PID="$(cat "$SERVER_PIDFILE")"
+  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A 2>/dev/null || ps -o pid,args) | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT" )"
 else
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A || ps -o pid,args) | grep $SERVER_SCRIPT | grep -v grep )"
+  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A || ps -o pid,args) | grep -F -- "$SERVER_SCRIPT" | grep -v grep )"
 fi
 
 if [[ -z $SERVER_RUNNING_PROCESS ]]; then
-  if [[ -f $SERVER_LOGFILE ]]; then
-    rm $SERVER_LOGFILE
+  if [[ -f "$SERVER_LOGFILE" ]]; then
+    rm "$SERVER_LOGFILE"
   fi
-  if [[ -f $SERVER_TOKENFILE ]]; then
-    rm $SERVER_TOKENFILE
+  if [[ -f "$SERVER_TOKENFILE" ]]; then
+    rm "$SERVER_TOKENFILE"
   fi
 
-  touch $SERVER_TOKENFILE
-  chmod 600 $SERVER_TOKENFILE
+  touch "$SERVER_TOKENFILE"
+  chmod 600 "$SERVER_TOKENFILE"
   # Made here and not sent with this script: every user of this machine can read the command line that has the script
   SERVER_CONNECTION_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   if [[ ${#SERVER_CONNECTION_TOKEN} -ne 32 ]]; then
     echo "Error: cannot make a connection token from /dev/urandom"
     fail_and_exit 1
   fi
-  echo $SERVER_CONNECTION_TOKEN > $SERVER_TOKENFILE
+  echo $SERVER_CONNECTION_TOKEN > "$SERVER_TOKENFILE"
 
   # The server must not keep the install lock (descriptor 9) after this script
-  $SERVER_SCRIPT --start-server --host=127.0.0.1 $SERVER_LISTEN_FLAG $SERVER_DATA_DIR_FLAG $SERVER_VALIDATION_FLAG $SERVER_INITIAL_EXTENSIONS --connection-token-file $SERVER_TOKENFILE --telemetry-level off --enable-remote-auto-shutdown --accept-server-license-terms &> $SERVER_LOGFILE 9>&- &
+  "$SERVER_SCRIPT" --start-server --host=127.0.0.1 "$SERVER_LISTEN_FLAG" ${SERVER_DATA_DIR_FLAG:+"$SERVER_DATA_DIR_FLAG"} $SERVER_VALIDATION_FLAG $SERVER_INITIAL_EXTENSIONS --connection-token-file "$SERVER_TOKENFILE" --telemetry-level off --enable-remote-auto-shutdown --accept-server-license-terms &> "$SERVER_LOGFILE" 9>&- &
   STARTED_PID=$!
-  echo $STARTED_PID > $SERVER_PIDFILE
+  echo $STARTED_PID > "$SERVER_PIDFILE"
 else
   echo "Server script is already running $SERVER_SCRIPT"
 fi
 
-if [[ -f $SERVER_TOKENFILE ]]; then
-  SERVER_CONNECTION_TOKEN="$(cat $SERVER_TOKENFILE)"
+if [[ -f "$SERVER_TOKENFILE" ]]; then
+  SERVER_CONNECTION_TOKEN="$(cat "$SERVER_TOKENFILE")"
 else
   echo "Error: server token file not found $SERVER_TOKENFILE"
   fail_and_exit 1
@@ -388,13 +388,13 @@ fi
 
 waitUntil=$((SECONDS+60))
 while (( SECONDS < waitUntil )); do
-  if [[ -f $SERVER_LOGFILE ]]; then
-    if [[ -n "$(cat $SERVER_LOGFILE | grep 'Error loading shared library libstdc++.so')" ]]; then
+  if [[ -f "$SERVER_LOGFILE" ]]; then
+    if [[ -n "$(cat "$SERVER_LOGFILE" | grep 'Error loading shared library libstdc++.so')" ]]; then
       echo "Error: missing libstdc++"
       break;
     fi
 
-    LISTENING_ON="$(cat $SERVER_LOGFILE | grep -E 'Extension host agent listening on .+' | sed 's/Extension host agent listening on //')"
+    LISTENING_ON="$(cat "$SERVER_LOGFILE" | grep -E 'Extension host agent listening on .+' | sed 's/Extension host agent listening on //')"
     if [[ -n $LISTENING_ON ]]; then
       break
     fi
@@ -409,7 +409,7 @@ while (( SECONDS < waitUntil )); do
   sleep 0.1 || sleep 1
 done
 
-if [[ ! -f $SERVER_LOGFILE ]]; then
+if [[ ! -f "$SERVER_LOGFILE" ]]; then
   echo "Error: server log file not found $SERVER_LOGFILE"
   fail_and_exit 1
 fi

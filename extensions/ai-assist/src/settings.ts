@@ -186,13 +186,14 @@ export class Settings {
 
 	/** Models of the local server: the configured ones, or else what the server reports (cached for a minute). */
 	private async local(): Promise<string[]> {
+		const baseUrl = this.localBaseUrl;
+		if (!baseUrl) {
+			// Without an address the client would send the code to OpenAI.
+			return [];
+		}
 		const configured = this.configured('local');
 		if (configured.length) {
 			return configured;
-		}
-		const baseUrl = this.localBaseUrl;
-		if (!baseUrl) {
-			return [];
 		}
 		const cached = this.localModels;
 		if (cached && cached.baseUrl === baseUrl && Date.now() - cached.at < 60_000) {

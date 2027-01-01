@@ -169,6 +169,11 @@ try {
 	await page.keyboard.press('Enter');
 	await page.keyboard.type(second.trim());
 	await editor.until('the own text is in the editor', async () => (await codeOf(0)).includes('clip_norm=1.0'));
+	check(await button(bar, 'Merge').isDisabled(), true, 'no merge while an own version is written');
+	await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'README.md' }).dblclick();
+	await tab.waitFor({ state: 'hidden' });
+	await page.locator('.tabs-container .tab', { hasText: 'Merge origin/main into main' }).click();
+	await editor.until('the own text is still there after a look at another tab', async () => (await codeOf(0)).includes('clip_norm=1.0') && await button(cards.first(), 'Use This').isVisible());
 	await button(cards.first(), 'Use This').click();
 	check(await cards.first().locator('.state').innerText(), 'Your own version', 'an own version');
 	await button(bar, 'Accept All').click();

@@ -10,7 +10,8 @@ import { getServerConfig } from './server-config/get-server-config';
 import { fetchRelease } from './fetchRelease';
 import { downloadWithRetries } from './common/fetch';
 import { sanitizeExtensionIds } from './utils/sanitize-extension-ids';
-import { RemotePlatform } from './common/platform';
+import { Platform as HostPlatform, RemotePlatform } from './common/platform';
+import { quote } from './common/quote';
 
 /**
  * Reads the script template scripts/<templateName>, next to this bundle, and
@@ -20,7 +21,7 @@ function compileTemplate(templateName: string, variables: Record<string, string>
     const templatePath = path.join(__dirname, 'scripts', templateName);
     let content = fs.readFileSync(templatePath, 'utf8');
     for (const [key, value] of Object.entries(variables)) {
-        content = content.replace(new RegExp(`%%${key}%%`, 'g'), value);
+        content = content.replace(new RegExp(`%%${key}%%`, 'g'), () => value);
     }
     return content;
 }
@@ -295,9 +296,7 @@ export async function installCodeServer(
 /** The install script without what the variables of SendEnv hold, which can be secrets. */
 function withoutValues(script: string, variables: Record<string, string>): string {
     for (const value of Object.values(variables).filter(value => value)) {
-        for (const quoted of [value.replace(/"/g, '\\"'), value.replace(/"/g, '`"')]) {
-            script = script.replaceAll(`="${quoted}"`, '="***"');
-        }
+        script = script.replaceAll(`=${quote(value, HostPlatform.Linux)}`, '="***"').replaceAll(`="${value.replace(/"/g, '`"')}"`, '="***"');
     }
     return script;
 }
@@ -500,7 +499,7 @@ export function generateBashInstallScript({ id, quality, version, commit, releas
         ? `--socket-path="$TMP_DIR/vscode-server-sock-${crypto.randomUUID()}"`
         : '--port=0';
     const envVarLines = envVariables.map(envVar => `  echo "${envVar}==$${envVar}=="`).join('\n');
-    const sendEnvVarLines = Object.entries(sendEnvVars).map(([key, value]) => `export ${key}="${value.replace(/"/g, '\\"')}"`).join('\n');
+    const sendEnvVarLines = Object.entries(sendEnvVars).map(([key, value]) => `export ${key}=${quote(value, HostPlatform.Linux)}`).join('\n');
 
     return compileTemplate('server-setup.sh', {
         DISTRO_VERSION: version,

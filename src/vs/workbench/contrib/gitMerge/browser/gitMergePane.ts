@@ -33,7 +33,7 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { addButton } from '../../coreView/browser/coreViewBlocks.js';
 import { codeLineHeight } from '../../coreView/browser/coreViewToolbar.js';
-import { gitMergeEditorId, IMergeBreak, IMergeConflict, IMergeContent, IMergedFile } from '../common/gitMerge.js';
+import { gitMergeEditorId, IMergeBreak, IMergeConflict, IMergeContent, IMergeDraft, IMergedFile } from '../common/gitMerge.js';
 import { GitMergeInput } from './gitMergeInput.js';
 import { GitMergeModel } from './gitMergeModel.js';
 
@@ -90,7 +90,9 @@ class CodeBox extends Disposable {
 	private _editor: CodeEditorWidget | undefined;
 	private readonly _model = this._register(new MutableDisposable<ITextModel>());
 	private _shown = '';
-	private _isEditable = false;
+	/** Gets what the user writes. Undefined while the code cannot be changed. */
+	private _onEdit: ((text: string) => void) | undefined;
+	private readonly _editListener = this._register(new MutableDisposable());
 
 	constructor(
 		parent: HTMLElement,
@@ -114,7 +116,7 @@ class CodeBox extends Disposable {
 			const editor = this._editor = this._register(instantiationService.createInstance(CodeEditorWidget, this.domNode, { ...editorOptions(configurationService, host.overflowNode), readOnly: true, domReadOnly: true, ariaLabel: label }, {}));
 			this._register(editor.onDidContentSizeChange(({ contentHeight }) => this.domNode.style.height = `${Math.min(maxEditorHeight, contentHeight)}px`));
 			this._show();
-			if (this._isEditable) {
+			if (this._onEdit) {
 				this._startEdit();
 			}
 		});
@@ -150,22 +152,28 @@ class CodeBox extends Disposable {
 	}
 
 	/** Lets the user change the code, without the lines around it. */
-	edit(text: string): void {
-		this._isEditable = true;
+	edit(text: string, onEdit: (text: string) => void): void {
+		this._onEdit = onEdit;
 		this.show({ ...this._code, text, before: undefined, after: undefined });
 		this._startEdit();
 	}
 
 	private _startEdit(): void {
 		this._editor?.updateOptions({ readOnly: false, domReadOnly: false });
+		this._editListener.value = this._editor?.onDidChangeModelContent(() => this._onEdit?.(this._text));
 		this._editor?.focus();
+	}
+
+	private get _text(): string {
+		return this._model.value?.getValue(EndOfLinePreference.LF) ?? this._code.text;
 	}
 
 	/** Returns what the user made of the code. */
 	endEdit(): string {
-		this._isEditable = false;
+		this._onEdit = undefined;
+		this._editListener.clear();
 		this._editor?.updateOptions({ readOnly: true, domReadOnly: true });
-		return this._model.value?.getValue(EndOfLinePreference.LF) ?? this._code.text;
+		return this._text;
 	}
 
 	override dispose(): void {
@@ -236,8 +244,11 @@ abstract class Card extends Disposable {
 		return button;
 	}
 
-	/** Buttons for the time in which the user changes the code. */
-	protected _addEditButtons(box: CodeBox, use: (text: string) => void, cancel: () => void): void {
+	/** Lets the user change the code in `box`, starting with `draft`. */
+	protected _startEdit(id: string, box: CodeBox, draft: IMergeDraft, use: (text: string) => void): void {
+		this._isEditing = true;
+		this._buttonStore.clear();
+		reset(this._buttons);
 		this._button(localize('useThis', "Use This"), undefined, true, () => {
 			this._isEditing = false;
 			use(box.endEdit());
@@ -245,8 +256,9 @@ abstract class Card extends Disposable {
 		this._button(localize('cancelEdit', "Cancel"), undefined, false, () => {
 			this._isEditing = false;
 			box.endEdit();
-			cancel();
+			this._model.setDraft(id, undefined);
 		});
+		box.edit(draft.text, text => draft.text = text);
 	}
 
 	protected _addAskButton(id: string): void {
@@ -297,7 +309,7 @@ class ConflictCard extends Card {
 		if (this._isEditing) {
 			return;
 		}
-		const { id, file, part, proposal, decision } = conflict;
+		const { id, file, part, proposal, decision, draft } = conflict;
 		const isWorking = this._model.ai.get().type === 'working';
 		this._problem.textContent = proposal?.explanation ?? (part ? localize('sameLines', "Both sides changed the same lines.")
 			: !file.hasMine ? localize('deletedHere', "You deleted this file, and the remote changed it.")
@@ -314,6 +326,12 @@ class ConflictCard extends Card {
 		this._setResultLabel(
 			!shown ? isWorking ? localize('aiWorks', "The AI is working on a proposal…") : '' : decision && decision.choice !== 'proposal' ? localize('result', "Result") : localize('proposal', "AI proposal"),
 			proposal && (!decision || decision.choice === 'proposal') ? proposal.reason : '');
+		if (part && draft) {
+			this._setState(undefined);
+			this._setResultLabel(localize('editing', "Your own version"), '');
+			this._startEdit(id, this._showResult(draft.text), draft, text => this._model.decide(id, 'edited', text));
+			return;
+		}
 		if (part && shown) {
 			this._showResult(this._textOf(shown));
 		} else {
@@ -332,7 +350,7 @@ class ConflictCard extends Card {
 		this._button(file.hasMine ? localize('takeMine', "Only Mine") : localize('keepDeleted', "Keep Deleted"), decision && decision.choice === 'mine', false, () => this._model.decide(id, 'mine'));
 		this._button(file.hasRemote ? localize('takeRemote', "Only Remote") : localize('delete', "Delete"), decision && decision.choice === 'remote', false, () => this._model.decide(id, 'remote'));
 		if (part) {
-			this._button(localize('edit', "Edit"), undefined, false, () => this._edit(shown ? this._textOf(shown) : part.mine + part.remote));
+			this._button(localize('edit', "Edit"), undefined, false, () => this._model.setDraft(id, { text: shown ? this._textOf(shown) : part.mine + part.remote }));
 		}
 		this._addAskButton(id);
 	}
@@ -351,16 +369,6 @@ class ConflictCard extends Card {
 		}
 		return this._box;
 	}
-
-	private _edit(text: string): void {
-		const box = this._showResult(text);
-		this._isEditing = true;
-		this._setResultLabel(localize('editing', "Your own version"), '');
-		this._buttonStore.clear();
-		reset(this._buttons);
-		this._addEditButtons(box, text => this._model.decide(this._conflict.id, 'edited', text), () => this.update(this._conflict));
-		box.edit(text);
-	}
 }
 
 class BreakCard extends Card {
@@ -368,7 +376,7 @@ class BreakCard extends Card {
 	private readonly _box: CodeBox;
 
 	constructor(
-		private _found: IMergeBreak,
+		found: IMergeBreak,
 		host: IHost,
 		model: GitMergeModel,
 		@IHoverService hoverService: IHoverService,
@@ -376,36 +384,34 @@ class BreakCard extends Card {
 		@INotificationService notificationService: INotificationService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
-		super(localize('foundByAi', "Found by AI"), 'found', localize('titleAt', "{0}, line {1}", _found.path, _found.line), host, model, hoverService, quickInputService, notificationService);
-		const { path, line, find, replace } = _found;
-		this._problem.textContent = _found.problem;
+		super(localize('foundByAi', "Found by AI"), 'found', localize('titleAt', "{0}, line {1}", found.path, found.line), host, model, hoverService, quickInputService, notificationService);
+		const { path, line, find, replace } = found;
+		this._problem.textContent = found.problem;
 		this._register(instantiationService.createInstance(CodeBox, this._result, { path, line, text: find, kind: 'removed' }, localize('codeBefore', "Code before"), host));
 		this._box = this._register(instantiationService.createInstance(CodeBox, this._result, { path, line, text: replace, kind: 'result' }, localize('codeAfter', "Code after"), host));
-		this.update(_found);
+		this.update(found);
 	}
 
 	update(found: IMergeBreak): void {
-		this._found = found;
 		if (this._isEditing) {
 			return;
 		}
-		const { id, path, line, find, replace, reason, decision } = found;
+		const { id, path, line, find, replace, reason, decision, draft } = found;
 		this._setState(decision && { proposal: localize('acceptedProposal', "AI proposal accepted"), edited: localize('ownVersion', "Your own version"), keep: localize('staysAsIs', "Stays as it is") }[decision.choice]);
 		this._setResultLabel(decision?.choice === 'edited' ? localize('result', "Result") : localize('proposal', "AI proposal"), decision?.choice === 'edited' ? '' : reason);
 		this._result.classList.toggle('kept', decision?.choice === 'keep');
 		const text = decision?.choice === 'edited' ? decision.text : replace;
 		this._box.show({ path, line, text, kind: 'result' });
+		if (draft) {
+			this._setState(undefined);
+			this._startEdit(id, this._box, draft, text => this._model.decideBreak(id, 'edited', find.endsWith('\n') && text && !text.endsWith('\n') ? `${text}\n` : text));
+			return;
+		}
 		this._buttonStore.clear();
 		reset(this._buttons);
 		this._button(localize('accept', "Accept"), decision && decision.choice === 'proposal', !decision, () => this._model.decideBreak(id, 'proposal'));
 		this._button(localize('leave', "Leave as Is"), decision && decision.choice === 'keep', false, () => this._model.decideBreak(id, 'keep'));
-		this._button(localize('edit', "Edit"), undefined, false, () => {
-			this._isEditing = true;
-			this._buttonStore.clear();
-			reset(this._buttons);
-			this._addEditButtons(this._box, text => this._model.decideBreak(id, 'edited', find.endsWith('\n') && text && !text.endsWith('\n') ? `${text}\n` : text), () => this.update(this._found));
-			this._box.edit(text);
-		});
+		this._button(localize('edit', "Edit"), undefined, false, () => this._model.setDraft(id, { text }));
 	}
 }
 
@@ -672,7 +678,8 @@ export class GitMergePane extends EditorPane {
 			return;
 		}
 		const all = [...conflicts, ...breaks];
-		const decided = all.filter(({ decision }) => decision).length;
+		// While the user writes an own version, the one from before is not what they want.
+		const decided = all.filter(({ decision, draft }) => decision && !draft).length;
 		const problem = state.type === 'deciding' ? state.problem : undefined;
 		text.textContent = problem ?? (state.type === 'merging' ? localize('merging', "Merging…") : state.type === 'comparing' ? localize('comparingFiles', "Comparing…") : all.length ? localize('decided', "{0} of {1} decided", decided, all.length) : localize('noConflict', "There are no conflicts."));
 		text.classList.toggle('problem', !!problem);
@@ -681,7 +688,7 @@ export class GitMergePane extends EditorPane {
 		}
 		button(localize('cancel', "Cancel"), false, close, localize('cancelTip', "Close without changing any file"));
 		button(localize('acceptAll', "Accept All"), false, () => model.acceptAll(), localize('acceptAllTip', "Accept the proposals of the AI wherever you have not decided yet"))
-			.disabled = state.type !== 'deciding' || !conflicts.some(({ decision, proposal }) => !decision && proposal) && !breaks.some(({ decision }) => !decision);
+			.disabled = state.type !== 'deciding' || !conflicts.some(({ decision, proposal, draft }) => !decision && !draft && proposal) && !breaks.some(({ decision, draft }) => !decision && !draft);
 		button(localize('merge', "Merge"), !(state.type === 'deciding' && state.isChanged), () => model.merge(), localize('mergeTip', "Change your files to what you decided"))
 			.disabled = state.type !== 'deciding' || decided < all.length || !!state.isChanged;
 	}
