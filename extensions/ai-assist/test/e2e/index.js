@@ -812,6 +812,15 @@ async function inlineEdit() {
 		instruction: true,
 		tools: undefined,
 	});
+
+	// With another change above it in the file, the editor stays at the one that was asked for.
+	editor.selection = new vscode.Selection(1, 0, 1, 0);
+	await vscode.commands.executeCommand('_aiReview.applyEdit', file('src/app.js'), { range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 }, oldText: '', newText: '\t// Above\n', by: 'test' });
+	editor.selection = new vscode.Selection(5, 0, 5, 0);
+	await vscode.commands.executeCommand('aiAssist.inlineEdit', 'Say Hi here');
+	const line = editor.selection.active.line;
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	assert.deepStrictEqual({ line, text: editor.document.getText() }, { line: 5, text: original.replace(`'Hello '`, `'Hi '`) });
 }
 
 async function rules() {

@@ -192,8 +192,17 @@ async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.
 	if (!result.ok) {
 		throw new Error(result.message);
 	}
-	await pending.reveal(document.uri, false);
-	last = { document, version: document.version, range: new vscode.Range(result.startLine - 1, 0, result.endLine - 1, document.lineAt(result.endLine - 1).text.length) };
+	const lines = new vscode.Range(result.startLine - 1, 0, result.endLine - 1, document.lineAt(result.endLine - 1).text.length);
+	last = { document, version: document.version, range: lines };
+	// To this change, and not to another one that waits in the file. Who went on elsewhere in the file in the meantime stays there.
+	const editor = vscode.window.activeTextEditor;
+	if (editor?.document === document && editor.selection.intersection(lines)) {
+		const before = selection.split(/\r?\n/);
+		const firstChange = text.split(/\r?\n/).findIndex((line, index) => line !== before[index]);
+		const cursor = new vscode.Position(Math.min(lines.start.line + Math.max(0, firstChange), lines.end.line), 0);
+		editor.selection = new vscode.Selection(cursor, cursor);
+		editor.revealRange(lines, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+	}
 }
 
 /** By the names that the makers give their small models. */
