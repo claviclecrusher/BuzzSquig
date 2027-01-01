@@ -140,6 +140,16 @@
 	/** What `literal` found, as it reads. @param {string} found */
 	const plain = found => /^\\[^([]$/.test(found) ? found[1] : found;
 
+	/** The path of a link, where a space or a Korean letter can be written as in an address. @param {string} path */
+	function decoded(path) {
+		try {
+			return decodeURIComponent(path);
+		} catch {
+			// A % that is part of the name.
+			return path;
+		}
+	}
+
 	/** @param {string} text @param {string[]} [literals] those that `text` has a number for */
 	function inline(text, literals = []) {
 		const out = document.createDocumentFragment();
@@ -159,7 +169,7 @@
 				// More than one ` at each end is for a ` in the code, with a space where it is next to them.
 				const body = found.replace(/^`+|`+$/g, '').replace(/^ (?=`)|(?<=`) $/g, '');
 				const code = el('code', {}, [body]);
-				const place = body.match(/^([\w./\\@-]+\.[\w]+)(?::(\d+)(?:-(\d+))?)?$/);
+				const place = body.match(/^([\p{L}\p{M}\p{N}_./\\@-]+\.\w+)(?::(\d+)(?:-(\d+))?)?$/u);
 				if (place) {
 					code.classList.add('link');
 					code.addEventListener('click', () => vscode.postMessage({ type: 'open', path: place[1], line: place[2] ? Number(place[2]) : undefined, endLine: place[3] ? Number(place[3]) : undefined }));
@@ -177,7 +187,7 @@
 				if (/^https?:\/\//.test(target)) {
 					out.append(el('a', { href: target, title: target }, [label]));
 				} else if (place) {
-					out.append(fileLink(place[1].replace(/%20/g, ' '), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
+					out.append(fileLink(decoded(place[1]), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
 				} else {
 					out.append(label);
 				}
