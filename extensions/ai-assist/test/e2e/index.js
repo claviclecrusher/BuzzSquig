@@ -60,7 +60,7 @@ async function onDisk(relative) {
 /** What waits for review, one line for each file. */
 async function pending() {
 	const files = /** @type {any[]} */ (await vscode.commands.executeCommand('_aiReview.summary'));
-	return files.map(entry => `${vscode.workspace.asRelativePath(vscode.Uri.from(entry.uri))}: ${entry.isNew ? 'new' : `${entry.hunks} changes +${entry.linesAdded} -${entry.linesRemoved}`}`);
+	return files.map(entry => `${vscode.workspace.asRelativePath(vscode.Uri.from(entry.uri))}: ${entry.isNew ? 'new' : entry.isDeleted ? `deleted ${entry.linesRemoved}` : `${entry.hunks} changes +${entry.linesAdded} -${entry.linesRemoved}`}`);
 }
 
 /** @param {() => Thenable<boolean | undefined>} condition */
@@ -492,20 +492,70 @@ async function backgroundCommands() {
 	const ended = lastResults(requests).map(steady);
 	const last = await onDisk('alive');
 	await new Promise(resolve => setTimeout(resolve, 1000));
-	assert.deepStrictEqual({ started, asked: asked.slice(asked.indexOf('<background')), checked, kept, ended, isGone: await onDisk('alive') === last }, {
+	/** What the command writes waits for review each time. @param {string} kind */
+	const changed = kind => `\nFiles that changed while this command ran. They wait for the user to accept or reject them: alive (${kind})`;
+	const waiting = await pending();
+	assert.deepStrictEqual({ waiting, started, asked: asked.slice(asked.indexOf('<background')), checked, kept, ended, isGone: await onDisk('alive') === last }, {
+		waiting: ['alive: new'],
 		started: [
-			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
-			'Background command 2: ended T ago with exit code 3. It ran for T.\nCommand: echo "no such data"; exit 3\nLOG\nThe last lines of it (at most 50):\nno such data',
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1${changed('created')}`,
+			'Background command 2: ended T ago with exit code 3. It ran for T.\nCommand: echo "no such data"; exit 3\nLOG\nThe last lines of it (at most 50):\nno such data' + changed('changed'),
 		],
 		asked: `<background_commands>\nBackground command 1: running for T. Command: ${command}\nBackground command 2: ended T ago with exit code 3. It ran for T. Command: echo "no such data"; exit 3\n</background_commands>\n\nHow is it going?`,
 		checked: [
-			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1`,
+			`Background command 1: running for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 50):\nepoch 1${changed('changed')}`,
 			'There is no background command 7. There are: 1, 2.',
 		],
 		kept: ['The user wants this command to go on.'],
-		ended: [`Background command 1: stopped by request T ago. It ran for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 20):\nepoch 1`],
+		ended: [`Background command 1: stopped by request T ago. It ran for T.\nCommand: ${command}\nLOG\nThe last lines of it (at most 20):\nepoch 1${changed('changed')}`],
 		isGone: true,
 	});
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	assert.strictEqual(await exists(file('alive')), false);
+}
+
+/** What a command changes, creates and deletes waits for review, next to what waited before. */
+async function commandChanges() {
+	const names = ['one.txt', 'two.txt', 'gone.txt', 'mine.txt', 'made.txt'];
+	const write = (/** @type {string} */ name, /** @type {string} */ content) => vscode.workspace.fs.writeFile(file(name), new TextEncoder().encode(content));
+	await write('one.txt', 'a\nb\nc\nd\ne\n');
+	await Promise.all(['two.txt', 'gone.txt', 'mine.txt'].map(name => write(name, `${name}\n`)));
+	await write('change.js', `const fs = require('fs');
+const wait = setInterval(() => {
+	if (fs.existsSync('.nazar/tmp/go')) {
+		clearInterval(wait);
+		fs.writeFileSync('one.txt', fs.readFileSync('one.txt', 'utf8').replace('e\\n', 'E\\n'));
+		fs.writeFileSync('two.txt', 'changed\\n');
+		fs.writeFileSync('made.txt', 'made\\n');
+		fs.rmSync('gone.txt');
+	}
+}, 50);`);
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	const { done } = await sendAndArrive('Change files by a script', 'auto');
+	// The command waits. What the user saves now is not its work.
+	await until(async () => (await log('/log/claude')).at(-1).messages.at(-1).content.length === 1);
+	const mine = await vscode.workspace.openTextDocument(file('mine.txt'));
+	await new Promise(resolve => setTimeout(resolve, 1500));
+	const edit = new vscode.WorkspaceEdit();
+	edit.insert(mine.uri, new vscode.Position(0, 0), 'typed ');
+	await vscode.workspace.applyEdit(edit);
+	await mine.save();
+	await write('.nazar/tmp/go', '');
+	await done;
+	const told = lastResults(await log('/log/claude')).at(-1);
+	const waiting = await pending();
+	await vscode.commands.executeCommand('aiReview.rejectFile', file('gone.txt'));
+	const isBack = await onDisk('gone.txt');
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	assert.deepStrictEqual({ told, waiting, isBack, after: { pending: await pending(), files: await Promise.all(names.map(async name => await exists(file(name)) ? onDisk(name) : undefined)) } }, {
+		told: 'Exit code 0.\n(no output)\nFiles that changed while this command ran. They wait for the user to accept or reject them: gone.txt (deleted), made.txt (created), one.txt (changed), two.txt (changed)',
+		waiting: ['one.txt: 2 changes +2 -2', 'gone.txt: deleted 1', 'made.txt: new', 'two.txt: 1 changes +1 -1'],
+		isBack: 'gone.txt\n',
+		// What a command created stays when the user goes back, and goes on waiting.
+		after: { pending: ['made.txt: new'], files: ['a\nb\nc\nd\ne\n', 'two.txt\n', 'gone.txt\n', 'typed mine.txt\n', 'made\n'] },
+	});
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	await Promise.all(['one.txt', 'two.txt', 'gone.txt', 'mine.txt', 'change.js', '.nazar/tmp/go'].map(name => vscode.workspace.fs.delete(file(name))));
 }
 
 async function stop() {
@@ -942,7 +992,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, emptyFile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, emptyFile, backgroundCommands, commandChanges, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();

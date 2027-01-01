@@ -26,6 +26,7 @@ import { ServiceCollection } from '../../../../platform/instantiation/common/ser
 import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { lineAddDecoration, onDidChangeTokenColors, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
 import { firstHiddenChange, shownRange, shownSelections } from '../common/shownCode.js';
 import { IContainer } from '../common/structure.js';
@@ -444,6 +445,7 @@ export class RegionView extends Disposable {
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
 		@INotificationService private readonly _notificationService: INotificationService,
+		@IAiReviewService private readonly _reviewService: IAiReviewService,
 	) {
 		super();
 		const scoped = this._register(contextKeyService.createScoped(this._editorNode));
@@ -453,7 +455,7 @@ export class RegionView extends Disposable {
 		this._register(this.editor.onDidContentSizeChange(() => this.layout()));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (this._region && event.affectsConfiguration(this._region.uri, 'editor')) {
-				this.editor.updateOptions(this._options(this._region.uri));
+				this.editor.updateOptions(this._options(this._region.uri, this._region.isDeletedFile));
 			}
 		}));
 		this._register(this.editor.onDidChangeCursorSelection(event => this._selectOnlyShown(event)));
@@ -494,7 +496,7 @@ export class RegionView extends Disposable {
 		super.dispose();
 	}
 
-	private _options(uri: URI | undefined): IEditorOptions & { overflowWidgetsDomNode: HTMLElement } {
+	private _options(uri: URI | undefined, isReadonly = false): IEditorOptions & { overflowWidgetsDomNode: HTMLElement } {
 		return {
 			...this._configurationService.getValue<IEditorOptions>(uri, 'editor'),
 			automaticLayout: false,
@@ -507,6 +509,7 @@ export class RegionView extends Disposable {
 			overviewRulerLanes: 0,
 			overflowWidgetsDomNode: this._host.overflowNode,
 			padding: { top: 4, bottom: 4 },
+			readOnly: isReadonly,
 			renderLineHighlightOnlyWhenFocus: true,
 			rulers: [],
 			scrollBeyondLastLine: false,
@@ -523,7 +526,7 @@ export class RegionView extends Disposable {
 		const isNewModel = this.editor.getModel() !== region.model;
 		this._region = region;
 		if (isNewModel) {
-			this.editor.updateOptions(this._options(region.uri));
+			this.editor.updateOptions(this._options(region.uri, region.isDeletedFile));
 			this.editor.setModel(region.model);
 		}
 		const last = region.model.getLineCount();
@@ -655,25 +658,31 @@ export class RegionView extends Disposable {
 		reset(this._header);
 		const isMarked = !!region.marks.length;
 		this.domNode.classList.toggle('is-important', isMarked);
-		this.domNode.classList.toggle('is-ai', !!region.hunks.length);
+		this.domNode.classList.toggle('is-ai', !!region.hunks.length || !!region.isWholeFile);
 		this.domNode.classList.toggle('is-dirty', this._textFileService.isDirty(region.uri));
-		const star = addButton(this._header, 'star', '', isMarked ? localize('unmark', "No longer important") : localize('mark', "Mark as important code"), () => isMarked
+		const star = region.isDeletedFile ? undefined : addButton(this._header, 'star', '', isMarked ? localize('unmark', "No longer important") : localize('mark', "Mark as important code"), () => isMarked
 			? this._marksService.remove(region.marks.map(mark => mark.id))
 			: this._marksService.add(region.uri, region.startLine, region.endLine), store, this._hoverService);
-		star.append(renderIcon(isMarked ? Codicon.starFull : Codicon.starEmpty));
-		star.setAttribute('aria-pressed', String(isMarked));
+		star?.append(renderIcon(isMarked ? Codicon.starFull : Codicon.starEmpty));
+		star?.setAttribute('aria-pressed', String(isMarked));
 		const name = region.symbol?.name ?? fileName(region.uri.toString());
 		addButton(this._header, 'symbol', name, localize('openRegion', "Open in the editor view"), () => this._host.openCode(region.uri, region.startLine), store, this._hoverService);
 		const note = this._host.noteOf?.(region) ?? region.marks.map(mark => mark.note).filter(note => note).join(' · ');
 		append(this._header, $('span.note')).textContent = note;
-		if (region.hunks.length) {
+		if (region.isDeletedFile) {
+			append(this._header, $('span.tag.ai')).textContent = localize('deletedFile', "Deleted file");
+		} else if (region.hunks.length) {
 			append(this._header, $('span.tag.ai')).textContent = localize('aiChange', "AI change");
 		}
 		if (region.own.length || region.isNewFile && !region.hunks.length) {
 			append(this._header, $('span.tag.own')).textContent = region.isNewFile ? localize('newFile', "New file") : localize('uncommitted', "Uncommitted");
 		}
+		if (region.isWholeFile) {
+			addButton(this._header, 'text.primary', localize('accept', "Accept"), undefined, () => this._reviewService.acceptFile(region.uri), store, this._hoverService);
+			addButton(this._header, 'text', localize('reject', "Reject"), undefined, () => this._reviewService.rejectFile(region.uri), store, this._hoverService);
+		}
 		append(this._header, $('span.dirty', { title: localize('unsaved', "Not saved") }));
-		append(this._header, $('span.place')).textContent = region.startLine === region.endLine
+		append(this._header, $('span.place')).textContent = region.isDeletedFile ? fileName(region.uri.toString()) : region.startLine === region.endLine
 			? `${fileName(region.uri.toString())} ${region.startLine}`
 			: `${fileName(region.uri.toString())} ${region.startLine}-${region.endLine}`;
 		const remove = this._host.removalOf?.(region);

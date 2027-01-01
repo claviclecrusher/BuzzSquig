@@ -8,7 +8,9 @@ import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -16,7 +18,9 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AiReviewController } from '../../aiReview/browser/aiReviewController.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
+import { WaitingSection } from './waitingSection.js';
 
 interface IProjectViewPart extends IDisposable {
 	/** Draws what changed while the view was hidden, since a code editor outside of the page draws nothing. */
@@ -33,6 +37,8 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 	/** For lists and hovers of the code editors, which would be cut off or misplaced in the part that scrolls. */
 	protected _overflow!: HTMLElement;
 
+	/** The suggestions of the AI, in a view that is not about the code of the project. */
+	protected _waiting: WaitingSection | undefined;
 	protected readonly _data = this._register(new MutableDisposable<DisposableStore>());
 	protected _regions: CoreRegions | undefined;
 	protected readonly _views = this._register(new DisposableMap<string, TView>());
@@ -52,6 +58,8 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		themeService: IThemeService,
 		storageService: IStorageService,
 		private readonly _editorService: IEditorService,
+		protected readonly _reviewService: IAiReviewService,
+		protected readonly _commandService: ICommandService,
 	) {
 		super(id, group, telemetryService, themeService, storageService);
 	}
@@ -80,6 +88,17 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
 	}
 
+	/** Puts the suggestions of the AI above `content`. */
+	protected _addWaitingSection(store: DisposableStore, content: HTMLElement, instantiationService: IInstantiationService): void {
+		this._waiting = store.add(instantiationService.createInstance(WaitingSection, {
+			overflowNode: this._overflow,
+			scroller: this._scroller,
+			openCode: (uri, line) => this._openCode(uri, line),
+			schedule: () => this._schedule(),
+		}));
+		content.before(this._waiting.domNode);
+	}
+
 	protected override setEditorVisible(visible: boolean): void {
 		super.setEditorVisible(visible);
 		if (visible) {
@@ -90,12 +109,14 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		} else {
 			// Hidden code editors would still work with every key in the files they show.
 			this._views.clearAndDisposeAll();
+			this._waiting?.hide();
 		}
 	}
 
 	override dispose(): void {
 		// The code editors go before the texts they show.
 		this._views.clearAndDisposeAll();
+		this._waiting?.hide();
 		super.dispose();
 	}
 
@@ -112,6 +133,11 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 	}
 
 	protected _openCode(uri: URI, line: number): void {
+		if (this._reviewService.getFile(uri)?.isDeleted) {
+			// There is no such file. The editor shows what was in it.
+			this._commandService.executeCommand('_aiReview.reveal', uri, false);
+			return;
+		}
 		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
 		this._editorService.openEditor({ resource: uri, options }, this.group);
 	}

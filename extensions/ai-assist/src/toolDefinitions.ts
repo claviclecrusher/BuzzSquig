@@ -134,7 +134,7 @@ const editTools: ToolDefinition[] = [
 
 const commandTool: ToolDefinition = {
 	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (changes made by a command cannot be reviewed). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (the user reviews changes made by a command too, but without your reasons). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
 	input_schema: {
 		type: 'object',
 		properties: {

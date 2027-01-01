@@ -260,10 +260,13 @@ export class SymbolMap implements vscode.Disposable {
 	async without(originals: readonly { readonly uri: vscode.Uri; readonly text?: string }[]): Promise<readonly FileEntry[]> {
 		await this.ready();
 		const before = new Map<string, RawFile | undefined>();
+		const known = new Map<string, vscode.Uri>();
 		for (const { uri, text } of originals) {
 			const language = languageOf(uri.path);
 			const name = this.workspace.display(uri);
-			if (language && this.uris.has(name)) {
+			// A deleted file is not in the map.
+			if (language && (this.uris.has(name) || text !== undefined)) {
+				known.set(name, uri);
 				before.set(name, text === undefined ? undefined : (await this.parser.parse({ language, text })).file);
 			}
 		}
@@ -273,14 +276,14 @@ export class SymbolMap implements vscode.Disposable {
 		// The map is changed and changed back at once, without anything in between that could see it.
 		const now = new Map([...before.keys()].map(name => [name, this.model.rawFiles.get(name)]));
 		const changed = new Set([...this.model.update(before), ...this.calls.update(this.model, before.keys())]);
-		const entries = [...changed].map(name => this.entry(name));
+		const entries = [...changed].map(name => this.entry(name, known.get(name)));
 		this.model.update(now);
 		this.calls.update(this.model, now.keys());
 		return entries;
 	}
 
-	private entry(path: string): FileEntry {
-		return { uri: this.uris.get(path)!, symbols: this.model.files.get(path), calls: this.calls.of(path) };
+	private entry(path: string, uri = this.uris.get(path)!): FileEntry {
+		return { uri, symbols: this.model.files.get(path), calls: this.calls.of(path) };
 	}
 
 	/** Waits until the map has every change of the files that is known. */

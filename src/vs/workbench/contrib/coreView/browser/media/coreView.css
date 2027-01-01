@@ -750,6 +750,62 @@
 	position: absolute;
 }
 
+/* --- the suggestions above the comparison view and the AI view */
+
+.waiting-section {
+	box-sizing: border-box;
+	margin: 0 auto;
+	max-width: 1400px;
+	padding: 8px 16px 4px;
+}
+
+.waiting-section.empty {
+	display: none;
+}
+
+.waiting-section-head {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+}
+
+.waiting-section-head .core-view-group {
+	align-items: center;
+	display: flex;
+	gap: 2px;
+}
+
+.waiting-section-head .count {
+	color: var(--vscode-descriptionForeground);
+	margin-right: 4px;
+}
+
+.core-view .core-button.waiting-section-toggle {
+	font-weight: 600;
+	margin-left: -6px;
+}
+
+.waiting-section-file {
+	display: flex;
+	margin-top: 6px;
+	min-width: 0;
+}
+
+.waiting-section-file .core-button {
+	font-weight: 600;
+	margin-left: -4px;
+	min-width: 0;
+}
+
+.waiting-section-slot {
+	margin-top: 4px;
+}
+
+.waiting-section-slot .core-region {
+	margin-top: 0;
+}
+
 /* --- in the editors */
 
 .monaco-editor .core-view-mark-shown {

@@ -102,6 +102,7 @@ export class AiReviewBar extends Disposable {
 				return;
 			}
 
+			const { isDeleted } = files[fileIndex];
 			if (hunks) {
 				buttons.icon(this.domNode, reader.store, AiReviewCommandId.PreviousHunk, Codicon.arrowUp, localize('previousChange', "Previous Change"));
 				const label = append(this.domNode, $('span.label.count'));
@@ -115,8 +116,8 @@ export class AiReviewBar extends Disposable {
 				buttons.icon(this.domNode, reader.store, AiReviewCommandId.NextHunk, Codicon.arrowDown, localize('nextChange', "Next Change"));
 				append(this.domNode, $('span.separator'));
 			}
-			buttons.text(this.domNode, reader.store, AiReviewCommandId.AcceptFile, localize('acceptFile', "Accept File"), undefined, true);
-			buttons.text(this.domNode, reader.store, AiReviewCommandId.RejectFile, localize('rejectFile', "Reject File"));
+			buttons.text(this.domNode, reader.store, AiReviewCommandId.AcceptFile, isDeleted ? localize('acceptDeletion', "Accept Deletion") : localize('acceptFile', "Accept File"), undefined, true);
+			buttons.text(this.domNode, reader.store, AiReviewCommandId.RejectFile, isDeleted ? localize('restoreFile', "Restore File") : localize('rejectFile', "Reject File"));
 			if (files.length > 1) {
 				append(this.domNode, $('span.separator'));
 				buttons.icon(this.domNode, reader.store, AiReviewCommandId.PreviousFile, Codicon.chevronLeft, localize('previousFile', "Previous File"));

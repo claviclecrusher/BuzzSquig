@@ -18,6 +18,7 @@ import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMa
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -130,13 +131,14 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
-		@IAiReviewService private readonly _reviewService: IAiReviewService,
+		@IAiReviewService reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
+		@ICommandService commandService: ICommandService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 	) {
-		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService);
+		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService, reviewService, commandService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
 		const arrangement = _storageService.get(arrangementKey, StorageScope.PROFILE);
 		this._arrangement = arrangements.find(({ id }) => id === arrangement)?.id ?? 'flow';

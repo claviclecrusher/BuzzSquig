@@ -87,7 +87,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private _isEdited = false;
 
-	readonly pending = derived(this, reader => this._isNew.read(reader) || this._hunks.read(reader).length > 0);
+	readonly pending = derived(this, reader => this.isDeleted || this._isNew.read(reader) || this._hunks.read(reader).length > 0);
 
 	/** Turns the original into the modified text. Until the next diff is known it can be coarser than the diff. */
 	private _edit = StringEdit.empty;
@@ -131,6 +131,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		readonly modified: ITextModel,
 		isNew: boolean,
 		public by: string,
+		/** Set when the file is deleted: `modified` is an empty text then. */
+		private readonly _deleted: URI | undefined,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
 	) {
 		super();
@@ -146,7 +148,11 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	get uri(): URI {
-		return this.modified.uri;
+		return this._deleted ?? this.modified.uri;
+	}
+
+	get isDeleted(): boolean {
+		return !!this._deleted;
 	}
 
 	/** Resolves when `hunks` describes the current text. */
@@ -173,6 +179,23 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const newRange = Range.fromPositions(this.modified.getPositionAt(start), this.modified.getPositionAt(start + text.length));
 		this._newEdits.push({ decorationIds: this._trackEdit(oldText, newRange), reason });
 		return newRange;
+	}
+
+	/** Makes wait what a command of the AI made of the text `before` outside of the editor. `original` is the file without all changes that wait. */
+	adoptChange(before: string, original: string, isNew: boolean, by: string, reason: string): void {
+		this.by = by;
+		const eol = this.modified.getEOL();
+		const text = this.modified.getValue();
+		original = original.replace(/\r\n|\r|\n/g, eol);
+		const changed = linesDiffComputers.getDefault().computeDiff(before.split(/\r\n|\r|\n/), this.modified.getLinesContent(), { ignoreTrimWhitespace: false, computeMoves: false, maxComputationTimeMs: 1000 }).changes;
+		for (const hunk of changed) {
+			const [first, last] = this._linesOf(hunk);
+			const range = new Range(first, 1, last, this.modified.getLineMaxColumn(last));
+			const [changedId, wholeId] = this.modified.deltaDecorations([], [range, range].map(range => ({ range, options: reasonDecoration })));
+			this._newEdits.push({ decorationIds: [changedId, wholeId], reason });
+		}
+		const edit = original === text ? StringEdit.empty : StringEdit.single(new StringReplacement(new OffsetRange(0, original.length), text).removeCommonSuffixPrefix(original));
+		this.adopt({ text, original, edit, isNew });
 	}
 
 	// --- why the AI made the changes

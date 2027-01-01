@@ -12,7 +12,7 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, project?: string, namedProjects?: string[], mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, project?: string, namedProjects?: string[], mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, isDeleted: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
 	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true, autoSummaries: false };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
@@ -483,6 +483,22 @@
 				button('Skip', 'skip', 'Do not run it; the assistant goes on without it'),
 			]));
 		}
+		if (step.changes?.length || step.notes?.length) {
+			const list = el('div', { class: 'command-changes' });
+			if (step.changes?.length) {
+				list.append(el('div', { class: 'folder' }, [step.changes.length === 1 ? '1 file changed while it ran and waits for your review' : `${step.changes.length} files changed while it ran and wait for your review`]));
+			}
+			for (const change of step.changes ?? []) {
+				list.append(messageButton({ type: 'review', action: 'open', uri: change.uri }, { class: 'pending-file', title: `Go to the changes in ${change.path}` }, [
+					el('span', { class: 'name' }, [change.path]),
+					...(change.kind === 'changed' ? [] : [el('span', { class: change.kind === 'deleted' ? 'removed' : 'new' }, [change.kind === 'deleted' ? 'deleted' : 'new'])]),
+				]));
+			}
+			for (const note of step.notes ?? []) {
+				list.append(el('div', { class: 'reason' }, [note]));
+			}
+			node.append(list);
+		}
 		if (step.output?.trim()) {
 			const output = el('pre', { class: 'output' }, [step.output.trimEnd()]);
 			const details = /** @type {HTMLDetailsElement} */ (el('details', {}, [el('summary', {}, [step.problem ?? 'Output']), output]));
@@ -839,7 +855,7 @@
 			const open = messageButton(review('open'), { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
 				el('span', { class: 'name' }, [file.path.slice(slash + 1)]),
 				el('span', { class: 'folder' }, [slash > 0 ? file.path.slice(0, slash) : '']),
-				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : []),
+				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : file.isDeleted ? [el('span', { class: 'removed' }, ['deleted'])] : []),
 				...(file.linesAdded ? [el('span', { class: 'added' }, [`+${file.linesAdded}`])] : []),
 				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
 			]);

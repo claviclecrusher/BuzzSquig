@@ -50,6 +50,8 @@ interface IPendingState {
 	/** Turns the original into the changed text, to see what changed in the file while no window followed it. */
 	readonly edit?: ISerializedStringEdit;
 	readonly reasons?: readonly IAiReviewReason[];
+	/** The file is deleted, and that waits. */
+	readonly isDeleted?: boolean;
 }
 
 /** A file with undecided changes as it is kept between sessions. The changed text is in the file itself. */
@@ -207,7 +209,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	private _find(uri: URI, reader?: IReader): TrackedFile | undefined {
-		return this._tracked.read(reader).find(tracked => isEqual(tracked.file.uri, uri));
+		return this._tracked.read(reader).find(({ file }) => isEqual(file.uri, uri) || file.isDeleted && isEqual(file.modified.uri, uri));
 	}
 
 	summary(reader?: IReader): IAiReviewFileSummary[] {
@@ -217,12 +219,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			return {
 				uri: file.uri.toJSON(),
 				isNew,
+				isDeleted: file.isDeleted,
 				by: file.by,
 				hunks: hunks.length,
 				// A new file ends with a line break, not with one more line, and its original has one empty
 				// line that nobody removed.
-				linesAdded: hunks.reduce((sum, hunk) => sum + hunk.modified.length, 0) - (hunks.length && isNew && !file.modified.getLineContent(file.modified.getLineCount()) ? 1 : 0),
-				linesRemoved: isNew ? 0 : hunks.reduce((sum, hunk) => sum + hunk.original.length, 0),
+				linesAdded: file.isDeleted ? 0 : hunks.reduce((sum, hunk) => sum + hunk.modified.length, 0) - (hunks.length && isNew && !file.modified.getLineContent(file.modified.getLineCount()) ? 1 : 0),
+				linesRemoved: isNew ? 0 : file.isDeleted ? lineCountOf(file.original) : hunks.reduce((sum, hunk) => sum + hunk.original.length, 0),
 			};
 		});
 	}
@@ -287,10 +290,16 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			if (await this._exists(uri)) {
 				return { ok: false, message: 'The file exists.' };
 			}
+			const before = this.getFile(uri);
+			const deleted = before?.isDeleted ? before.original.getValue() : undefined;
 			this._untrack(uri);
 			await this._textFileService.create([{ resource: uri, value: content }]);
 			try {
-				const { file } = await this._track(uri, by, newState(reason));
+				const { file } = await this._track(uri, by, deleted === undefined ? newState(reason) : undefined);
+				if (deleted !== undefined) {
+					// Its deletion waits. What is different from that file waits now.
+					file.adoptChange('', deleted, false, by, reason ?? '');
+				}
 				await file.settled();
 				return { ok: true, startLine: 1, endLine: file.modified.getLineCount() };
 			} catch (error) {
@@ -301,12 +310,63 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
+	async adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }> {
+		await this._restored;
+		return this._work(uri, async () => {
+			const original = before.original ?? before.text;
+			const isNew = original === undefined || before.isNew;
+			if (!await this._exists(uri)) {
+				this._untrack(uri);
+				if (!isNew) {
+					const { file } = await this._track(uri, by, { original, isNew: false, isDeleted: true, reasons: [{ startLine: 1, endLine: 1, text: reason }] });
+					await file.settled();
+				}
+				await this._saveNow([]);
+				return { ok: true };
+			}
+			if (this._textFileService.isDirty(uri)) {
+				return { ok: false };
+			}
+			if (this.getFile(uri)?.isDeleted) {
+				this._untrack(uri);
+			}
+			const { file } = await this._track(uri, by);
+			// The text of an open file can still be the one from before.
+			await this._textFileService.files.resolve(uri, { reload: { async: false } });
+			file.adoptChange(before.text ?? '', isNew ? '' : original, isNew, by, reason);
+			if (before.isEdited) {
+				file.markEdited();
+			}
+			await this._saveNow([file]);
+			return { ok: true };
+		});
+	}
+
+	/** Something made a deleted file again. What is different from before waits instead of the deletion. */
+	private async _reappear(uri: URI): Promise<void> {
+		try {
+			await this._work(uri, async () => {
+				const file = this.getFile(uri);
+				if (file?.isDeleted && await this._exists(uri)) {
+					const entry = this._stored(file);
+					this._untrack(uri);
+					await this._load(entry);
+				}
+			});
+		} catch (error) {
+			this._logService.warn('[aiReview] could not follow a file that is back', uri.toString(), error);
+		}
+	}
+
 	// --- going back to an earlier state
 
 	async snapshot(uri: URI): Promise<IAiReviewSnapshot> {
 		await this._restored;
 		return this._work(uri, async () => {
 			const file = this.getFile(uri);
+			if (file?.isDeleted) {
+				return { text: undefined, original: file.original.getValue(), isNew: false, by: file.by, reasons: file.getReasons() };
+			}
 			if (file?.pending.get()) {
 				return { text: file.modified.getValue(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons() };
 			}
@@ -331,6 +391,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 					await this._delete(uri);
 				}
 				this._untrack(uri);
+				if (original !== undefined) {
+					await this._load({ uri: uri.toJSON(), original, isNew: false, isDeleted: true, by, reasons });
+				}
 				return;
 			}
 			if (!exists) {
@@ -366,12 +429,13 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				return false;
 			}
 			this._onDidAccept.fire({ uri: tracked.uri, changes: accepted });
+			this._untrackDeleted(tracked);
 			return true;
 		}) ?? false;
 	}
 
 	async rejectHunk(file: IAiReviewFile, hunk: DetailedLineRangeMapping, onDidReject?: () => void): Promise<boolean> {
-		if (file.isNew.get()) {
+		if (file.isNew.get() || file.isDeleted) {
 			if (!await this._confirmDeletion([file.uri])) {
 				return false;
 			}
@@ -391,7 +455,15 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			const accepted = linesOf(file, file.hunks.get());
 			file.acceptAll();
 			this._onDidAccept.fire({ uri: file.uri, changes: accepted });
+			this._untrackDeleted(file);
 		});
+	}
+
+	/** A deletion that was accepted: there is nothing left to follow. */
+	private _untrackDeleted(file: AiReviewFile): void {
+		if (file.isDeleted) {
+			this._untrack(file.uri);
+		}
 	}
 
 	async rejectFile(uri: URI): Promise<void> {
@@ -429,7 +501,20 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private async _rejectFile(uri: URI): Promise<void> {
 		await this._decide(uri, async file => {
 			await file.settled();
-			if (file.isNew.get()) {
+			if (file.isDeleted) {
+				const text = file.original.getValue();
+				try {
+					if (await this._exists(uri)) {
+						// It is there again, and `_reappear` comes next.
+						return;
+					}
+					await this._textFileService.create([{ resource: uri, value: text }]);
+				} catch (error) {
+					this._notificationService.error(localize('notCreatedAgain', "Could not bring {0} back: {1}", basename(uri), toErrorMessage(error)));
+					return;
+				}
+				this._untrack(uri);
+			} else if (file.isNew.get()) {
 				try {
 					await this._delete(uri);
 				} catch (error) {
@@ -525,6 +610,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	private async _track(uri: URI, by: string, from?: IPendingState): Promise<TrackedFile> {
+		if (from?.isDeleted && !await this._exists(uri)) {
+			return this._trackDeleted(uri, by, from);
+		}
 		const reference = await this._textModelService.createModelReference(uri);
 		const existing = this._find(uri);
 		if (existing) {
@@ -539,9 +627,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		}
 
 		const modified = reference.object.textEditorModel;
-		const originalUri = uri.with({ scheme: aiReviewOriginalScheme, authority: '', query: String(++this._lastOriginalId), fragment: '' });
+		const originalUri = this._newTextUri(uri);
 		const original = this._modelService.createModel(from?.original ?? modified.getValue(), this._languageService.createById(modified.getLanguageId()), originalUri);
-		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, from?.isNew ?? false, by);
+		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, from?.isNew ?? false, by, undefined);
 		if (from?.isEdited) {
 			file.markEdited();
 		}
@@ -588,6 +676,29 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		return tracked;
 	}
 
+	/** An address for a text that is not the one of the file `uri`. */
+	private _newTextUri(uri: URI): URI {
+		return uri.with({ scheme: aiReviewOriginalScheme, authority: '', query: String(++this._lastOriginalId), fragment: '' });
+	}
+
+	/** Follows a file that is not there any more. The model services know it by the address of its empty text. */
+	private async _trackDeleted(uri: URI, by: string, { original: text, reasons }: IPendingState): Promise<TrackedFile> {
+		const language = this._languageService.createByFilepathOrFirstLine(uri, text.split('\n', 1)[0]);
+		const original = this._modelService.createModel(text, language, this._newTextUri(uri));
+		const modified = this._modelService.createModel('', language, this._newTextUri(uri));
+		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, false, by, uri);
+		if (reasons) {
+			file.setReasons(reasons);
+		}
+		const [reference, originalReference] = await Promise.all([modified.uri, original.uri].map(uri => this._textModelService.createModelReference(uri)));
+		const tracked = new TrackedFile(file, reference);
+		tracked.keep(originalReference);
+		tracked.keep(toDisposable(() => disposeWhenClosed(modified)));
+		this._untrack(uri);
+		this._tracked.set([...this._tracked.get(), tracked], undefined);
+		return tracked;
+	}
+
 	private async _holdAgain(tracked: TrackedFile): Promise<void> {
 		const reference = await this._textModelService.createModelReference(tracked.file.uri);
 		if (this._tracked.get().includes(tracked) && tracked.file.pending.get() && !tracked.isHeld) {
@@ -615,7 +726,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private async _onDidRunFileOperation(event: WorkingCopyFileEvent): Promise<void> {
 		if (event.operation === FileOperation.DELETE) {
 			for (const { target } of event.files) {
-				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, target))) {
+				for (const { file } of this._tracked.get().filter(({ file }) => !file.isDeleted && isEqualOrParent(file.uri, target))) {
 					// The user can undo it in the Explorer. What the review deletes itself is decided.
 					if (file.pending.get() && !this._busy.has(file.uri)) {
 						this._remember(this._stored(file));
@@ -658,7 +769,11 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			}
 		}
 		for (const { file } of this._tracked.get()) {
-			if (event.contains(file.uri, FileChangeType.DELETED)) {
+			if (file.isDeleted) {
+				if (event.contains(file.uri, FileChangeType.UPDATED, FileChangeType.ADDED) || event.rawAdded.some(added => isEqualOrParent(file.uri, added))) {
+					this._reappear(file.uri);
+				}
+			} else if (event.contains(file.uri, FileChangeType.DELETED)) {
 				this._forgetWhenGone(file);
 			}
 		}
@@ -667,7 +782,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	/** Some tools replace a file by deleting and creating it, so a deleted file gets a moment to come back. */
 	private async _forgetWhenGone(file: AiReviewFile): Promise<void> {
 		await timeout(1000);
-		if (this.getFile(file.uri) !== file || await this._exists(file.uri).catch(() => true)) {
+		if (this.getFile(file.uri) !== file || await this._exists(file.uri).catch(() => true) || this.getFile(file.uri) !== file) {
 			return;
 		}
 		const entry = file.pending.get() ? this._stored(file) : undefined;
@@ -750,7 +865,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	// --- between sessions
 
 	private _stored(file: AiReviewFile): IStoredFile {
-		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), edit: file.edit.toJson() };
+		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), ...(file.isDeleted ? { isDeleted: true } : { edit: file.edit.toJson() }) };
 	}
 
 	/** Follows what `_stored` returned. Until its changes are known the file would count as decided, and be let go. */
@@ -839,6 +954,12 @@ function disposeWhenClosed(model: ITextModel): void {
 			queueMicrotask(() => model.dispose());
 		}
 	});
+}
+
+/** How many lines a text has. The line break at its end does not start another one. */
+function lineCountOf(model: ITextModel): number {
+	const count = model.getLineCount();
+	return model.getLineContent(count) ? count : count - 1;
 }
 
 /** What waits in a file that the AI just made. */

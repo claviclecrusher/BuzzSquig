@@ -93,16 +93,16 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
-		@IAiReviewService private readonly _reviewService: IAiReviewService,
+		@IAiReviewService reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
+		@ICommandService commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IDialogService private readonly _dialogService: IDialogService,
 		@INotificationService private readonly _notificationService: INotificationService,
 	) {
-		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService);
+		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService, reviewService, commandService);
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },

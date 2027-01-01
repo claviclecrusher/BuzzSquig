@@ -12,10 +12,20 @@ import * as vscode from 'vscode';
 export interface PendingFile {
 	readonly uri: vscode.Uri;
 	readonly isNew: boolean;
+	readonly isDeleted: boolean;
 	readonly by: string;
 	readonly hunks: number;
 	readonly linesAdded: number;
 	readonly linesRemoved: number;
+}
+
+/** A file at one time, with what waited for review in it. See `IAiReviewSnapshot` in the workbench. */
+export interface ReviewSnapshot {
+	/** Undefined when the file did not exist. */
+	readonly text: string | undefined;
+	readonly original: string | undefined;
+	readonly isNew: boolean;
+	readonly by: string;
 }
 
 /** The lines of the new text (1-based, inclusive), or why the edit was not made. */
@@ -71,8 +81,18 @@ export class PendingEdits implements vscode.Disposable {
 	}
 
 	/** The file and what waits for review in it, for going back to it with `restore`. */
-	async snapshot(uri: vscode.Uri): Promise<object> {
-		return await vscode.commands.executeCommand<object>('_aiReview.snapshot', uri);
+	async snapshot(uri: vscode.Uri): Promise<ReviewSnapshot> {
+		return await vscode.commands.executeCommand<ReviewSnapshot>('_aiReview.snapshot', uri);
+	}
+
+	/** The same for all files that wait for review. */
+	async snapshotPending(): Promise<readonly { readonly uri: vscode.Uri; readonly snapshot: ReviewSnapshot }[]> {
+		return await vscode.commands.executeCommand('_aiReview.snapshotPending');
+	}
+
+	/** Lets what a command made of `uri` wait for review. `before` is the file before the command. Not `ok` when it has unsaved changes. */
+	async adoptChange(uri: vscode.Uri, before: ReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }> {
+		return await vscode.commands.executeCommand('_aiReview.adoptChange', uri, before, by, reason);
 	}
 
 	async restore(uri: vscode.Uri, snapshot: object): Promise<void> {

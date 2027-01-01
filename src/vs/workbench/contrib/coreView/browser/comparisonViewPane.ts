@@ -92,10 +92,10 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		@ICoreComparisonService private readonly _comparisonService: ICoreComparisonService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
-		@IAiReviewService private readonly _reviewService: IAiReviewService,
+		@IAiReviewService reviewService: IAiReviewService,
 		@IModelService private readonly _modelService: IModelService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
+		@ICommandService commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITextResourceConfigurationService private readonly _textConfigurationService: ITextResourceConfigurationService,
@@ -103,7 +103,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
 	) {
-		super(ComparisonViewPane.ID, group, telemetryService, themeService, storageService, editorService);
+		super(ComparisonViewPane.ID, group, telemetryService, themeService, storageService, editorService, reviewService, commandService);
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
@@ -141,6 +141,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		} else {
 			const store = this._data.value = new DisposableStore();
 			store.add(this._comparisonService.follow());
+			this._addWaitingSection(store, this._content, this._instantiationService);
 			const isAutomatic = observableConfigValue(autoCheckSetting, false, this._configurationService);
 			store.add(autorun(reader => {
 				this._projectService.current.read(reader);
@@ -172,10 +173,11 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 	// --- from the data to the blocks
 
 	protected _update(): void {
+		this._waiting?.update();
 		const rules = rulesInProject(this._comparisonService.rules.get(), this._projectService.current.get());
 		const progress = this._comparisonService.progress.get();
 		this._fillToolbar(store => this._fillComparisonToolbar(rules, store));
-		this._message.textContent = this._isReady && !rules.length ? localize('nothing', "No rules yet. Write down what the code of this project has to keep to with Edit Rules.") : '';
+		this._message.textContent = this._isReady && !rules.length && this._waiting?.isEmpty !== false ? localize('nothing', "No rules yet. Write down what the code of this project has to keep to with Edit Rules.") : '';
 		this._message.classList.toggle('empty', !this._message.textContent);
 
 		const shown = JSON.stringify([!!progress, this._showsUnlinked, rules.map(({ id, line, section, isChecked, isChanged, blocks }) => [id, line, section, isChecked, isChanged, blocks.map(({ title, state, note, places }) => [title, state, note, places.map(({ id, isLost, isByUser }) => [id, isLost, isByUser])])])]);
@@ -443,6 +445,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 	}
 
 	protected _render(): void {
+		this._waiting?.render();
 		this._place();
 		const slots = [...this._slots];
 		const width = Math.max(0, (slots[0]?.[1].node.clientWidth ?? 0) - 2);

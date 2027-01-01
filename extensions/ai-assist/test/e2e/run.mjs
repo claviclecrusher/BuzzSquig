@@ -122,6 +122,11 @@ const claudeScripts = {
 		],
 		[{ text: 'Done.' }],
 	],
+	'Change files by a script': [
+		[{ tool: 'propose_edit', input: { path: 'one.txt', find: 'a\n', replace: 'A\n' } }],
+		[{ tool: 'run_command', input: { command: 'node change.js' } }],
+		[{ text: 'Done.' }],
+	],
 	'Follow the rules': [
 		[{ text: 'Followed.' }],
 	],

@@ -49,6 +49,11 @@ CommandsRegistry.registerCommand('_aiReview.summary', async accessor => {
 });
 CommandsRegistry.registerCommand('_aiReview.snapshot', (accessor, uri: UriComponents) => accessor.get(IAiReviewService).snapshot(URI.revive(uri)));
 CommandsRegistry.registerCommand('_aiReview.restore', (accessor, uri: UriComponents, snapshot: IAiReviewSnapshot) => accessor.get(IAiReviewService).restore(URI.revive(uri), snapshot));
+CommandsRegistry.registerCommand('_aiReview.snapshotPending', accessor => {
+	const service = accessor.get(IAiReviewService);
+	return Promise.all(service.pendingFiles.get().map(async ({ uri }) => ({ uri: uri.toJSON(), snapshot: await service.snapshot(uri) })));
+});
+CommandsRegistry.registerCommand('_aiReview.adoptChange', (accessor, uri: UriComponents, before: IAiReviewSnapshot, by: string, reason: string) => accessor.get(IAiReviewService).adoptChange(URI.revive(uri), before, by, reason));
 /** Takes over what is on disk. The editor can still have the text from before when a program has just written the file. */
 CommandsRegistry.registerCommand('_aiReview.refresh', (accessor, uri: UriComponents) => accessor.get(ITextFileService).files.get(URI.revive(uri))?.resolve());
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {
@@ -88,13 +93,23 @@ function activeCodeEditor(accessor: ServicesAccessor): ICodeEditor | undefined {
 
 /** The file in the active editor. */
 function activeResource(accessor: ServicesAccessor): URI | undefined {
-	return activeCodeEditor(accessor)?.getModel()?.uri;
+	const uri = activeCodeEditor(accessor)?.getModel()?.uri;
+	return uri && (accessor.get(IAiReviewService).getFile(uri)?.uri ?? uri);
+}
+
+/** What an editor shows for `file`: of a deleted one it is an empty text, with the removed lines in it. */
+function resourceOf(file: IAiReviewFile): URI {
+	return file.isDeleted ? file.modified.uri : file.uri;
+}
+
+function labelOf(file: IAiReviewFile): { label?: string } {
+	return file.isDeleted ? { label: localize('deletedFile', "{0} (Deleted)", basename(file.uri)) } : {};
 }
 
 /** Opens `file` at its first or last change. */
 async function openFile(accessor: ServicesAccessor, file: IAiReviewFile, preserveFocus = false, at: 'first' | 'last' = 'first'): Promise<void> {
 	const keepsFocus = !preserveFocus && isInChat(accessor);
-	const pane = await accessor.get(IEditorService).openEditor({ resource: file.uri, options: { pinned: true, preserveFocus: preserveFocus || keepsFocus } });
+	const pane = await accessor.get(IEditorService).openEditor({ resource: resourceOf(file), ...labelOf(file), options: { pinned: true, preserveFocus: preserveFocus || keepsFocus } });
 	const hunks = file.hunks.get();
 	const hunk = at === 'first' ? hunks[0] : hunks[hunks.length - 1];
 	const editor = getCodeEditor(pane?.getControl());
@@ -268,7 +283,7 @@ register({
 	if (file) {
 		await accessor.get(IEditorService).openEditor({
 			original: { resource: file.original.uri },
-			modified: { resource: file.uri },
+			modified: { resource: resourceOf(file) },
 			label: localize('fileDiffTitle', "{0} (AI Changes)", basename(file.uri)),
 			options: { pinned: true },
 		});
@@ -284,7 +299,7 @@ register({
 		multiDiffSource: allChangesUri,
 		resources: accessor.get(IAiReviewService).pendingFiles.get().map(file => ({
 			original: { resource: file.original.uri },
-			modified: { resource: file.uri },
+			modified: { resource: resourceOf(file) },
 		})),
 		label: localize('allChangesTitle', "AI Changes"),
 		options: { pinned: true },
@@ -353,7 +368,9 @@ class AiReviewStatus extends Disposable implements IDecorationsProvider {
 					const original = editor.original.resource;
 					return original?.scheme === aiReviewOriginalScheme && !pendingOriginals.has(original.toString());
 				}
-				return !pendingOriginals.size && isEqual(editor.resource, allChangesUri);
+				// A deleted file shows an empty text.
+				return editor.resource?.scheme === aiReviewOriginalScheme && !this._reviewService.getFile(editor.resource)
+					|| !pendingOriginals.size && isEqual(editor.resource, allChangesUri);
 			});
 			if (decided.length) {
 				editorService.closeEditors(decided, { preserveFocus: true });
