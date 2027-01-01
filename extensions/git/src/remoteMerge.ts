@@ -140,8 +140,13 @@ const isRegular = (blob: Blob) => blob.mode.startsWith('100');
 const splitZero = (output: Buffer) => output.toString('utf8').split('\0').filter(part => part);
 const linesOf = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
+/** Whether it cannot be merged line by line. */
+function isBinary(content: Buffer): boolean {
+	return content.length > maxTextSize || content.includes(0) || content.subarray(0, 40).toString('latin1').startsWith('version https://git-lfs');
+}
+
 function textOf(content: Buffer): string | undefined {
-	if (content.length > maxTextSize || content.includes(0) || content.subarray(0, 40).toString('latin1').startsWith('version https://git-lfs')) {
+	if (isBinary(content)) {
 		return undefined;
 	}
 	const text = content.toString('utf8');
@@ -386,27 +391,28 @@ export class RemoteMerge {
 			return { ...entry, merged: { blob: { mode, oid: base.oid === mine.oid ? remote.oid : mine.oid }, isMixed: true } };
 		}
 		const contents = await Promise.all([mine, base, remote].map(async blob => blob ? this.blob(blob.oid) : Buffer.alloc(0)));
-		if (isWhole || contents.some(content => textOf(content) === undefined)) {
+		if (isWhole || contents.some(isBinary)) {
 			return entry;
 		}
-		const text = await this.mergeTexts(contents, isUnion);
-		const parts = parseConflicts(text, markerSize);
-		if (!parts) {
-			return entry;
-		}
-		return parts.every(part => isText(part))
-			? { ...entry, merged: { blob: { mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }, isMixed: true } }
-			: { ...entry, parts, mode };
+		const { parts, oid } = await this.mergeTexts(contents, isUnion);
+		return oid ? { ...entry, merged: { blob: { mode, oid }, isMixed: true } } : parts ? { ...entry, parts, mode } : entry;
 	}
 
-	/** Merges `[mine, base, remote]`, with markers of `markerSize` where that is not possible, or with the lines of both sides there. */
-	private async mergeTexts(contents: readonly Buffer[], isUnion: boolean): Promise<string> {
+	/** Merges `[mine, base, remote]`. Gives the blob when that is possible, or with `isUnion` takes the lines of both sides where it is not, else the parts if the text can be shown. */
+	private async mergeTexts(contents: readonly Buffer[], isUnion: boolean): Promise<{ readonly oid?: string; readonly parts?: MergePart[] }> {
+		// Other encodings, such as EUC-KR, can be merged but not shown.
+		const encoding = contents.some(content => textOf(content) === undefined) ? 'latin1' : 'utf8';
 		const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'nazar-merge-'));
 		try {
 			const files = ['mine', 'base', 'remote'].map(name => path.join(folder, name));
 			await Promise.all(files.map((file, index) => fs.writeFile(file, contents[index], { mode: 0o600 })));
 			// The exit code is the number of conflicts, at most 127.
-			return (await this.git(['merge-file', '-p', isUnion ? '--union' : '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString('utf8');
+			const merged = (await this.git(['merge-file', '-p', isUnion ? '--union' : '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString(encoding);
+			const parts = parseConflicts(merged, markerSize);
+			if (parts?.every(part => isText(part))) {
+				return { oid: await this.write(Buffer.from(parts.map(part => isText(part) ? part.text : '').join(''), encoding)) };
+			}
+			return encoding === 'utf8' ? { parts } : {};
 		} finally {
 			await fs.rm(folder, { recursive: true, force: true });
 		}
@@ -583,13 +589,8 @@ export class RemoteMerge {
 			return undefined;
 		}
 		const contents = await Promise.all([merged, edited, committed].map(({ oid }) => this.blob(oid)));
-		if (contents.some(content => textOf(content) === undefined)) {
-			return undefined;
-		}
-		const parts = parseConflicts(await this.mergeTexts(contents, false), markerSize);
-		return parts?.every(part => isText(part))
-			? { mode: committed.mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }
-			: undefined;
+		const { oid } = contents.some(isBinary) ? {} : await this.mergeTexts(contents, false);
+		return oid ? { mode: committed.mode, oid } : undefined;
 	}
 
 	private async applyWithin(state: State, results: ReadonlyMap<string, MergeResult>): Promise<MergeOutcome> {

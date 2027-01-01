@@ -240,6 +240,22 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual((await merge().start())!.files.find(({ path }) => path === 'uv.lock'), { path: 'uv.lock', hasMine: true, hasRemote: true, parts: undefined });
 	});
 
+	test('a file in another encoding than UTF-8', async () => {
+		const text = '# \xc7\xd1\xb1\xdb\n2\n3\n4\n5\n6\n7\n8\n9\n';
+		const use = (root: string, text: string) => fs.writeFileSync(path.join(root, 'a.py'), text, 'latin1');
+		use(other, text);
+		prepare({ 'b.py': 'b\n' }, { 'b.py': 'c\n' });
+		use(other, text.replace('2', 'remote'));
+		commit(other, {});
+		git(other, 'push', '-q', 'origin', 'HEAD:main');
+		git(here, 'fetch', '-q');
+		use(here, text.replace('9', 'mine'));
+		const merging = merge();
+		const session = (await merging.start())!;
+		await merging.apply(session.id, []);
+		assert.deepStrictEqual([session.files, fs.readFileSync(path.join(here, 'a.py'), 'latin1')], [[], text.replace('2', 'remote').replace('9', 'mine')]);
+	});
+
 	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
 		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
 		write(here, { 'a.py': 'mine\n' });
