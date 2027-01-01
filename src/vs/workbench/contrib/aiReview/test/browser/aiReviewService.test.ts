@@ -13,7 +13,9 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { TestEditorWorkerService } from '../../../../../editor/test/common/services/testEditorWorkerService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { FileSystemProviderErrorCode, createFileSystemProviderError, IFileService, IStat } from '../../../../../platform/files/common/files.js';
@@ -452,6 +454,25 @@ suite('AiReviewService', () => {
 			states.push(...waiting());
 		});
 		assert.deepStrictEqual(states, ['/a/b/renamed.txt 1', '/c/b/renamed.txt 1', 'gone: ', '/c/b/renamed.txt 1']);
+	});
+
+	test('changes of a file that is not shown go with its folder', async () => {
+		const { instantiationService, inWindow } = setup();
+		// As in the app, the changes are known only a moment after the file was opened.
+		instantiationService.stub(IEditorWorkerService, new class extends TestEditorWorkerService {
+			override async computeDiff() {
+				await timeout(5);
+				return null;
+			}
+		});
+		const at = (path: string) => uri.with({ path });
+		await instantiationService.get(IFileService).writeFile(at('/a/b/file.txt'), VSBuffer.fromString(text));
+		await inWindow(async service => {
+			await service.applyEdit(at('/a/b/file.txt'), { range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 4 }, oldText: 'two', newText: 'TWO', by: 'AI' });
+			await instantiationService.get(IWorkingCopyFileService).move([{ file: { source: at('/a'), target: at('/c') } }], CancellationToken.None);
+			await timeout(50);
+			assert.deepStrictEqual(service.pendingFiles.get().map(file => `${file.uri.path} ${file.hunks.get().length}`), ['/c/b/file.txt 1']);
+		});
 	});
 
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {

@@ -740,9 +740,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), edit: file.edit.toJson() };
 	}
 
-	/** Follows what `_stored` returned. */
-	private _load(entry: IStoredFile): Promise<TrackedFile> {
-		return this._track(URI.revive(entry.uri), entry.by, entry);
+	/** Follows what `_stored` returned. Until its changes are known the file would count as decided, and be let go. */
+	private async _load(entry: IStoredFile): Promise<void> {
+		const { file } = await this._track(URI.revive(entry.uri), entry.by, entry);
+		await file.settled();
 	}
 
 	/** Stores what waits before the files are saved. If the editor died in between, their changes would count as accepted. */
@@ -789,8 +790,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		await Promise.all(stored.map(async entry => {
 			const uri = URI.revive(entry.uri);
 			try {
-				const tracked = await this._load(entry);
-				await tracked.file.settled();
+				await this._load(entry);
 				this._releaseDecided(uri);
 			} catch (error) {
 				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
