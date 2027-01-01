@@ -524,6 +524,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('of a renamed file only what changed since', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'Uncommitted', 2 * soon);
 		git('reset', '-q', '--hard');
 		await editor.until('the old name is back', async () => await container('scratch.py').count() === 1 && await core.locator('.tag.own').count() === 0, 2 * soon);
+		await fit();
 	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
@@ -964,10 +965,12 @@ const steps: Record<string, () => Promise<void>> = {
 		await button('Unfold All').click();
 		await fit();
 		const regions = () => core.locator('.core-region').count();
-		await editor.until('the changes are there', async () => await regions() > 1, soon);
+		const inData = [...read('data.py')!.matchAll(/^class (\w+)/gm)].map(([, name]) => name);
+		const isComplete = async () => (await Promise.all(inData.map(name => block(name).locator('.core-region').count()))).every(count => count > 0);
+		await editor.until('the changes are there', async () => await regions() > 1 && await isComplete(), soon);
 		await runCommand(page, 'Developer: Reload Window');
 		await editor.until('the window is new', async () => await page.locator('.core-region').count() === 0, 4 * soon);
-		await editor.until('the changes are there again', async () => await regions() > 1, 60_000);
+		await editor.until('the changes are there again', async () => await regions() > 1 && await isComplete(), 60_000);
 		await sleep(3000);
 		// Those far outside of the window are not there.
 		const places = async () => new Map(await core.locator('.core-container').evaluateAll(containers => containers.map((container): [string, string] => [container.getAttribute('aria-label')!, `${(container as HTMLElement).style.left} ${(container as HTMLElement).style.top}`])));
@@ -988,6 +991,7 @@ for (const [name, step] of Object.entries(steps)) {
 		await step();
 	} catch (error) {
 		console.error(error);
+		console.error('In view:', (await core.locator('.core-container-header .name, .core-block-header .name').allInnerTexts()).join(', '));
 		await picture('failed');
 		failed = true;
 		break;
