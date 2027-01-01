@@ -104,7 +104,8 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual(session.merged.map(({ path, change }) => [path, change]), [['b.py', 'modified'], ['c.py', 'deleted'], ['new/d.py', 'added']]);
 		assert.deepStrictEqual([session.ahead, session.behind, session.hasUncommitted], [0, 1, true]);
 		assert.ok((await merging.previewFiles()).includes('e.py'));
-		assert.strictEqual(await merging.previewSearch('REMOTE', false, false, undefined), 'a.py:5:remote\na.py:6:>>>>>>> remote');
+		assert.strictEqual(await merging.previewSearch('REMOTE', false, false), 'a.py:5:remote\na.py:6:>>>>>>> remote');
+		assert.strictEqual(await merging.previewSearch('^>{7}\\s\\w+$|\\d{9}', true, true), 'a.py:6:>>>>>>> remote');
 		assert.deepStrictEqual([status(), read('a.py'), read('b.py')], [before, '1\nmine\n3\n', 'b\n']);
 
 		const outcome = await merging.apply(session.id, resolve(session.files, both));

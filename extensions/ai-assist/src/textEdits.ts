@@ -177,8 +177,8 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	if (fence?.groups) {
 		text = fence.groups.body;
 	}
-	// Models like to start with the line they were given.
-	if (linePrefix.trim() && text.startsWith(linePrefix)) {
+	// Models like to start with the line they were given, also when it is only indentation.
+	if (linePrefix && text.startsWith(linePrefix)) {
 		text = text.slice(linePrefix.length);
 	} else if (linePrefix.trim().length > 2 && text.trimStart().startsWith(linePrefix.trim())) {
 		text = text.trimStart().slice(linePrefix.trim().length);
@@ -202,7 +202,9 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	} else if (nextLine.trim().length > 2) {
 		// … or to go on with what follows the cursor.
 		const lines = text.split('\n');
-		const repeated = lines.findIndex((line, index) => index > 0 && line.trim() === nextLine.trim());
+		// Brackets alone are in many places: only those at the same depth are the ones that follow.
+		const isSame = (line: string) => /\w/.test(nextLine) ? line.trim() === nextLine.trim() : line.trimEnd() === nextLine.trimEnd();
+		const repeated = lines.findIndex((line, index) => index > 0 && isSame(line));
 		if (repeated > 0) {
 			text = lines.slice(0, repeated).join('\n');
 		}

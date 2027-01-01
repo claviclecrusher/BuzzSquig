@@ -33,7 +33,7 @@ export class RemoteMergeCommands {
 		register('diffs', (root: string) => this.mergeAt(root).diffs());
 		register('text', (root: string, file: string) => this.mergeAt(root).previewText(file));
 		register('files', (root: string) => this.mergeAt(root).previewFiles());
-		register('search', (root: string, query: string, isRegex: boolean, isCaseSensitive: boolean, include?: string) => this.mergeAt(root).previewSearch(query, isRegex, isCaseSensitive, include));
+		register('search', (root: string, query: string, isRegex: boolean, isCaseSensitive: boolean) => this.mergeAt(root).previewSearch(query, isRegex, isCaseSensitive));
 		register('blob', (root: string, oid: string) => this.mergeAt(root).blobText(oid));
 	}
 
