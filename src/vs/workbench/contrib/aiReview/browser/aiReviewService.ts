@@ -620,7 +620,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				files.forEach(file => this._untrack(file.uri));
 				for (const entry of stored) {
 					const uri = URI.revive(entry.uri);
-					await this._load({ ...entry, uri: isEqual(uri, source) ? target : joinPath(target, relativePath(source, uri)!) });
+					const moved = isEqual(uri, source) ? target : joinPath(target, relativePath(source, uri)!);
+					await this._work(moved, async () => {
+						// A file that was there is replaced.
+						this._untrack(moved);
+						await this._load({ ...entry, uri: moved });
+					});
 				}
 			}
 		}

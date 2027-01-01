@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { derived, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -22,6 +23,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { TextModelResolverService } from '../../../../services/textmodelResolver/common/textModelResolverService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
@@ -135,6 +137,34 @@ suite('AiReviewService', () => {
 			const contents = await Promise.all(files.map(async file => (await fileService.readFile(file)).value.toString().split('\n')[1]));
 			assert.deepStrictEqual({ accepted, rejected: waiting(), contents }, { accepted: ['/b/x.txt', '/c/x.txt'], rejected: ['/c/x.txt'], contents: ['TWO', 'two', 'TWO'] });
 			await service.acceptAll();
+		});
+	});
+
+	test('changes go with a file that replaces another one', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const workingCopies = instantiationService.get(IWorkingCopyFileService);
+		const [from, to] = ['/from.txt', '/to.txt'].map(path => uri.with({ path }));
+		await inWindow(async service => {
+			const results = [];
+			for (const isAccepted of [false, true]) {
+				await Promise.all([from, to].map(file => fileService.writeFile(file, VSBuffer.fromString(text))));
+				const change = (file: URI, line: number, oldText: string, newText: string) => service.applyEdit(file, { range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: oldText.length + 1 }, oldText, newText, by: 'AI' });
+				await change(from, 2, 'two', 'second');
+				await change(to, 4, 'four', 'FOUR');
+				// An open editor keeps the file loaded.
+				const open = await instantiationService.get(ITextModelService).createModelReference(to);
+				if (isAccepted) {
+					await service.acceptFile(to);
+				}
+				await workingCopies.move([{ file: { source: from, target: to }, overwrite: true }], CancellationToken.None);
+				await service.getFile(to)?.settled();
+				results.push({ waiting: service.summary().map(({ uri, hunks }) => [uri.path, hunks]), original: service.getFile(to)?.original.getValue() === text, text: (await fileService.readFile(to)).value.toString() });
+				await service.rejectAll();
+				open.dispose();
+			}
+			const expected = { waiting: [['/to.txt', 1]], original: true, text: text.replace('two', 'second') };
+			assert.deepStrictEqual(results, [expected, expected]);
 		});
 	});
 
