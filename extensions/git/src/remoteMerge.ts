@@ -296,6 +296,7 @@ export class RemoteMerge {
 			stages.set(file, blobs);
 		}
 		const markerSizes = await this.markerSizes([...stages.keys()]);
+		const kinds = await this.attributes('merge', [...stages.keys()]);
 		const entries = await inParallel([...stages], async ([file, blobs]): Promise<Entry> => {
 			const [mine, remote] = isSwapped ? [blobs[3], blobs[2]] : [blobs[2], blobs[3]];
 			const entry: Entry = { path: file, removes: [], mine, remote };
@@ -303,6 +304,10 @@ export class RemoteMerge {
 				return entry;
 			}
 			const text = await fs.readFile(path.join(this.root, file)).then(textOf, () => undefined);
+			if (['unset', 'binary'].includes(kinds.get(file)!) && text === textOf(await this.blob(blobs[2]!.oid))) {
+				// Git writes no markers into such a file, so that it looks as if it was solved.
+				return entry;
+			}
 			const parts = text === undefined ? undefined : parseConflicts(text, markerSizes.get(file) ?? 7);
 			return parts ? { ...entry, parts: isSwapped ? swapSides(parts) : parts, mode: mine.mode } : entry;
 		});

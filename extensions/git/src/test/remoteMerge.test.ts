@@ -236,6 +236,8 @@ suite('git remote merge', () => {
 		const merging = merge();
 		const session = (await merging.start())!;
 		assert.deepStrictEqual([session.files, session.merged.map(({ path }) => path), await merging.previewText('CHANGES')], [['a.gen', 'uv.lock'].map(path => ({ path, hasMine: true, hasRemote: true, parts: undefined })), ['CHANGES'], 'mine\nremote\nold\n']);
+		assert.throws(() => git(here, '-c', 'merge.keep.driver=false', 'merge', 'origin/main'));
+		assert.deepStrictEqual((await merge().start())!.files.find(({ path }) => path === 'uv.lock'), { path: 'uv.lock', hasMine: true, hasRemote: true, parts: undefined });
 	});
 
 	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
