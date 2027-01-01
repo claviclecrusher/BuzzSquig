@@ -37,15 +37,15 @@ export interface IRuleItem {
 export function parseRules(text: string): IRuleItem[] {
 	// With as many lines as before.
 	const lines = text.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, '')).split(/\r?\n/);
-	const rules: { lines: string[]; readonly line: number; readonly isItem: boolean; readonly section: string | undefined }[] = [];
+	const rules: { lines: string[]; readonly line: number; /** Of the mark of the list. Missing for a paragraph. */ readonly indent?: number; readonly section: string | undefined }[] = [];
 	let heading: string | undefined;
 	let section: string | undefined;
 	let current: typeof rules[number] | undefined;
 	let isAfterBlank = true;
 	let fence: string | undefined;
 	lines.forEach((line, index) => {
-		const add = (first: string, isItem: boolean) => {
-			current = { lines: [first], line: index + 1, isItem, section };
+		const add = (first: string, indent?: number) => {
+			current = { lines: [first], line: index + 1, indent, section };
 			rules.push(current);
 		};
 		const mark = /^\s*(?<fence>```+|~~~+)/.exec(line)?.groups?.fence;
@@ -58,7 +58,7 @@ export function parseRules(text: string): IRuleItem[] {
 			if (current) {
 				current.lines.push(line);
 			} else {
-				add(line, false);
+				add(line);
 			}
 			isAfterBlank = false;
 			return;
@@ -68,23 +68,25 @@ export function parseRules(text: string): IRuleItem[] {
 			return;
 		}
 		const title = /^#{1,6}\s+(?<title>.*?)\s*#*\s*$/.exec(line)?.groups?.title;
-		const item = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?<item>\S.*)$/.exec(line)?.groups?.item;
+		const listed = /^(?<space> {0,3})(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?<item>\S.*)$/.exec(line)?.groups;
+		// One that is further to the right belongs to the item above it.
+		const item = listed && listed.space.length <= (current?.indent ?? 3) ? listed.item : undefined;
 		if (title !== undefined) {
 			heading = section = title || undefined;
 			current = undefined;
 		} else if (/^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
 			current = undefined;
 		} else if (item !== undefined) {
-			if (current && !current.isItem && current.lines.length === 1 && /[::]$/.test(current.lines[0].trim())) {
+			if (current && current.indent === undefined && current.lines.length === 1 && /[::]$/.test(current.lines[0].trim())) {
 				section = current.lines[0].trim().slice(0, -1);
 				rules.pop();
 			}
-			add(item, true);
-		} else if (current && (/^\s/.test(line) && current.isItem || !isAfterBlank)) {
+			add(item, listed!.space.length);
+		} else if (current && (/^\s/.test(line) && current.indent !== undefined || !isAfterBlank)) {
 			current.lines.push(line);
 		} else {
 			section = heading;
-			add(line, false);
+			add(line);
 		}
 		isAfterBlank = false;
 	});
