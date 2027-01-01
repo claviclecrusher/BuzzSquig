@@ -5,6 +5,7 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { openCurrent } from './documents';
 import { runLocation } from './runLocation';
 import { BackgroundCommands, describeBackground } from './background';
 import { runCommand } from './commands';
@@ -312,7 +313,7 @@ export class WorkspaceTools {
 
 	private async readFile(input: ToolInput): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
-		const document = await vscode.workspace.openTextDocument(uri);
+		const document = await openCurrent(uri);
 		const total = document.lineCount;
 		const first = Math.max(1, Number(input.start_line ?? 1));
 		const asked = Math.min(total, Number(input.end_line ?? total));
@@ -331,7 +332,7 @@ export class WorkspaceTools {
 
 	/** The content of a file, at most `maxLength` characters of it. */
 	async fileText(uri: vscode.Uri, maxLength: number): Promise<string> {
-		const text = (await vscode.workspace.openTextDocument(uri)).getText();
+		const text = (await openCurrent(uri)).getText();
 		return text.length > maxLength ? `${text.slice(0, maxLength)}\n[… cut off after ${maxLength} of ${text.length} characters; use read_file for the rest]` : text;
 	}
 
@@ -493,7 +494,7 @@ export class WorkspaceTools {
 			return notebookRefusal;
 		}
 		const find = String(input.find);
-		const document = await vscode.workspace.openTextDocument(uri);
+		const document = await openCurrent(uri);
 		const look = () => {
 			const text = document.getText();
 			const found = findUnique(text, find);
@@ -602,7 +603,7 @@ export class WorkspaceTools {
 		if (isNotebook(uri)) {
 			return { ok: false, text: 'Code in notebooks cannot be marked as important.' };
 		}
-		const document = await vscode.workspace.openTextDocument(uri);
+		const document = await openCurrent(uri);
 		const [first, last] = [Number(input.start_line), Number(input.end_line)];
 		if (!(first >= 1 && first <= last && last <= document.lineCount)) {
 			return { ok: false, text: `The file has the lines 1-${document.lineCount}.` };
@@ -679,7 +680,7 @@ export class WorkspaceTools {
 
 	private async mark(input: ToolInput, log: ToolLog): Promise<ToolOutcome> {
 		const uri = this.resolve(String(input.path));
-		const document = await vscode.workspace.openTextDocument(uri);
+		const document = await openCurrent(uri);
 		const startLine = Math.max(1, Math.min(document.lineCount, Number(input.start_line)));
 		const endLine = Math.max(startLine, Math.min(document.lineCount, Number(input.end_line)));
 		const mark: Mark = { uri, path: this.display(uri), startLine, endLine, note: String(input.note) };
