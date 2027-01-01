@@ -242,8 +242,14 @@ const picture = (name: string) => page.screenshot({ path: path.join(out, `${name
 
 const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => {
 	const isShown = async () => JSON.stringify(await names()) === JSON.stringify([...expected].sort());
-	// In a small window some are too far outside.
-	return await isShown() || await fit().then(isShown);
+	for (let tries = 0; tries < 10; tries++) {
+		if (await isShown()) {
+			return true;
+		}
+		await sleep(100);
+	}
+	// In a small window some are too far outside. This also places the blocks anew, so it is the last resort.
+	return fit().then(isShown);
 }, 2 * soon);
 const code = async (region: Locator) => (await region.locator('.view-lines:not(.line-delete) .view-line').allInnerTexts()).map(line => line.replace(/\u00a0/g, ' ').trim());
 
