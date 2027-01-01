@@ -115,6 +115,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	/** Also the answer that is being written goes by it, from its next step on. */
 	private mode: Mode;
 	private running: Run | undefined;
+	/** The conversations that were left while an answer was written, until what there is of it is saved. */
+	private readonly ending = new Map<string, Promise<void>>();
 	private lastStep = 0;
 	private readonly store: ChatStore;
 	private readonly attachments: Attachments;
@@ -329,7 +331,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	private async switchTo(chat: string, history: ChatMessage[]): Promise<void> {
 		await this.loaded;
-		this.running?.source.cancel();
+		const run = this.running;
+		run?.source.cancel();
+		if (run?.end) {
+			const end = run.end.finally(() => this.ending.delete(run.chat));
+			this.ending.set(run.chat, end);
+		}
 		this.running = undefined;
 		this.updateBadge();
 		this.chat = chat;
@@ -338,6 +345,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.marks.clear();
 		await this.context.workspaceState.update(currentKey, chat);
 		await this.postState();
+		if (run?.queue.length) {
+			this.giveBack(joinDrafts(run.queue.splice(0)));
+		}
+	}
+
+	/** Puts a message that was not sent back into the input. */
+	private giveBack(draft: Draft): void {
+		this.references = [...draft.references, ...this.references];
+		this.post({ type: 'references', references: this.references });
+		this.post({ type: 'draft', text: draft.text });
 	}
 
 	/** Lets the user pick an earlier conversation, or delete some. */
@@ -355,6 +372,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		picker.placeholder = vscode.l10n.t("Earlier chats in this workspace");
 		picker.items = items();
 		picker.onDidTriggerItemButton(async ({ item }) => {
+			await this.ending.get(item.entry.id);
 			await this.store.delete(item.entry.id);
 			picker.items = items();
 		});
@@ -362,6 +380,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			const entry = picker.selectedItems[0]?.entry;
 			picker.hide();
 			if (entry && entry.id !== this.chat) {
+				// The answer that was stopped by leaving the conversation is a part of it.
+				await this.ending.get(entry.id);
 				await this.switchTo(entry.id, await this.store.load<ChatMessage>(entry.id) ?? []);
 				await this.show();
 			}
@@ -445,7 +465,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				if (run && drafts.length) {
 					run.source.cancel();
 					await run.end;
-					await this.start(joinDrafts(drafts));
+					if (this.chat === run.chat) {
+						await this.start(joinDrafts(drafts));
+					} else {
+						this.giveBack(joinDrafts(drafts));
+					}
 				}
 				break;
 			}
@@ -726,6 +750,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		const chat = this.chat;
 		const message = await this.userMessage(draft);
 		if (this.chat !== chat) {
+			this.giveBack(draft);
 			return;
 		}
 		if (this.running) {
@@ -761,10 +786,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		// input: a stop is not a reason to start again.
 		if (this.chat === run.chat && !this.running && run.queue.length) {
 			if (run.answer.unfinished) {
-				const draft = joinDrafts(run.queue);
-				this.references = [...draft.references, ...this.references];
-				this.post({ type: 'references', references: this.references });
-				this.post({ type: 'draft', text: draft.text });
+				this.giveBack(joinDrafts(run.queue));
 			} else {
 				await this.start(joinDrafts(run.queue));
 			}

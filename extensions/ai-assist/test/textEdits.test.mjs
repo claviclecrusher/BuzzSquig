@@ -40,12 +40,16 @@ test('text helpers', () => {
 	assert.deepStrictEqual({
 		fenced: cleanOutput('```ts\nconst a = 1;\n```\n'),
 		plain: cleanOutput('\n\n  x = 1\n'),
+		ownFence: cleanOutput('```py\nb\n```\n', '```py\r\na\r\n```'),
+		ownFenceInAnother: cleanOutput('```md\n```py\nb\n```\n```', '```py\na\n```'),
 		innerFence: cleanOutput('a\n```\nb\n```\nc'),
 		numbered: numberedLines('a\nb\nc\nd', 2, 9),
 		numberedWithLimits: numberedLines('aaaaaa\nbb\ncc\ndd', 1, 4, 9, 4),
 	}, {
 		fenced: 'const a = 1;',
 		plain: '  x = 1',
+		ownFence: '```py\nb\n```',
+		ownFenceInAnother: '```py\nb\n```',
 		innerFence: 'a\n```\nb\n```\nc',
 		numbered: { text: '2\tb\n3\tc\n4\td', lastLine: 4, cutLines: 0 },
 		numberedWithLimits: { text: '1\taaaa…\n2\tbb\n3\tcc', lastLine: 3, cutLines: 1 },

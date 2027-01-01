@@ -242,8 +242,12 @@ async function symbolMap() {
 		assert.deepStrictEqual(told.map(({ uri, symbols }) => `${vscode.workspace.asRelativePath(uri)} ${symbols[0].name} ${symbols[0].bases?.[0].target}`).sort(), ['shapes/base.py Form undefined', 'shapes/round.py Circle undefined']);
 		await until(async () => (await onDisk('.nazar/symbols/shapes.md')).includes('**Form**'));
 		told.length = 0;
-		await vscode.workspace.fs.delete(file('shapes'), { recursive: true });
-		await until(async () => told.length >= 2 && !await exists(file('.nazar/symbols/shapes.md')));
+		// A folder with another name has the same code.
+		await vscode.workspace.fs.rename(file('shapes'), file('figures'));
+		await until(async () => told.filter(({ uri, symbols }) => symbols && uri.path.includes('/figures/')).length >= 2 && await exists(file('.nazar/symbols/figures.md')));
+		told.length = 0;
+		await vscode.workspace.fs.delete(file('figures'), { recursive: true });
+		await until(async () => told.length >= 2 && !await exists(file('.nazar/symbols/figures.md')));
 		assert.deepStrictEqual(told.map(({ symbols }) => symbols), [undefined, undefined]);
 	} finally {
 		view.dispose();
