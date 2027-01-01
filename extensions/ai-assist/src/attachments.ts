@@ -121,7 +121,7 @@ export class Attachments {
 			return '(No folder is open.)';
 		}
 		const git = (...args: string[]) => new Promise<string>((resolve, reject) => {
-			execFile('git', args, { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
+			execFile('git', ['-c', 'core.quotePath=false', '-c', 'color.status=false', ...args], { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
 		});
 		const [status, diff] = await Promise.all([git('status', '--short', '--', '.'), git('diff', 'HEAD', '--no-color', '--no-ext-diff', '--', '.')]);
 		return status.trim() ? `${status}\n${keepEnds(diff, maxChangesLength)}` : '(No uncommitted changes.)';

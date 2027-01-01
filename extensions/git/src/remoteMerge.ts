@@ -407,11 +407,11 @@ export class RemoteMerge {
 	async diffs(): Promise<{ readonly mine: string; readonly remote: string }> {
 		const { session, base, head, mine, theirs, entries } = this.current();
 		if (session.kind === 'remote' || session.kind === 'merge') {
-			const [own, other] = await Promise.all([session.kind === 'remote' ? mine : head, theirs].map(tree => this.git(['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', base, tree])));
+			const [own, other] = await Promise.all([session.kind === 'remote' ? mine : head, theirs].map(tree => this.git(['-c', 'core.quotePath=false', 'diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', base, tree])));
 			return { mine: own.toString('utf8'), remote: other.toString('utf8') };
 		}
 		const against = async (stage: 2 | 3) => (await inParallel(entries.filter(({ mine, remote }) => mine && remote), ({ path: file }) =>
-			this.git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${file}`, `:${stage}:${file}`], { codes: [0, 1, 128] }))).join('\n');
+			this.git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${file}`, `:${stage}:${file}`], { codes: [0, 1, 128] }))).join('\n');
 		const [second, third] = await Promise.all([against(2), against(3)]);
 		return session.kind === 'other' ? { mine: second, remote: third } : { mine: third, remote: second };
 	}
