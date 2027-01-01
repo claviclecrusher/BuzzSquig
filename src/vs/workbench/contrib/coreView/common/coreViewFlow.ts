@@ -234,7 +234,9 @@ function stay(nodes: readonly ILayoutNode[], places: ReadonlyMap<string, IPlaced
 		}
 		return y;
 	};
-	const rightOfPlaced = (node: ILayoutNode) => [...placed.values()].map(other => other.x + other.width + flowGap.x).filter(x => x + node.width <= width);
+	// Many blocks are in the same column: each place is tried once.
+	const placesFor = (node: ILayoutNode, first: number, others: readonly number[]) => new Set([first, ...others.filter(x => x + node.width <= width)]);
+	const rightOfPlaced = () => [...placed.values()].map(other => other.x + other.width + flowGap.x);
 	for (const { node, place } of old) {
 		const x = Math.max(0, Math.min(place.x, Math.max(0, width - node.width)));
 		// It comes up when those above it are smaller now, as near to them as before.
@@ -243,13 +245,22 @@ function stay(nodes: readonly ILayoutNode[], places: ReadonlyMap<string, IPlaced
 		const space = still.length === above.length ? place.y - Math.max(...above.map(({ place }) => place.y + place.height)) : flowGap.y;
 		const y = still.length ? Math.max(...still.map(({ node }) => placed.get(node.id)!.y + placed.get(node.id)!.height)) + space : above.length ? 0 : place.y;
 		// Where it is in the way of another one it goes below or to the right of that, whichever is nearer.
-		const [toX, toY] = [x, ...rightOfPlaced(node)].map((at): [number, number] => [at, put(node, at, y)]).reduce((best, to) => Math.abs(to[0] - x) + to[1] < Math.abs(best[0] - x) + best[1] ? to : best);
+		let [toX, toY, least] = [x, 0, Infinity];
+		for (const at of placesFor(node, x, rightOfPlaced())) {
+			const aside = Math.abs(at - x);
+			if (aside + y < least) {
+				const down = put(node, at, y);
+				if (aside + down < least) {
+					[toX, toY, least] = [at, down, aside + down];
+				}
+			}
+		}
 		placed.set(node.id, { ...node, x: toX, y: toY });
 	}
 	for (const node of nodes) {
 		if (!placed.has(node.id)) {
-			const columns = [...placed.values()].map(other => other.x).filter(x => x + node.width <= width);
-			const [x, y] = [0, ...columns, ...rightOfPlaced(node)].map((x): [number, number] => [x, put(node, x, 0)]).reduce((best, at) => at[1] < best[1] ? at : best);
+			const columns = [...placed.values()].map(other => other.x);
+			const [x, y] = [...placesFor(node, 0, [...columns, ...rightOfPlaced()])].map((x): [number, number] => [x, put(node, x, 0)]).reduce((best, at) => at[1] < best[1] ? at : best);
 			placed.set(node.id, { ...node, x, y });
 		}
 	}
@@ -274,7 +285,15 @@ function fill(nodes: readonly ILayoutNode[], callers: ReadonlyMap<string, readon
 			if (x < 0 || x + w > width + flowGap.x + 1) {
 				continue;
 			}
-			const under = edge.filter(({ x: start, end }) => start < x + w && end > x);
+			// The pieces are in order, so those under the block are next to this one.
+			let [first, last] = [index >> 1, index >> 1];
+			while (first > 0 && edge[first - 1].end > x) {
+				first--;
+			}
+			while (last < edge.length - 1 && edge[last + 1].x < x + w) {
+				last++;
+			}
+			const under = edge.slice(first, last + 1);
 			const y = under.reduce((max, piece) => Math.max(max, piece.y), 0);
 			const lost = under.reduce((sum, piece) => sum + (y - piece.y) * (Math.min(piece.end, x + w) - Math.max(piece.x, x)), 0);
 			const back = above.filter(caller => x < caller.x + caller.width && y < caller.y + caller.height).length;
