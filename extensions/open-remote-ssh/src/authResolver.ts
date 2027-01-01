@@ -87,6 +87,9 @@ export function getKeepAlive(config: Record<string, string>): { keepaliveInterva
     };
 }
 
+/** The reason `ADMINISTRATIVELY_PROHIBITED` for not opening a channel, in RFC 4254. */
+const FORWARDING_PROHIBITED = 1;
+
 export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode.Disposable {
 
     private proxyConnections: SSHConnection[] = [];
@@ -425,6 +428,8 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         const installResult = await installCodeServer(this.sshConnection, { ...inputs, sendEnvVars: getSendEnvVars(sshHostConfig, this.logger) }, this.logger, onProgress);
 
+        this.checkForwarding(connection, destination, installResult.listeningOn);
+
         if (enableDynamicForwarding) {
             const socksPort = await findRandomPort();
             this.socksTunnel = await this.sshConnection!.addTunnel({
@@ -436,6 +441,20 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
 
         const localPort = await this.openTunnel(installResult.listeningOn);
         return this.connectedTo(destination, localPort, installResult.connectionToken, envVariables);
+    }
+
+    /** Says why the window gets no connection when the SSH server forwards no ports. Nothing waits for it. */
+    private async checkForwarding(connection: SSHConnection, { label }: SSHDestination, listeningOn: number | string): Promise<void> {
+        try {
+            if (typeof listeningOn === 'number') {
+                (await connection.forwardOut('127.0.0.1', 0, '127.0.0.1', listeningOn)).destroy();
+            }
+        } catch (error) {
+            this.logger.error('The port of the server cannot be reached', error);
+            if ((error as { reason?: number }).reason === FORWARDING_PROHIBITED) {
+                void vscode.window.showErrorMessage(`The SSH server of "${label}" does not allow port forwarding, which the editor needs to reach its part there. Whoever runs the server can allow it with "AllowTcpForwarding yes" in /etc/ssh/sshd_config.`);
+            }
+        }
     }
 
     /** Connects with the programs of OpenSSH on this computer instead of ssh2. */
