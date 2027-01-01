@@ -112,7 +112,7 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 
 ### Code summaries
 
-**Update**, below the input box of the chat, has a model write one sentence about each class, method and top-level function that the symbol map has, and then about each file. The first time it asks for the model; **AI Assist: Choose Model for Code Summaries…** changes it. A local model or the Connector costs nothing extra; with Claude or OpenAI the button first tells how many tokens it is about to send.
+**Update**, below the input box of the chat, has a model write one sentence about each class, method and top-level function that the symbol map has, and then about each file. It covers [the project](#the-project) that is chosen. The first time it asks for the model; **AI Assist: Choose Model for Code Summaries…** changes it. A local model or the Connector costs nothing extra; with Claude or OpenAI the button first tells how many tokens it is about to send.
 
 - Pressing it again only sends what is new or changed. Canceling keeps what was written until then.
 - **Auto**, next to it, turns the automatic update on and off, for all projects:
@@ -121,6 +121,12 @@ It covers Python, JavaScript, TypeScript, C, C++ (and CUDA), Java, Go and Rust, 
 - Of a class the model sees the code without its methods, and of code over 8,000 characters the start. Of a file it sees the code outside of its functions and classes, and the list of those with their summaries.
 - The summary of a file is outdated when its names, or the code outside of its functions and classes, change. Until it is written again the file keeps the old one.
 - A map goes along with a message in at most 24,000 characters. When it is longer, these take its place, whichever fits first: all names with the summaries of the files only; the files with their summaries; the folders, with the summaries of the files nearest to the one that is open. `find_symbols` shows the rest.
+
+### The project
+
+An opened folder can hold several projects: repositories next to each other, or one that was cloned into another. The views show one of them, and the assistant reads that one. Its name is at the left of the bar of every view and at the top of the input box of the chat; a click lists the repositories in the opened folder, each with the number of AI changes that wait in it, the whole folder, and **Choose Another Folder…**. Until you choose, it is the repository of the file you are at. The choice is kept for the opened folder. A repository or submodule inside of another is a project of its own.
+
+The assistant reads another project only when you name it: write its name or a path in it, or attach a file or folder of it with `@`. It may then read it until the end of that chat, and the input box shows it after the name of the project. A command can reach any file, so one that names another project asks first in every mode, Auto as well.
 
 ### The structure view
 
@@ -187,6 +193,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/model.ts` calls the models: Claude through `@anthropic-ai/sdk` (streaming, effort, server-side refusal fallbacks, prompt caching), OpenAI, local servers and the Connector through `openai` chat completions. Both run the same tool loop.
 - `src/apiKey.ts` asks for a key and tries it out. `src/keysPanel.ts` and `media/keys.*` are the tab with the keys. `src/place.ts` chooses between the server and this computer. `src/restricted.ts` waits for the trust in the folder.
 - `src/tools.ts` defines the tools, and `toolsFor` which of them each mode has. Paths outside the workspace are refused. `src/modes.ts` has the modes and tells which commands Auto asks about. `src/tempFiles.ts` writes the plans and temporary files.
+- `src/projects.ts` decides what the assistant may read: the project that the user chose and those they named. The workbench keeps the choice (`coreProjectService.ts` of `contrib/coreView`) and passes it on with `_aiAssist.setProject`.
 - `src/symbolMap.ts` keeps the symbol map and writes `.nazar`. `src/symbolWorker.ts` parses the files with tree-sitter in a thread of its own, `src/symbolExtract.ts` finds the symbols of a file, `src/symbolModel.ts` works out which class a name means, `src/symbolCalls.ts` what a call means, and `src/symbolText.ts` writes the Markdown. `src/summarizer.ts` has the summaries written, and `src/summaryStore.ts` keeps them. The grammars are those of the editor (`@vscode/tree-sitter-wasm`; `build/.moduleignore` says which are packaged). The command `_aiAssist.symbolMap` returns the map, and `_coreView.symbolMapChanged` is called with changed files from then on. The structure view itself is in the workbench (`src/vs/workbench/contrib/coreView`; it was called core view and class view at first).
 - `src/pendingEdits.ts` hands the edits to the workbench, which keeps the text before them, shows them and carries out the decisions (`src/vs/workbench/contrib/aiReview`).
 - `src/protectedFiles.ts` tells which files are only changed after the user agreed.

@@ -12,7 +12,7 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, project?: string, namedProjects?: string[], mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
 	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true, autoSummaries: false };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
@@ -432,7 +432,7 @@
 			return node;
 		}
 		node.classList.add('command');
-		if (asksForChange || asksForMark) {
+		if (asksForChange || asksForMark || step.state === 'waiting' && step.reason) {
 			node.append(el('div', { class: 'reason' }, [step.reason]));
 		}
 		const text = asksForChange || asksForMark ? step.text : step.command;
@@ -604,6 +604,7 @@
 	const sendButton = /** @type {HTMLButtonElement} */ (el('button', { class: 'send' }));
 	const usage = el('span', { class: 'usage' });
 	const runsOn = messageButton({ type: 'chooseRunLocation' }, { class: 'runs-on', title: 'Commands run here. Click to choose another place.' }, []);
+	const project = messageButton({ type: 'chooseProject' }, { class: 'runs-on project' }, []);
 	const summaryBar = el('div', { class: 'summaries', role: 'group', 'aria-label': 'Code summaries' });
 
 	app.append(
@@ -614,6 +615,7 @@
 		el('div', { class: 'composer' }, [
 			suggestionList,
 			el('div', { class: 'input-box' }, [
+				project,
 				chips,
 				input,
 				runsOn,
@@ -627,6 +629,13 @@
 			summaryBar,
 		]),
 	);
+
+	function renderProject() {
+		const others = state.namedProjects ?? [];
+		project.hidden = !state.project || !state.hasFolder;
+		project.title = `The assistant reads this project${others.length ? `, and what you named in this chat: ${others.join(', ')}` : ''}. Write the name of another project, or attach it with @, to have it read too. Click to change the project.`;
+		project.replaceChildren(el('span', {}, [`Project: ${state.project}`]), ...(others.length ? [el('span', { class: 'named' }, [`+ ${others.join(', ')}`])] : []));
+	}
 
 	function renderRunsOn() {
 		runsOn.hidden = !state.runsOn;
@@ -916,6 +925,7 @@
 		modeSelect.value = state.mode;
 		modeSelect.title = modeHelp[state.mode] ?? 'Mode';
 		renderRunsOn();
+		renderProject();
 		renderSendButton();
 		renderUsage();
 		renderPending();
@@ -1080,6 +1090,8 @@
 		const message = event.data;
 		switch (message.type) {
 			case 'state':
+				message.project = state.project;
+				message.namedProjects = state.namedProjects;
 				message.history = [...state.history.slice(0, message.kept), ...message.history];
 				if (JSON.stringify(message.models) !== JSON.stringify(state.models)) {
 					// Their names are in the messages.
@@ -1141,6 +1153,11 @@
 			case 'pending':
 				state.pending = message.files;
 				renderPending();
+				break;
+			case 'project':
+				state.project = message.name;
+				state.namedProjects = message.named;
+				renderProject();
 				break;
 			case 'runsOn':
 				state.runsOn = message.name;

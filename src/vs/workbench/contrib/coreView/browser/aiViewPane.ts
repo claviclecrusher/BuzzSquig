@@ -13,7 +13,6 @@ import { safeIntl } from '../../../../base/common/date.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
-import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -25,10 +24,11 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { actionLabel, connected, findInText, hasText, ILogPlace, ILogRequest, oneLine } from '../common/aiLog.js';
-import { aiViewEditorId } from '../common/coreView.js';
+import { aiViewEditorId, ICoreProjectService } from '../common/coreView.js';
 import { AiLogReader } from './aiLogReader.js';
 import { addButton, isBackground } from './coreViewBlocks.js';
-import { AiViewInput } from './coreViewInput.js';
+import { AiViewInput, ICoreViewOptions } from './coreViewInput.js';
+import { ProjectButton } from './coreViewToolbar.js';
 import { ProjectViewPane } from './projectViewPane.js';
 
 /** So many of the newest requests are unfolded until the user folds them. */
@@ -84,6 +84,7 @@ export class AiViewPane extends ProjectViewPane {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IOpenerService private readonly _openerService: IOpenerService,
 	) {
 		super(AiViewPane.ID, group, telemetryService, themeService, storageService, editorService);
@@ -94,6 +95,7 @@ export class AiViewPane extends ProjectViewPane {
 		this._root.classList.add('ai-view');
 		this._message.classList.add('over');
 		this._fillToolbar(store => {
+			store.add(this._instantiationService.createInstance(ProjectButton, this._toolbar));
 			this._summary = append(this._toolbar, $('span.core-view-hint', { role: 'status' }));
 			this._addSearch(store);
 		});
@@ -151,8 +153,9 @@ export class AiViewPane extends ProjectViewPane {
 		}
 	}
 
-	override async setInput(input: AiViewInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+	override async setInput(input: AiViewInput, options: ICoreViewOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
+		this._projectService.load(options?.from?.uri);
 		if (this._reader) {
 			// Not every change of a file is told.
 			this._reader.refresh();
@@ -195,7 +198,7 @@ export class AiViewPane extends ProjectViewPane {
 		}
 		this._message.textContent = !isReady || isSearching || requests.length ? ''
 			: this._query ? localize('notFound', "No decision or reason has \"{0}\".", this._query)
-				: localize('nothing', "No decisions yet. What AI Assist decides while it works, and its reasons, will be here.");
+				: localize('nothing', "No decisions about this project yet. What AI Assist decides while it works, and its reasons, will be here.");
 		this._message.classList.toggle('empty', !this._message.textContent);
 
 		const active = this._root.ownerDocument.activeElement;

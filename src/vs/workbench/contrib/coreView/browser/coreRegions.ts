@@ -25,7 +25,7 @@ import { IAiReviewFile, IAiReviewService } from '../../aiReview/common/aiReview.
 import { IQuickDiffService } from '../../scm/common/quickDiff.js';
 import { ISCMRepository, ISCMResource, ISCMService } from '../../scm/common/scm.js';
 import { ILineChange, isStillUncommitted, ownChanges } from '../common/coreMarks.js';
-import { ICoreAcceptedService, ICoreMarksService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
+import { ICoreAcceptedService, ICoreMarksService, ICoreProjectService, ICoreSymbolMapService, IPlacedMark } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
 import { CoreChanges } from './coreChanges.js';
 import { SymbolPlaces, symbolPlacesOf } from './symbolPlaces.js';
@@ -107,12 +107,14 @@ export class CoreRegions extends Disposable {
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreAcceptedService acceptedService: ICoreAcceptedService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@ISCMService private readonly _scmService: ISCMService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
 		this._register(autorun(reader => {
+			this._projectService.current.read(reader);
 			this._marksService.marks.read(reader);
 			this._symbolMapService.files.read(reader);
 			this._changes?.structure.read(reader);
@@ -175,7 +177,7 @@ export class CoreRegions extends Disposable {
 				for (const resource of group.resources) {
 					const { sourceUri } = resource;
 					// Only code: the map lists the files that have any.
-					if (known.has(sourceUri.toString()) && !this._isOwnFolder(sourceUri) && !isUntracked(resource)) {
+					if (known.has(sourceUri.toString()) && this._projectService.contains(sourceUri) && !this._isOwnFolder(sourceUri) && !isUntracked(resource)) {
 						found.set(sourceUri, sourceUri);
 					}
 				}
@@ -198,7 +200,7 @@ export class CoreRegions extends Disposable {
 			...this._marksService.marks.get().filter(mark => !mark.isLost).map(mark => mark.uri),
 			...this._reviewService.pendingFiles.get().map(file => file.uri),
 			...uncommitted.slice(0, maxUncommittedFiles),
-		]) {
+		].filter(uri => this._projectService.contains(uri))) {
 			wanted.set(uri.toString(), uri);
 		}
 		for (const key of [...this._files.keys()]) {
@@ -229,7 +231,7 @@ export class CoreRegions extends Disposable {
 				regions.push(...this._regionsOf(file, file.model, marks.filter(mark => !mark.isLost && mark.uri.toString() === key), review?.pending.get() ? review : undefined));
 			}
 		}
-		for (const lost of marks.filter(mark => mark.isLost)) {
+		for (const lost of marks.filter(mark => mark.isLost && this._projectService.contains(mark.uri))) {
 			notes.push({ uri: lost.uri, nodeId: lost.uri.toString(), lost });
 		}
 		this._regions = regions;

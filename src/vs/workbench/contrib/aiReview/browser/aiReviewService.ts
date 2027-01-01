@@ -435,12 +435,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
-	async acceptAll(): Promise<void> {
-		await Promise.all(this.pendingFiles.get().map(({ uri }) => this.acceptFile(uri)));
+	async acceptAll(isMeant: (uri: URI) => boolean = () => true): Promise<void> {
+		await Promise.all(this.pendingFiles.get().map(({ uri }) => uri).filter(isMeant).map(uri => this.acceptFile(uri)));
 	}
 
-	async rejectAll(): Promise<void> {
-		const uris = this.pendingFiles.get().map(({ uri }) => uri);
+	async rejectAll(isMeant: (uri: URI) => boolean = () => true): Promise<void> {
+		const uris = this.pendingFiles.get().map(({ uri }) => uri).filter(isMeant);
 		if (await this._confirmDeletion(uris)) {
 			await Promise.all(uris.map(uri => this._rejectFile(uri)));
 		}

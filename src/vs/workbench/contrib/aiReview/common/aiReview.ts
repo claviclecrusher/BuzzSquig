@@ -145,8 +145,9 @@ export interface IAiReviewService {
 	acceptFile(uri: URI): Promise<void>;
 	/** Rejects every change of a file. Asks first when that deletes a file with changes of the user. */
 	rejectFile(uri: URI): Promise<void>;
-	acceptAll(): Promise<void>;
-	rejectAll(): Promise<void>;
+	/** Accepts every change of all files, or of those that `isMeant`. */
+	acceptAll(isMeant?: (uri: URI) => boolean): Promise<void>;
+	rejectAll(isMeant?: (uri: URI) => boolean): Promise<void>;
 
 	summary(reader?: IReader): IAiReviewFileSummary[];
 	/** Resolves when changes kept from the last session are back. */

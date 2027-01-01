@@ -7,6 +7,7 @@ import { execFile } from 'child_process';
 import * as vscode from 'vscode';
 import { bestMatches } from './fuzzy';
 import { ChatImage } from './model';
+import { Scope } from './projects';
 import { keepEnds } from './textEdits';
 import { WorkspaceTools } from './tools';
 
@@ -88,14 +89,14 @@ export class Attachments {
 	}
 
 	/** Fills in the text of the references that stand for something as it is now. */
-	resolve(references: readonly Reference[]): Promise<Reference[]> {
+	resolve(references: readonly Reference[], scope: Scope): Promise<Reference[]> {
 		return Promise.all(references.map(async reference => {
 			try {
 				switch (reference.kind) {
 					case 'file': return { ...reference, text: await this.file(reference.path) };
 					case 'folder': return { ...reference, text: await this.folder(reference.path) };
-					case 'problems': return { ...reference, text: this.tools.problems(undefined) };
-					case 'changes': return { ...reference, text: await this.changes() };
+					case 'problems': return { ...reference, text: this.tools.problems(undefined, scope) };
+					case 'changes': return { ...reference, text: await this.changes(scope) };
 					default: return reference;
 				}
 			} catch (error) {
@@ -114,15 +115,15 @@ export class Attachments {
 		return shown.join('\n') + (inside.length > shown.length ? `\n(… and ${inside.length - shown.length} more files; use list_files)` : '');
 	}
 
-	private async changes(): Promise<string> {
-		const folder = vscode.workspace.workspaceFolders?.[0];
+	private async changes(scope: Scope): Promise<string> {
+		const folder = scope.current ?? vscode.workspace.workspaceFolders?.[0].uri;
 		if (!folder) {
 			return '(No folder is open.)';
 		}
 		const git = (...args: string[]) => new Promise<string>((resolve, reject) => {
-			execFile('git', args, { cwd: folder.uri.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
+			execFile('git', args, { cwd: folder.fsPath, maxBuffer: 50_000_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
 		});
-		const [status, diff] = await Promise.all([git('status', '--short'), git('diff', 'HEAD', '--no-color', '--no-ext-diff')]);
+		const [status, diff] = await Promise.all([git('status', '--short', '--', '.'), git('diff', 'HEAD', '--no-color', '--no-ext-diff', '--', '.')]);
 		return status.trim() ? `${status}\n${keepEnds(diff, maxChangesLength)}` : '(No uncommitted changes.)';
 	}
 }
