@@ -56,20 +56,22 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 		return shape ? { id, width: Math.max(own.width, shape.width + 2 * flowInset.side), height: shape.height + flowInset.top + flowInset.bottom } : { id, ...own };
 	});
 	const known = new Map<string | undefined, IShape[]>();
-	const shapesOf = (ids: readonly string[], around: string | undefined): IShape[] => {
+	/** `space` is the width inside of `around`. */
+	const shapesOf = (ids: readonly string[], around: string | undefined, space: number): IShape[] => {
 		let shapes = known.get(around);
 		if (!shapes) {
-			known.set(around, shapes = findShapes(ids, around));
+			known.set(around, shapes = findShapes(ids, around, space));
 		}
 		return shapes;
 	};
-	const findShapes = (ids: readonly string[], around: string | undefined): IShape[] => {
+	const findShapes = (ids: readonly string[], around: string | undefined, space: number): IShape[] => {
+		const innerSpace = space - 2 * flowInset.side;
 		const lines = edgesIn.get(around) ?? [];
 		const open = new Map<string, IShape[]>();
 		for (const id of ids) {
 			const children = childrenOf(id);
 			if (children?.length) {
-				open.set(id, shapesOf(children, id));
+				open.set(id, shapesOf(children, id, innerSpace));
 			}
 		}
 		const layeredInner = new Map([...open].map(([id, shapes]) => [id, shapes.find(shape => shape.isLayered)!]));
@@ -83,7 +85,7 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 			linked.add(from).add(to);
 		}
 		for (const ratio of open.size ? innerShapes : [1]) {
-			const inner = new Map([...open].map(([id, shapes]) => [id, shapes.reduce((best, shape) => distance(shape, ratio) < distance(best, ratio) ? shape : best)]));
+			const inner = new Map([...open].map(([id, shapes]) => [id, nearest(shapes, ratio, innerSpace)]));
 			const nodes = nodesWith(ids, inner);
 			const order = open.size ? layoutBlocks(nodes, lines, 0, 'right').nodes : layered.nodes;
 			// What calls comes before what is called. Blocks without calls fill the space after them.
@@ -92,8 +94,8 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 			const most = nodes.reduce((sum, node) => sum + node.width + flowGap.x, -flowGap.x);
 			const steps = nodes.length > many ? widthsOfMany : widths;
 			const tried = new Set(Array.from({ length: steps }, (_, index) => Math.round(least * Math.pow(most / least, index / (steps - 1)))));
-			if (around === undefined && window.width > least && window.width < most) {
-				tried.add(Math.floor(window.width));
+			if (space > least && space < most) {
+				tried.add(Math.floor(space));
 			}
 			for (const width of tried) {
 				found.push({ ...fill(nodes, callers, width), inner, isLayered: false });
@@ -102,7 +104,7 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 		return around === undefined ? found : withoutWorse(found);
 	};
 
-	const shapes = tops.length ? shapesOf(tops, undefined) : [];
+	const shapes = tops.length ? shapesOf(tops, undefined, window.width) : [];
 	if (!shapes.length) {
 		return { nodes: new Map(), width: 0, height: 0 };
 	}
@@ -119,7 +121,7 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 			const children = childrenOf(id);
 			if (children?.length) {
 				inner.set(id, children.some(child => before!.has(child)) ? keep(children, id, width - 2 * flowInset.side, ratio)
-					: shapesOf(children, id).reduce((best, shape) => distance(shape, ratio) < distance(best, ratio) ? shape : best));
+					: nearest(shapesOf(children, id, width - 2 * flowInset.side), ratio, width - 2 * flowInset.side));
 			}
 		}
 		const places = new Map(ids.flatMap(id => {
@@ -149,6 +151,12 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 }
 
 const distance = ({ width, height }: IShape, ratio: number) => Math.abs(Math.log(width / height / ratio));
+
+/** The shape with about `ratio` of those that are not wider than `space`, or else the narrowest: a block that is too wide makes the whole diagram too wide. */
+function nearest(shapes: readonly IShape[], ratio: number, space: number): IShape {
+	const fitting = shapes.filter(shape => shape.width <= space + 1);
+	return fitting.length ? fitting.reduce((best, shape) => distance(shape, ratio) < distance(best, ratio) ? shape : best) : shapes.reduce((best, shape) => shape.width < best.width ? shape : best);
+}
 
 /** Leaves out what is both wider and higher than another one. The one in layers stays. */
 function withoutWorse(shapes: readonly IShape[]): IShape[] {

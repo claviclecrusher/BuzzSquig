@@ -277,6 +277,16 @@ suite('Structure view', () => {
 			}
 		});
 
+		test('files with many classes in folders are not wider than the window', () => {
+			const inside: Record<string, string[]> = { folder: ['big', 'inner'], inner: ['other', 'another'] };
+			for (const file of ['big', 'other', 'another']) {
+				inside[file] = Array.from({ length: 40 }, (_, index) => `${file} ${index}`);
+			}
+			const layout = layoutFlow(['folder'], id => inside[id], () => ({ width: 260, height: 100 }), [], { width: 1000, height: 700 });
+			assert.ok(layout.width <= 1001, `${layout.width}`);
+			assert.ok(layout.height < 3 * 120 * 156 * 304 / 1000, `${layout.height}`);
+		});
+
 		test('in layers where there is space enough', () => {
 			const { layout, edges } = setUp();
 			const { nodes } = layout({ width: 2000, height: 800 });
