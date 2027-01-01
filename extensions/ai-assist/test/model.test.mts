@@ -14,6 +14,7 @@ const loader = Module as unknown as { _load(request: string, ...rest: unknown[])
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? { env: {}, l10n: { t: (text: string) => text } } : load(request, ...rest);
 const { agentLoop } = require('../out/model.js');
+const { ThoughtFilter, withoutThoughts } = require('../out/thoughts.js');
 
 const readFile = { name: 'read_file', description: '', input_schema: { type: 'object', properties: { path: { type: 'string', description: '' } }, required: ['path'], additionalProperties: false } };
 
@@ -70,4 +71,17 @@ test('several tool calls of a local server, whatever index it gives them', async
 		allInEachPiece: await filesRead([call('a', 0, '{"path":'), call('a', 0, '"a"}')]),
 		broken: await filesRead([call('a', 0, '{"path": "a'), call('b', 1, ''), call('c', 2)]),
 	}, { numbered: ['a', 'b'], sameIndex: ['a', 'b'], noIndex: ['a', 'b'], allInEachPiece: ['a'], broken: ['c'] });
+});
+
+test('the thoughts that a local model writes in front of its answer', () => {
+	const inPieces = (answer: string, size: number) => {
+		const filter = new ThoughtFilter();
+		const pieces = Array.from({ length: Math.ceil(answer.length / size) }, (_, index) => filter.push(answer.slice(index * size, (index + 1) * size)));
+		return pieces.join('') + filter.finish();
+	};
+	const parser = 'def answer(text):\n    return text.split("</think>")[-1]  # after <think>\n';
+	const answers = { thoughts: '<think>\nIt is 1.\n</think>\n\n    x = 1\n', none: '\n<think>\n\n</think>\n\nx = 1\n', parser, similar: '<th>a</th>', short: '<thi', unfinished: '<think>\nIt is' };
+	const expected = { thoughts: '    x = 1\n', none: 'x = 1\n', parser, similar: '<th>a</th>', short: '<thi', unfinished: '' };
+	const all = (change: (answer: string) => string) => Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, change(answer)]));
+	assert.deepStrictEqual([all(withoutThoughts), all(answer => inPieces(answer, 1)), all(answer => inPieces(answer, 9)), withoutThoughts('It is 1.\n</think>\n\nx = 1\n')], [expected, expected, expected, 'x = 1\n']);
 });

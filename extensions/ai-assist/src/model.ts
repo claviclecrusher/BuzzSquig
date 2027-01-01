@@ -9,6 +9,7 @@ import OpenAI from 'openai';
 import * as vscode from 'vscode';
 import { runsOnServer } from './place';
 import { ModelPick, Provider, providerNames, ServerModel } from './settings';
+import { ThoughtFilter, withoutThoughts } from './thoughts';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI, the local server and the Connector through the OpenAI SDK.
@@ -250,6 +251,10 @@ export async function hasClaudeCredentials(): Promise<boolean> {
 	return !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) || !!await loadConfig().catch(() => null);
 }
 
+function answerOf({ provider }: ModelPick, content: string | null | undefined): string {
+	return provider === 'local' ? withoutThoughts(content ?? '') : content ?? '';
+}
+
 /** One request, one answer, no tools. */
 export function complete(pick: ModelPick, system: string, user: string, token: vscode.CancellationToken): Promise<string> {
 	return withSignal(token, async signal => {
@@ -282,7 +287,7 @@ export function complete(pick: ModelPick, system: string, user: string, token: v
 		if (choice.finish_reason === 'length') {
 			throw new QuietError(vscode.l10n.t("The answer was cut off (too long). Try a shorter selection."));
 		}
-		return choice.message.content ?? '';
+		return answerOf(pick, choice.message.content);
 	});
 }
 
@@ -320,7 +325,7 @@ export function completeCode(pick: ModelPick, system: string, user: string, toke
 			...connectorEffort(pick, 'low'),
 		}, options);
 		const choice = answer.choices[0];
-		return { text: choice?.message?.content ?? '', cutOff: choice?.finish_reason === 'length' };
+		return { text: answerOf(pick, choice?.message?.content), cutOff: choice?.finish_reason === 'length' };
 	});
 }
 
@@ -520,6 +525,15 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 		}, { signal });
 		let content = '';
 		let finish: string | null = null;
+		const thoughts = request.pick.provider === 'local' ? new ThoughtFilter() : undefined;
+		const addText = (delta: string) => {
+			if (delta) {
+				const piece = !content && text && !text.endsWith('\n') ? `\n\n${delta}` : delta;
+				content += delta;
+				text += piece;
+				request.onText(piece);
+			}
+		};
 		const calls: { readonly index: number | undefined; id: string; name: string; arguments: string }[] = [];
 		for await (const chunk of stream) {
 			if (chunk.usage) {
@@ -532,10 +546,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			finish = choice.finish_reason ?? finish;
 			const delta = choice.delta;
 			if (delta?.content) {
-				const piece = !content && text && !text.endsWith('\n') ? `\n\n${delta.content}` : delta.content;
-				content += delta.content;
-				text += piece;
-				request.onText(piece);
+				addText(thoughts ? thoughts.push(delta.content) : delta.content);
 			}
 			for (const call of delta?.tool_calls ?? []) {
 				// Some local servers give every call the same index, or none. Then another id starts another call.
@@ -550,6 +561,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 				slot.arguments += call.function?.arguments ?? '';
 			}
 		}
+		addText(thoughts?.finish() ?? '');
 		messages.push({
 			role: 'assistant',
 			// The Connector goes on with a session only when it gets its answer back as it keeps it.
