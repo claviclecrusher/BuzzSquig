@@ -41,9 +41,8 @@ export async function gatherIdentityFiles(identityFiles: string[], sshAgentSock:
         identityFiles.push(...DEFAULT_IDENTITY_FILES);
     }
 
-    const fileKeys: SSHKey[] = [];
-
-    await Promise.allSettled(identityFiles.map(async (keyPath) => {
+    // In the order of the configuration, whichever file is read first: the server only allows a few attempts
+    const fileKeys = (await Promise.all(identityFiles.map(async (keyPath): Promise<SSHKey | undefined> => {
         const publicKeyPath = keyPath + '.pub';
 
         let buffer: Buffer | undefined;
@@ -67,13 +66,11 @@ export async function gatherIdentityFiles(identityFiles: string[], sshAgentSock:
                 const parsedKey = Array.isArray(result) ? result[0] : result;
                 const fingerprint = crypto.createHash('sha256').update(parsedKey.getPublicSSH()).digest('base64');
 
-                fileKeys.push({
+                return {
                     filename: keyPath,
                     parsedKey,
                     fingerprint,
-                });
-
-                return;
+                };
             }
         }
 
@@ -84,7 +81,7 @@ export async function gatherIdentityFiles(identityFiles: string[], sshAgentSock:
                  logger.error(`Error while loading SSH key ${keyPath}:`, error);
             }
 
-            return;
+            return undefined;
         }
 
         const result = ssh2.utils.parseKey(buffer);
@@ -93,26 +90,25 @@ export async function gatherIdentityFiles(identityFiles: string[], sshAgentSock:
             if (result?.message.includes('but no passphrase given')) {
                 // needs a passphrase
                 // let's add it to the list and the AuthResolver deals with it
-                fileKeys.push({
+                return {
                     filename: keyPath,
-                });
-            } else {
-                logger.error(`Error while loading SSH key ${keyPath}:`, result);
+                };
             }
+            logger.error(`Error while loading SSH key ${keyPath}:`, result);
 
-            return;
+            return undefined;
         }
 
         const parsedKey = Array.isArray(result) ? result[0] : result;
         const fingerprint = crypto.createHash('sha256').update(parsedKey.getPublicSSH()).digest('base64');
 
-        fileKeys.push({
+        return {
             filename: keyPath,
             parsedKey,
             fingerprint,
             isPrivate: true,
-        });
-    }));
+        };
+    }))).filter(key => key !== undefined);
 
     let sshAgentParsedKeys: ParsedKey[] = [];
     try {

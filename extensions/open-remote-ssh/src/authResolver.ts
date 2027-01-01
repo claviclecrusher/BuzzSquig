@@ -60,7 +60,13 @@ export function getRemoteAuthority(host: string) {
  */
 function nodeConfiguration(sshconfig: SSHConfiguration, via: SSHDestination, { name, hostname, user, port }: Omit<NodeLogin, 'address'>): HostConfiguration {
     const { ProxyCommand: _proxyCommand, ...config } = sshconfig.getHostConfiguration(via.hostname);
-    return { ...config, ...(user ? { User: user } : {}), HostName: hostname, Port: String(port), ProxyJump: via.toString(), HostKeyAlias: `${via.hostname}/${name}` } as unknown as HostConfiguration;
+    const login = user ?? via.user;
+    return { ...config, ...(login ? { User: login } : {}), HostName: hostname, Port: String(port), ProxyJump: via.toString(), HostKeyAlias: `${via.hostname}/${name}` } as unknown as HostConfiguration;
+}
+
+/** The address that the configuration has for a host, or else its name. */
+function hostNameOf({ hostname }: SSHDestination, config: HostConfiguration): string {
+    return config['HostName'] ? SSHConfiguration.interpolate(config['HostName'], { '%': '%', 'h': hostname }) : hostname;
 }
 
 /** The name a password is kept by. */
@@ -260,9 +266,11 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const sshHostConfig = destination.via ? nodeConfiguration(sshconfig, new SSHDestination(destination.via, destination.user, destination.port), {
             name: destination.hostname, hostname: destination.address ?? destination.hostname, user: destination.nodeUser, port: destination.nodePort ?? 22
         }) : sshconfig.getHostConfiguration(destination.hostname);
-        const sshHostName = sshHostConfig['HostName'] ? SSHConfiguration.interpolate(sshHostConfig['HostName'], { '%': '%', 'h': destination.hostname }) : destination.hostname;
-        const sshUser = sshHostConfig['User'] || destination.user || os.userInfo().username || ''; // https://github.com/openssh/openssh-portable/blob/5ec5504f1d328d5bfa64280cd617c3efec4f78f3/sshconnect.c#L1561-L1562
-        const sshPort = sshHostConfig['Port'] ? parseInt(sshHostConfig['Port'], 10) : (destination.port || 22);
+        const sshHostName = hostNameOf(destination, sshHostConfig);
+        // Like OpenSSH: what the address says goes before the configuration. For a node, its configuration has what the address says.
+        const addressed = destination.via ? undefined : destination;
+        const sshUser = addressed?.user || sshHostConfig['User'] || os.userInfo().username || ''; // https://github.com/openssh/openssh-portable/blob/5ec5504f1d328d5bfa64280cd617c3efec4f78f3/sshconnect.c#L1561-L1562
+        const sshPort = addressed?.port || parseInt(sshHostConfig['Port'], 10) || 22;
         this.target = { hostname: sshHostName, port: sshPort, user: sshUser };
 
         const inputs: ServerInstallInputs = {
@@ -292,7 +300,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             'L': os.hostname(),
             'l': os.hostname(),
             'n': destination.hostname,
-            'p': (destination.port || 22).toString(),
+            'p': sshPort.toString(),
             'r': sshUser,
             'u': os.userInfo().username || '',
         };
@@ -347,15 +355,15 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
             );
             for (let i = 0; i < proxyJumps.length; i++) {
                 const [proxy, proxyHostConfig] = proxyJumps[i];
-                const proxyHostName = proxyHostConfig['HostName'] ? SSHConfiguration.interpolate(proxyHostConfig['HostName'], { '%': '%', 'h': proxy.hostname }) : proxy.hostname;
-                const proxyUser = proxyHostConfig['User'] || proxy.user || (destination.via ? os.userInfo().username : sshUser);
+                const proxyHostName = hostNameOf(proxy, proxyHostConfig);
+                const proxyUser = proxy.user || proxyHostConfig['User'] || (destination.via ? os.userInfo().username : sshUser);
                 const proxyPort = getProxyJumpPort(proxy, proxyHostConfig);
 
                 const proxyConnection = await createConnection(proxy.hostname, { hostname: proxyHostName, port: proxyPort, user: proxyUser }, proxyHostConfig);
                 this.proxyConnections.push(proxyConnection);
 
                 const nextProxyJump = i < proxyJumps.length - 1 ? proxyJumps[i + 1] : undefined;
-                const destIP = nextProxyJump ? (nextProxyJump[1]['HostName'] || nextProxyJump[0].hostname) : sshHostName;
+                const destIP = nextProxyJump ? hostNameOf(...nextProxyJump) : sshHostName;
                 const destPort = nextProxyJump ? getProxyJumpPort(nextProxyJump[0], nextProxyJump[1]) : sshPort;
                 proxyStream = await proxyConnection.forwardOut('127.0.0.1', 0, destIP, destPort);
             }

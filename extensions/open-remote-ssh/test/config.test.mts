@@ -1,0 +1,116 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+// Run after compiling the extension: `node --test test/*.test.mts`.
+import assert from 'node:assert';
+import * as fs from 'node:fs';
+import Module, { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { after, test } from 'node:test';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-config-'));
+after(() => fs.rmSync(home, { recursive: true }));
+process.env.HOME = process.env.USERPROFILE = home;
+delete process.env.SSH_AUTH_SOCK;
+
+/** Writes a file into the `.ssh` folder. */
+function write(name: string, text: string): string {
+	const file = path.join(home, '.ssh', name);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, text);
+	return file;
+}
+
+const settings: Record<string, unknown> = { verifyUnknownHosts: 'accept', connectTimeout: 10 };
+const vscode = {
+	EventEmitter: class { event = () => ({ dispose() { } }); fire() { } dispose() { } },
+	ProgressLocation: {},
+	RemoteAuthorityResolverError: { NotAvailable: (message: string) => new Error(message) },
+	commands: { executeCommand: async () => undefined },
+	window: {
+		withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }),
+		showInputBox: async () => undefined,
+		showErrorMessage: async () => undefined,
+	},
+	workspace: { getConfiguration: () => ({ get: (key: string, value: unknown) => settings[key] ?? value }) },
+};
+const require = createRequire(import.meta.url);
+const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
+const load = loader._load;
+loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
+const ssh2 = require('ssh2');
+const { default: SSHConfiguration } = require('../out/ssh/sshConfig.js');
+const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
+const { RemoteSSHResolver } = require('../out/authResolver.js');
+
+test('Include takes several files and patterns that also match folders', async () => {
+	write('one', 'Host one\n');
+	write('two', 'Host two\n');
+	write('config.d/b', 'Host three\n  User b\n');
+	write('config.d/a', 'Host three\n  User a\n');
+	write('config.d/old/c', 'Host old\n');
+	write('config', 'Include one two\nInclude config.d/*\nHost last\n');
+	const config = await SSHConfiguration.loadFromFS();
+	assert.deepStrictEqual({ hosts: config.getAllConfiguredHosts(), user: config.getHostConfiguration('three').User }, { hosts: ['one', 'two', 'three', 'last'], user: 'a' });
+});
+
+test('"none" turns off a jump host or program for all hosts', async () => {
+	write('config', [
+		'Host direct', '  ProxyJump none',
+		'Host without', '  ProxyCommand none',
+		'Host program', '  ProxyCommand nc %h %p',
+		'Host *', '  ProxyJump jump', '  ProxyCommand other',
+	].join('\n'));
+	const config = await SSHConfiguration.loadFromFS();
+	assert.deepStrictEqual(['direct', 'without', 'program', 'any'].map(host => {
+		const { ProxyJump, ProxyCommand } = config.getHostConfiguration(host);
+		return [ProxyJump, ProxyCommand];
+	}), [[undefined, undefined], [undefined, undefined], [undefined, 'nc %h %p'], ['jump', undefined]]);
+});
+
+test('addresses, also of IPv6', () => {
+	assert.deepStrictEqual(['name@host:2222', 'host', 'name@[fe80::1]:2222', 'name@fe80::1', '[fe80::1]'].map(address => {
+		const destination = SSHDestination.parse(address);
+		return [destination.hostname, destination.user, destination.port, destination.toString()];
+	}), [
+		['host', 'name', 2222, 'name@host:2222'],
+		['host', undefined, undefined, 'host'],
+		['fe80::1', 'name', 2222, 'name@[fe80::1]:2222'],
+		['fe80::1', 'name', undefined, 'name@fe80::1'],
+		['fe80::1', undefined, undefined, 'fe80::1'],
+	]);
+});
+
+test('the user and port of the address go before the configuration, and keys are tried in its order', { timeout: 20_000 }, async () => {
+	const names = new Map<string, string>();
+	for (const name of ['first', 'second']) {
+		const key = ssh2.utils.generateKeyPairSync('ed25519');
+		write(name, key.private);
+		names.set(ssh2.utils.parseKey(key.public).getPublicSSH().toString('base64'), name);
+		if (name === 'second') {
+			// A key with this file is read faster
+			write('second.pub', key.public);
+		}
+	}
+	const seen: string[] = [];
+	const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync('ed25519').private] }, (client: import('ssh2').Connection) => {
+		client.on('error', () => { });
+		client.on('authentication', context => {
+			seen.push(context.method === 'publickey' ? names.get(context.key.data.toString('base64'))! : `${context.method} ${context.username}`);
+			context.reject(['publickey']);
+		});
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		write('config', 'Host lab\n  HostName 127.0.0.1\n  Port 1\n  User song\n  IdentityFile ~/.ssh/first\n  IdentityFile ~/.ssh/second\n');
+		const resolver = new RemoteSSHResolver({ secrets: { get: async () => undefined, delete: async () => { } } }, { trace() { }, info() { }, error() { } }, {});
+		const destination = SSHDestination.parse(`root@lab:${(server.address() as AddressInfo).port}`);
+		await assert.rejects(resolver.resolve(`ssh-remote+${destination.toEncodedString()}`, { resolveAttempt: 1 }));
+		assert.deepStrictEqual(seen, ['none root', 'first', 'second']);
+	} finally {
+		server.close();
+	}
+});
