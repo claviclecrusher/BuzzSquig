@@ -83,7 +83,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _changes: CoreChanges | undefined;
 	private _graph = CoreGraph.empty;
 	private _structure = new Structure(CoreGraph.empty, () => undefined);
-	private _graphKey: { readonly structure: unknown; readonly project: CoreProject; readonly shown: string } | undefined;
+	private _graphKey: { readonly structure: ReturnType<CoreChanges['structure']['get']>; readonly project: CoreProject; readonly shown: string } | undefined;
 	/** The folders and files that are open. */
 	private _open = new Set<string>();
 	/** The user chose what is open; a map that comes later does not change it. */
