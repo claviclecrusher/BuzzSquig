@@ -220,7 +220,7 @@
 	/** The cells of a table row. A | in code, in a formula or after a backslash does not separate. @param {string} line */
 	function cells(line) {
 		const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-		return (inner.match(new RegExp(`(?:\`[^\`]*\`|${formula.source}|\\\\.|[^|])+|(?<=\\|)(?=\\|)`, 'g')) ?? []).map(cell => cell.trim().replace(/\\\|/g, '|'));
+		return (inner.match(new RegExp(`(?:\`[^\`]*\`|${formula.source}|\\\\.|[^|])+|(?<=^|\\|)(?=\\||$)`, 'g')) ?? []).map(cell => cell.trim().replace(/\\\|/g, '|'));
 	}
 
 	/** @param {string} source */

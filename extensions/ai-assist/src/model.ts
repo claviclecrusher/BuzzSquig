@@ -203,6 +203,10 @@ export function isCancellation(err: unknown): boolean {
 
 /** The models an OpenAI-compatible server reports. */
 export async function listModels(baseUrl: string, key: string | undefined): Promise<ServerModel[]> {
+	if (!baseUrl) {
+		// The client would take the one of OpenAI, and send the key there.
+		throw new Error(vscode.l10n.t("There is no address in the settings."));
+	}
 	const client = new OpenAI({ apiKey: key || 'local', baseURL: baseUrl, timeout: 3000, maxRetries: 0 });
 	const out: ServerModel[] = [];
 	for await (const model of client.models.list()) {

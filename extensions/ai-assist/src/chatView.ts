@@ -345,6 +345,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.marks.clear();
 		await this.context.workspaceState.update(currentKey, chat);
 		await this.postState();
+		// The size is the one of the conversation that was left.
+		this.post({ type: 'usage', tokens: 0 });
 		if (run?.queue.length) {
 			this.giveBack(joinDrafts(run.queue.splice(0)));
 		}
