@@ -73,5 +73,6 @@ export function nodeCommand(node: RunNode, command: string, variables: Readonly<
 		'printf -v folder %q "$PWD"',
 		// The input stays open as long as ssh runs
 		'exec ssh -o BatchMode=yes -o ServerAliveInterval=15 -- "$0" "bash -c $1 bash $folder" 2>&1 < <(while kill -0 $$; do sleep 1; done 2>/dev/null)',
-	].join('\n'), node.address, quote(start)];
+		// Encoded, because the user can have a shell such as csh there, which ends a text at a line break
+	].join('\n'), node.address, `'eval "$(echo ${Buffer.from(start).toString('base64')} | base64 -d)"'`];
 }

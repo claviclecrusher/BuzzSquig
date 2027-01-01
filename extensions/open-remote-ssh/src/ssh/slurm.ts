@@ -1,3 +1,4 @@
+import { bashCommand } from './bashCommand';
 import type { SSHClient } from './sshClient';
 
 /** A node of a Slurm cluster, as `scontrol` reports it. */
@@ -80,7 +81,7 @@ export interface NodeLogin {
  * @param accounts The users that were chosen for nodes, by the name of the node. They win over the configuration.
  */
 export async function readNodeLogins(conn: Pick<SSHClient, 'exec'>, nodes: readonly (Pick<SlurmNode, 'name' | 'address'> & Partial<Pick<SlurmNode, 'isHost'>>)[], accounts: Readonly<Record<string, string>> = {}): Promise<NodeLogin[]> {
-    const { stdout } = await conn.exec(`bash -c 'echo "nazar==user $(id -un)"; for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done; set -f; tr -d "\\"\\r" < ~/.ssh/config 2>/dev/null | while read -r key hosts || [ -n "$key" ]; do [ "\${key,,}" = host ] || continue; for host in $hosts; do case "$host" in *[*?!]*) continue;; esac; echo "nazar==entry $host"; ssh -G -- "$host" 2>/dev/null </dev/null; done; done' bash ${nodes.map(({ name, address }) => `${quote(name)} ${quote(address)}`).join(' ')}`);
+    const { stdout } = await conn.exec(bashCommand(`echo "nazar==user $(id -un)"; for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done; set -f; tr -d "\\"\\r" < ~/.ssh/config 2>/dev/null | while read -r key hosts || [ -n "$key" ]; do [ "\${key,,}" = host ] || continue; for host in $hosts; do case "$host" in *[*?!]*) continue;; esac; echo "nazar==entry $host"; ssh -G -- "$host" 2>/dev/null </dev/null; done; done`, { args: nodes.map(({ name, address }) => `${quote(name)} ${quote(address)}`).join(' ') }));
     const ownUser = /^nazar==user (?<user>.+?)\r?$/m.exec(stdout)?.groups?.user;
     const answers = stdout.split(/^nazar==(?=node\r?$|entry )/m).slice(1).map(settings => {
         const setting = (key: string) => new RegExp(`^${key} (?<value>.+?)\\r?$`, 'm').exec(settings)?.groups?.value;
@@ -115,13 +116,13 @@ export function accountProblem(user: string): string | undefined {
 
 /** Whether the host has the commands of Slurm. */
 export async function hasSlurm(conn: Pick<SSHClient, 'exec'>): Promise<boolean> {
-    const { stdout } = await conn.exec(`bash -lc 'echo "nazar==$(command -v scontrol)==nazar"'`);
+    const { stdout } = await conn.exec(bashCommand('echo "nazar==$(command -v scontrol)==nazar"', { isLogin: true }));
     return /nazar==[^\s=]+==nazar/.test(stdout);
 }
 
 /** The nodes of the cluster, by name. Fails with what Slurm says when it does not answer. */
 export async function listSlurmNodes(conn: Pick<SSHClient, 'exec'>): Promise<SlurmNode[]> {
-    const { stdout, stderr } = await conn.exec(`bash -lc 'echo "nazar==$(uname -n)|$(hostname -I 2>/dev/null)==nazar"; scontrol show node --details --oneliner'`);
+    const { stdout, stderr } = await conn.exec(bashCommand('echo "nazar==$(uname -n)|$(hostname -I 2>/dev/null)==nazar"; scontrol show node --details --oneliner', { isLogin: true }));
     const nodes = parseSlurmNodes(stdout, parseOwnAddresses(stdout));
     if (!nodes.length && stderr.trim()) {
         throw new Error(stderr.trim());

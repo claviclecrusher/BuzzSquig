@@ -13,6 +13,7 @@ const loader = Module as unknown as { _load(request: string, ...rest: unknown[])
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
 const { detectPlatform } = require('../out/serverSetup.js');
+const { bashCommand } = require('../out/ssh/bashCommand.js');
 
 /** What is found on a host where `exec` runs the commands, and how many it takes. */
 async function detect(exec: (command: string) => { stdout: string; stderr: string }, platform?: string) {
@@ -30,7 +31,7 @@ const uname = (command: string, kernel: string, machine: string) => command.repl
 
 /** A POSIX shell, after `banner`, which a login file prints. */
 const posix = (kernel: string, machine: string, banner = '') => (command: string) =>
-	({ stdout: banner + uname(command, kernel, machine).replace('$PSHOME', '').slice('echo "'.length, -1) + '\n', stderr: '' });
+	({ stdout: banner + /echo "(?<text>.*)"/.exec(uname(command, kernel, machine).replace('$PSHOME', ''))!.groups!.text + '\n', stderr: '' });
 
 test('the platform of a host, with one command where the shell allows it', async () => {
 	assert.deepStrictEqual({
@@ -55,9 +56,11 @@ test('the platform of a host, with one command where the shell allows it', async
 	});
 });
 
-for (const [shell, ...args] of [['sh'], ['bash'], ['dash'], ['zsh'], ['ksh'], ['fish'], ['busybox', 'sh']]) {
+for (const [shell, ...args] of [['sh'], ['bash'], ['dash'], ['zsh'], ['ksh'], ['fish'], ['busybox', 'sh'], ['tcsh'], ['bsd-csh']]) {
 	test(`the platform of this computer, asked with ${shell}`, { skip: process.platform !== 'linux' || !!spawnSync(shell, [...args, '-c', 'true']).error }, async () => {
 		const found = await detect(command => spawnSync(shell, [...args, '-c', command], { encoding: 'utf8' }));
-		assert.match(found, /^linux (x64|arm64) bash 1$/);
+		assert.match(found, /csh/.test(shell) ? /^linux (x64|arm64) bash 4$/ : /^linux (x64|arm64) bash 1$/);
+		const command = bashCommand('for word; do\n\techo "$(echo "$word")!"\ndone', { args: `'a b' c` });
+		assert.strictEqual(spawnSync(shell, [...args, '-c', command], { encoding: 'utf8' }).stdout, 'a b!\nc!\n');
 	});
 }
