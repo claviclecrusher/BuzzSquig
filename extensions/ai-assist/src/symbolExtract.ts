@@ -43,15 +43,17 @@ export interface RawSymbol {
 	readonly hash: string;
 }
 
-/** What code calls, as written (`self.attn`, `Block`, `super.forward`), and in how many places. */
+/** What code calls, as written (`self.attn`, `Block`, `super.forward`, in C++ also `ns::f`), and in how many places. */
 export type RawCalls = readonly (readonly [name: string, count: number])[];
 
 export interface RawFile {
 	readonly symbols: readonly RawSymbol[];
-	/** What an imported name stands for. Python: a module path (`nn`: `torch.nn`). JavaScript: the module and the name in it (`./layers#Block`). */
+	/** What an imported name stands for. Python: a module path (`nn`: `torch.nn`). JavaScript: the module and the name in it (`./layers#Block`). Go: the path of the package. */
 	readonly imports?: Readonly<Record<string, string>>;
 	/** JavaScript: the names that it exports from other modules, and `*` for all of one. */
 	readonly passesOn?: readonly string[];
+	/** C++: the namespaces that it adds something to, each by its own name. */
+	readonly namespaces?: readonly string[];
 	/** Of the names in it and the code outside of them, for its summary. Missing when there is nothing but imports. */
 	readonly hash?: string;
 	/** The calls outside of its classes and functions. */
@@ -101,6 +103,7 @@ class Collector {
 	readonly imports: Record<string, string> = Object.create(null);
 	readonly implemented: { type: string; trait: string }[] = [];
 	readonly passesOn: string[] = [];
+	readonly namespaces = new Set<string>();
 
 	/** `range` is the node with what belongs to the symbol, such as decorators. */
 	add(kind: SymbolKind, name: string, range: SyntaxNode, more: Partial<RawSymbol> & { readonly self?: string } = {}): void {
@@ -370,6 +373,9 @@ function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out
 		}
 		if (node.type === 'namespace_definition') {
 			// Left out of the names: a class is known by its own name elsewhere.
+			for (const name of node.childForFieldName('name')?.text.split('::') ?? []) {
+				out.namespaces.add(name.trim());
+			}
 			cppBlock(node.childForFieldName('body'), scope, false, out);
 		} else if (node.type === 'linkage_specification' || node.type.startsWith('preproc_if') || node.type.startsWith('preproc_el') || node.type === 'declaration_list') {
 			cppBlock(node, scope, inClass, out);
@@ -404,6 +410,20 @@ function cppFunction(node: SyntaxNode | null): SyntaxNode | undefined {
 const cppName = (node: SyntaxNode) => node.type === 'qualified_identifier' ? plainNames(node.text).slice(-2).join('.') : node.text;
 const plainNames = (text: string) => text.replace(/<[^<>]*>/g, '').split('::').map(part => part.trim()).filter(Boolean);
 
+/** The classes in a type. Those of the standard library have common names, such as `string`, so they are left out. */
+function cppTypes(node: SyntaxNode | null, isOfLibrary = false, isInside?: true): { name: string; isInside?: true }[] {
+	switch (node?.type) {
+		case 'type_identifier': return isOfLibrary ? [] : [{ name: node.text, isInside }];
+		case 'qualified_identifier': return cppTypes(node.childForFieldName('name'), isOfLibrary || node.childForFieldName('scope')?.text === 'std', isInside);
+		case 'template_type': {
+			const template = node.childForFieldName('name');
+			// A `unique_ptr` is used like what it points to.
+			return [...cppTypes(template, isOfLibrary, isInside), ...cppTypes(node.childForFieldName('arguments'), false, /_ptr$/.test(template?.text ?? '') ? isInside : true)];
+		}
+		default: return children(node).flatMap(child => cppTypes(child, false, isInside));
+	}
+}
+
 function cppClass(node: SyntaxNode | null, range: SyntaxNode, scope: string, out: Collector, alias?: string): void {
 	const body = node?.childForFieldName('body');
 	if (!node || !body || !['class_specifier', 'struct_specifier', 'union_specifier', 'enum_specifier'].includes(node.type)) {
@@ -418,7 +438,7 @@ function cppClass(node: SyntaxNode | null, range: SyntaxNode, scope: string, out
 	for (const field of children(body).filter(child => child.type === 'field_declaration' && !cppFunction(child.childForFieldName('declarator')))) {
 		const attribute = descendants(field, 'field_identifier')[0]?.text;
 		const type = field.childForFieldName('type');
-		has.push(...holds(attribute, descendants(type, 'type_identifier').map(used => used.text)));
+		has.push(...cppTypes(type).flatMap(({ name, isInside }) => holds(attribute, [name]).map(entry => isInside ? { ...entry, isInside } : entry)));
 	}
 	const bases = children(children(node).find(child => child.type === 'base_class_clause')).filter(base => ['type_identifier', 'qualified_identifier', 'template_type'].includes(base.type)).map(plainName);
 	out.add('class', name, range, { bases, has });
@@ -471,6 +491,15 @@ function goFile(root: SyntaxNode, out: Collector): void {
 				goType(spec, children(node).length === 1 ? node : spec, out);
 			}
 		}
+	}
+}
+
+function goImports(root: SyntaxNode, out: Collector): void {
+	for (const spec of descendants(root, 'import_spec')) {
+		const path = spec.childForFieldName('path')!.text.slice(1, -1);
+		// Without the version, which is not in the name of the package: `yaml.v3`, `chi/v5`
+		const name = spec.childForFieldName('name')?.text ?? path.replace(/[./]v\d+$/, '').split('/').at(-1)!;
+		out.imports[name] = path;
 	}
 }
 
@@ -582,21 +611,68 @@ function calledName(node: SyntaxNode): string | undefined {
 		}
 		case 'new_expression': return nameIn(node.childForFieldName('constructor') ?? node.childForFieldName('type'));
 		case 'object_creation_expression': return nameIn(node.childForFieldName('type'));
-		default: return nameIn(node.childForFieldName('function'));
+		default: {
+			const called = node.childForFieldName('function');
+			if (called?.type !== 'qualified_identifier') {
+				return nameIn(called);
+			}
+			// Only C++ has this one. What is in a namespace is something else than what is in a variable.
+			let name = called.text.replace(/\s+/g, '').replace(/^::/, '');
+			for (let before = ''; before !== name;) {
+				before = name;
+				name = name.replace(/<[^<>]*>/g, '');
+			}
+			return /^\w+(?:::\w+)*$/.test(name) ? name : undefined;
+		}
 	}
 }
 
-const functionTypes = ['function_definition', 'lambda', 'function_declaration', 'function_expression', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition'];
+const functionTypes = ['function_definition', 'lambda', 'function_declaration', 'function_expression', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition', 'lambda_expression', 'method_declaration', 'func_literal'];
 
 const classTypes = ['class_definition', 'class_declaration', 'abstract_class_declaration'];
 
 /** What gives a name to a value in a function. */
 const bindingTypes = ['assignment', 'for_statement', 'for_in_clause', 'for_in_statement', 'named_expression', 'variable_declarator', 'as_pattern_target'];
 
+/** What can give a name to a value in a function of C++ and Go, parameters included. */
+const declarationTypes: Partial<Record<Language, readonly string[]>> = {
+	cpp: ['declaration', 'parameter_declaration', 'optional_parameter_declaration', 'for_range_loop'],
+	go: ['short_var_declaration', 'var_spec', 'const_spec', 'parameter_declaration', 'variadic_parameter_declaration', 'range_clause', 'type_switch_statement', 'receive_statement'],
+};
+
+/** The names that one of `declarationTypes` gives. */
+function declaredNames(node: SyntaxNode, language: Language): string[] {
+	if (language === 'go') {
+		const left = node.childForFieldName('left') ?? node.childForFieldName('alias');
+		return (left ? children(left) : node.type === 'type_switch_statement' || node.type === 'range_clause' || node.type === 'receive_statement' ? [] : children(node)).filter(child => child.type === 'identifier').map(child => child.text);
+	}
+	const nameOf = (declarator: SyntaxNode | null | undefined): string[] => {
+		switch (declarator?.type) {
+			case 'identifier': return [declarator.text];
+			case 'structured_binding_declarator': return descendants(declarator, 'identifier').map(name => name.text);
+			case 'init_declarator': case 'pointer_declarator': case 'reference_declarator': case 'array_declarator': case 'parenthesized_declarator':
+				return nameOf(declarator.childForFieldName('declarator') ?? children(declarator)[0]);
+			// Of a pointer to a function; else it declares a function.
+			case 'function_declarator': {
+				const inner = declarator.childForFieldName('declarator');
+				return inner?.type === 'parenthesized_declarator' ? nameOf(inner) : [];
+			}
+			default: return [];
+		}
+	};
+	const value = node.childForFieldName('default_value') ?? node.childForFieldName('right') ?? node.childForFieldName('body');
+	return children(node).filter(child => child.startIndex !== value?.startIndex).flatMap(nameOf);
+}
+
 /** Whether it is a parameter or variable of one of `functions`, which are around a call: such a name does not mean what the file calls so. */
-function isLocal(name: string, functions: readonly SyntaxNode[], known: Map<number, ReadonlySet<string>>): boolean {
+function isLocal(name: string, functions: readonly SyntaxNode[], known: Map<number, ReadonlySet<string>>, language: Language): boolean {
 	for (const around of functions) {
 		let locals = known.get(around.startIndex);
+		const declarations = declarationTypes[language];
+		if (!locals && declarations) {
+			locals = new Set(descendants(around, ...declarations).flatMap(node => declaredNames(node, language)));
+			known.set(around.startIndex, locals);
+		}
 		if (!locals) {
 			const parameters = around.childForFieldName('parameters') ?? around.childForFieldName('parameter');
 			// All with one walk through the function, which can be long.
@@ -634,7 +710,7 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 	const order = out.ranges.map((range, index) => ({ ...range, index })).sort((a, b) => a.start - b.start || b.end - a.end);
 	const counts = new Map<number, Map<string, number>>();
 	const locals = new Map<number, ReadonlySet<string>>();
-	const hasLocals = ['python', 'javascript', 'typescript', 'tsx'].includes(language);
+	const hasLocals = ['python', 'javascript', 'typescript', 'tsx', 'cpp', 'go'].includes(language);
 	const around: typeof order = [];
 	let next = 0;
 	const functions = hasLocals ? descendants(root, ...functionTypes) : [];
@@ -657,7 +733,7 @@ function findCalls(root: SyntaxNode, language: Language, out: Collector): RawCal
 		let name = calledName(node);
 		const first = name?.split('.', 1)[0];
 		// `super` in Python only names the class; what is called follows.
-		if (!name || !first || (language === 'python' && name === 'super') || (hasLocals && first !== 'self' && first !== 'super' && isLocal(first, functionsAround.filter(one => isInside(node, one)), locals))) {
+		if (!name || !first || (language === 'python' && name === 'super') || (hasLocals && first !== 'self' && first !== 'super' && first !== symbol?.self && isLocal(first, functionsAround.filter(one => isInside(node, one)), locals, language))) {
 			continue;
 		}
 		if (symbol?.self && first === symbol.self) {
@@ -727,7 +803,10 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 			break;
 		case 'cpp': cppBlock(root, '', false, out); break;
 		case 'java': javaBlock(root, '', out); break;
-		case 'go': goFile(root, out); break;
+		case 'go':
+			goFile(root, out);
+			goImports(root, out);
+			break;
 		case 'rust': rustBlock(root, '', false, out); break;
 	}
 	const calls = findCalls(root, language, out);
@@ -738,6 +817,7 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]) })),
 		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
 		...(out.passesOn.length ? { passesOn: out.passesOn } : {}),
+		...(out.namespaces.size ? { namespaces: [...out.namespaces] } : {}),
 		...(isSummarized ? { hash: hashOf([...out.symbols.map(({ name, signature }) => `${name}${signature ?? ''}`), outside].join('\n')) } : {}),
 		...(calls.length ? { calls } : {}),
 		...(out.implemented.length ? { implemented: out.implemented } : {}),

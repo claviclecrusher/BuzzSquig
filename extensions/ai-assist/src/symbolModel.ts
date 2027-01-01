@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RawFile, RawSymbol, SymbolKind } from './symbolExtract';
+import { languageOf, RawFile, RawSymbol, SymbolKind } from './symbolExtract';
 
 // The symbol map of the workspace: which class a name means, and the map as text.
 
@@ -236,10 +236,10 @@ export class SymbolModel {
 	/** The one class of the project that `name` means in the file at `path`. */
 	find(name: string, path: string, file: RawFile, self?: string): string | undefined {
 		const origin = this.origin(name, path, file);
-		if (origin.kind === 'external') {
+		if (origin.kind === 'external' || (name.startsWith('std.') && languageOf(path) === 'cpp')) {
 			return undefined;
 		}
-		const all = (this.classes.get(lastPart(origin.kind === 'project' ? origin.name : name)) ?? []).filter(entry => entry.id !== self);
+		const all = (this.classes.get(lastPart(origin.kind === 'project' ? origin.name : name)) ?? []).filter(entry => entry.id !== self && isSameLanguage(path, entry.path));
 		const outer = outerPart(name);
 		const narrower = [
 			// A name with the class around it.
@@ -286,7 +286,7 @@ export class SymbolModel {
 		if (index >= 0) {
 			return ids[index];
 		}
-		const others = (this.classes.get(lastPart(outer)) ?? []).filter(entry => entry.name === outer || lastPart(entry.name) === outer);
+		const others = (this.classes.get(lastPart(outer)) ?? []).filter(entry => (entry.name === outer || lastPart(entry.name) === outer) && isSameLanguage(path, entry.path));
 		const folder = path.slice(0, path.lastIndexOf('/') + 1);
 		const near = others.filter(entry => entry.path.slice(0, entry.path.lastIndexOf('/') + 1) === folder);
 		const found = near.length ? near : others;
@@ -304,6 +304,12 @@ export function append<T>(map: Map<string, T[]>, key: string, value: T): void {
 }
 
 export const isPython = (path: string) => /\.pyi?$/.test(path);
+
+/** Whether the code of one can use the names of the other. */
+export function isSameLanguage(path: string, other: string): boolean {
+	const family = (of: string) => languageOf(of)?.replace(/^tsx$|^typescript$/, 'javascript');
+	return family(path) === family(other);
+}
 
 function usesAny(file: RawFile, names: ReadonlySet<string>): boolean {
 	return names.size > 0 && (Object.values(file.imports ?? {}).some(imported => names.has(lastPart(imported))) || file.symbols.some((symbol: RawSymbol) =>
