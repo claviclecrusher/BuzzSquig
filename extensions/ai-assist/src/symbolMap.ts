@@ -273,6 +273,7 @@ export class SymbolMap implements vscode.Disposable {
 		const now = new Map([...before.keys()].map(name => [name, this.model.rawFiles.get(name)]));
 		const changed = new Set([...this.model.update(before), ...this.calls.update(this.model, before.keys())]);
 		const entries = [...changed].map(name => this.entry(name));
+		trace('without', entries.map(({ symbols }, index) => `${[...changed][index]}:${symbols?.length}`));
 		this.model.update(now);
 		this.calls.update(this.model, now.keys());
 		return entries;
@@ -372,6 +373,7 @@ export class SymbolMap implements vscode.Disposable {
 		} catch (error) {
 			// On Windows another program can lock a file for a moment, and nothing tells when it is free again.
 			const retries = this.unreadable.get(name) ?? 0;
+			trace('unreadable', name, String(error), { retries, exists: await exists(uri) });
 			if (retries < maxRetries && await exists(uri)) {
 				this.unreadable.set(name, retries + 1);
 				this.retryLater(uri, updateDelay * 2 ** retries);
@@ -400,6 +402,7 @@ export class SymbolMap implements vscode.Disposable {
 		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, paths)])] : [];
 		if (told.length) {
 			const entries = told.map(name => this.entry(name));
+			trace('told', entries.map(({ symbols }, index) => `${told[index]}:${symbols?.length}`));
 			// Not there in an editor without the structure view.
 			vscode.commands.executeCommand('_coreView.symbolMapChanged', entries).then(undefined, () => { });
 		}
@@ -676,6 +679,7 @@ export class SymbolMap implements vscode.Disposable {
 		const all = await this.list();
 		const names = new Set(all.map(uri => this.workspace.display(uri)));
 		const gone = [...this.uris.keys()].filter(name => !names.has(name));
+		trace('listed', [...names], 'gone', gone, 'changed', uris.map(uri => this.workspace.display(uri)));
 		this.apply(new Map(gone.map(name => [name, undefined])));
 		const changed = new Set(uris.map(uri => uri.toString()));
 		const listed = new Set(all.map(uri => uri.toString()));
@@ -806,6 +810,13 @@ export class SymbolMap implements vscode.Disposable {
 
 /** A file among the symbols that have summaries. No symbol has an empty name. */
 const fileId = (name: string) => `${name}#`;
+/** Only for a test run: what happens to the map. */
+function trace(...what: unknown[]): void {
+	if (process.env.SYMBOL_MAP_TRACE) {
+		fs.appendFileSync(process.env.SYMBOL_MAP_TRACE, `${new Date().toISOString().slice(11, 23)} ${what.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join(' ')}\n`);
+	}
+}
+
 /** With the name: small files can have the same code but another purpose. */
 const fileHash = (name: string, hash: string) => `${name}#${hash}`;
 
