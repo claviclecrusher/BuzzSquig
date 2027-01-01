@@ -693,6 +693,15 @@
 		}
 	}
 
+	/** Gives `node` the children of `next`. Those at the start that are the same stay, so that what the user selects in them stays selected. @param {HTMLElement} node @param {HTMLElement} next */
+	function replaceChanged(node, next) {
+		const children = [...next.childNodes];
+		const first = children.findIndex((child, index) => !node.childNodes[index]?.isEqualNode(child));
+		const same = first < 0 ? children.length : first;
+		[...node.childNodes].slice(same).forEach(child => child.remove());
+		node.append(...children.slice(same));
+	}
+
 	/** @param {{part: any, node: HTMLElement}} entry */
 	function drawSoon(entry) {
 		if (!changed.size) {
@@ -700,8 +709,12 @@
 				const stick = isAtBottom;
 				for (const entry of changed) {
 					const node = renderPart(entry.part);
-					entry.node.replaceWith(node);
-					entry.node = node;
+					if (entry.part.kind === 'text') {
+						replaceChanged(entry.node, node);
+					} else {
+						entry.node.replaceWith(node);
+						entry.node = node;
+					}
 				}
 				changed.clear();
 				if (stick) {
@@ -879,6 +892,9 @@
 
 	/** Shows the state. The first `kept` messages are as they were. @param {number} kept */
 	function render(kept) {
+		// Someone who reads further up stays there, unless this is another conversation or has a new message of theirs.
+		const top = messages.scrollTop;
+		const stick = isAtBottom || !kept || state.history.slice(kept).some((/** @type {any} */ message) => message.role === 'user');
 		messages.classList.toggle('busy', state.busy);
 		renderSummaryBar();
 		// The last one can have a button to go on: the one that was last and the one that is now are made again.
@@ -946,7 +962,11 @@
 		renderUsage();
 		renderPending();
 		renderBackground();
-		scrollDown();
+		if (stick) {
+			scrollDown();
+		} else {
+			messages.scrollTop = top;
+		}
 	}
 
 	function renderUsage() {

@@ -888,6 +888,25 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('it is in the input', async () => await chat.locator('.composer textarea').inputValue() === 'And then this', soon);
 		await chat.locator('.composer textarea').fill('');
 	},
+	async 'who reads the start of an answer stays there while the rest is written'() {
+		const paragraphs = (name: string) => Array.from({ length: 30 }, (_, index) => `${name} paragraph ${index}.\n\n`).join('');
+		scripts['Tell me more'] = [[{ text: paragraphs('First') }, { wait: 2000 }, { text: paragraphs('Second') }, { wait: 1000 }]];
+		await runCommand(page, 'AI Assist: New Chat');
+		const chat = await chatOf(page);
+		await chat.locator('.empty').waitFor();
+		await send('Tell me more');
+		await chat.getByText('First paragraph 29.').waitFor();
+		const messages = chat.locator('.messages');
+		const selected = () => messages.evaluate(() => String(getSelection()));
+		await messages.evaluate(node => {
+			node.scrollTop = 10;
+			getSelection()!.selectAllChildren([...node.querySelectorAll('p')].find(({ textContent }) => textContent === 'First paragraph 2.')!);
+		});
+		await chat.getByText('Second paragraph 29.').waitFor({ state: 'attached' });
+		check([await selected(), await messages.evaluate(node => node.scrollTop)], ['First paragraph 2.', 10], 'while it is written');
+		await editor.until('it is done', async () => await chat.locator('.messages.busy').count() === 0, soon);
+		check(await messages.evaluate(node => node.scrollTop), 10, 'when it is done');
+	},
 	async 'AI Assist reads the project and what the user names'() {
 		const look = [{ tool: 'read_file', input: { path: 'nanotron/net.py' } }, { tool: 'search', input: { query: 'class' } }, { tool: 'list_files', input: {} }, { tool: 'find_symbols', input: { query: 'Net' } }];
 		scripts['Look around'] = [look, [{ tool: 'run_command', input: { command: 'cat nanotron/net.py' } }], [{ text: 'Seen.' }]];
