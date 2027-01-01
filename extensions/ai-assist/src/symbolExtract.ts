@@ -547,6 +547,8 @@ function calledName(node: SyntaxNode): string | undefined {
 
 const functionTypes = ['function_definition', 'lambda', 'function_declaration', 'function_expression', 'generator_function', 'generator_function_declaration', 'arrow_function', 'method_definition'];
 
+const classTypes = ['class_definition', 'class_declaration', 'abstract_class_declaration'];
+
 /** What gives a name to a value in a function. */
 const bindingTypes = ['assignment', 'for_statement', 'for_in_clause', 'for_in_statement', 'named_expression', 'variable_declarator', 'as_pattern_target'];
 
@@ -557,11 +559,11 @@ function isLocal(name: string, functions: readonly SyntaxNode[], known: Map<numb
 		if (!locals) {
 			const parameters = around.childForFieldName('parameters') ?? around.childForFieldName('parameter');
 			// All with one walk through the function, which can be long.
-			const found = descendants(around, ...bindingTypes, ...functionTypes);
+			const found = descendants(around, ...bindingTypes, ...functionTypes, ...classTypes);
 			const patterns = found.filter(one => bindingTypes.includes(one.type))
 				.map(one => one.type === 'as_pattern_target' ? one : (one.type === 'variable_declarator' ? null : one.childForFieldName('left')) ?? one.childForFieldName('name'))
 				.filter(pattern => pattern && !/[.[]/.test(pattern.text.replace(/^[[({]/, '')));
-			const named = found.filter(one => functionTypes.includes(one.type) && one.startIndex !== around.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
+			const named = found.filter(one => !bindingTypes.includes(one.type) && one.startIndex !== around.startIndex).map(inner => inner.childForFieldName('name')?.text ?? '');
 			const type = parameters?.type === 'identifier' ? [parameters] : descendants(parameters, 'identifier', 'shorthand_property_identifier_pattern').filter(one => !isInType(one, parameters!));
 			locals = new Set([...type, ...patterns.flatMap(pattern => pattern!.type === 'identifier' ? [pattern!] : descendants(pattern, 'identifier', 'shorthand_property_identifier_pattern'))].map(one => one.text).concat(named));
 			known.set(around.startIndex, locals);

@@ -251,6 +251,9 @@ class Block(nn.Module):
 def build(init, Block=None):
     init()
     layers.init(Block())
+def check():
+    class Block: pass
+    return Block()
 `,
 		'train.py': `
 from models.gpt import Block, build
