@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? { env: {}, l10n: { t: (text: string) => text } } : load(request, ...rest);
-const { agentLoop } = require('../out/model.js');
+const { agentLoop, describeProblem } = require('../out/model.js');
 const { ThoughtFilter, withoutThoughts } = require('../out/thoughts.js');
 
 const readFile = { name: 'read_file', description: '', input_schema: { type: 'object', properties: { path: { type: 'string', description: '' } }, required: ['path'], additionalProperties: false } };
@@ -84,4 +84,38 @@ test('the thoughts that a local model writes in front of its answer', () => {
 	const expected = { thoughts: '    x = 1\n', none: 'x = 1\n', parser, similar: '<th>a</th>', short: '<thi', unfinished: '' };
 	const all = (change: (answer: string) => string) => Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, change(answer)]));
 	assert.deepStrictEqual([all(withoutThoughts), all(answer => inPieces(answer, 1)), all(answer => inPieces(answer, 9)), withoutThoughts('It is 1.\n</think>\n\nx = 1\n')], [expected, expected, expected, 'x = 1\n']);
+});
+
+test('what the user is told when a local server fails', async () => {
+	const told = async (answer: (response: http.ServerResponse) => void) => {
+		const server = http.createServer((request, response) => request.resume().on('end', () => answer(response)));
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const ignore = () => undefined;
+		try {
+			await agentLoop({
+				pick: { provider: 'local', model: 'mock', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` },
+				system: '', workspace: '', turns: [{ role: 'user', content: 'Hello.' }], tools: () => [], maxRounds: 3, runTool: ignore,
+				takeMessage: ignore, takeNote: ignore, onText: ignore, onProgress: ignore, onStatus: ignore, onNotice: ignore, onUsage: ignore,
+			}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: ignore }) });
+			return undefined;
+		} catch (error) {
+			return describeProblem(error, 'local');
+		} finally {
+			server.closeAllConnections();
+			server.close();
+		}
+	};
+	const problems = [
+		await told(response => response.writeHead(200, { 'content-type': 'text/html' }).end('<html>Log in</html>')),
+		await told(response => {
+			response.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: {"choices":[{"index":0,"delta":{"content":"Half"}}]}\n\n');
+			setTimeout(() => response.destroy(), 20);
+		}),
+		await told(response => response.writeHead(429, { 'content-type': 'application/json', 'x-should-retry': 'false' }).end('{"error":{"message":"The quota is used up.","code":"insufficient_quota"}}')),
+	];
+	assert.deepStrictEqual(problems, [
+		{ kind: 'other', message: 'The model returned no answer.' },
+		{ kind: 'unreachable', message: 'No local model server answers. Check that it is running, and its address in the settings.' },
+		{ kind: 'other', message: '429 The quota is used up.' },
+	]);
 });

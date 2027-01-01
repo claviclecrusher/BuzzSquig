@@ -166,13 +166,15 @@ export function describeProblem(err: unknown, provider: Provider | undefined = e
 	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
 		return { kind: 'badKey', message: vscode.l10n.t("{0} did not accept the API key. Change it with \"AI Assist: Set API Key…\".", name) };
 	}
-	if (err instanceof Anthropic.RateLimitError || err instanceof OpenAI.RateLimitError) {
+	// OpenAI answers the same when the money is used up, and waiting does not help then. Its message says it.
+	if (err instanceof Anthropic.RateLimitError || (err instanceof OpenAI.RateLimitError && err.code !== 'insufficient_quota')) {
 		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment. Try again in a minute.", name) };
 	}
 	if (err instanceof Anthropic.NotFoundError || err instanceof OpenAI.NotFoundError) {
 		return { kind: 'noModel', message: vscode.l10n.t("{0} does not know this model. Pick another one below, or correct the list of models in the settings.", name) };
 	}
-	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) {
+	// `terminated` is what an answer ends with that was cut off in the middle.
+	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError || (err instanceof TypeError && err.message === 'terminated')) {
 		if (provider === 'local') {
 			return { kind: 'unreachable', message: runsOnServer() ? vscode.l10n.t("No local model server answers. AI Assist runs on the SSH server, so \"localhost\" in the address means that server.") : vscode.l10n.t("No local model server answers. Check that it is running, and its address in the settings.") };
 		}
@@ -562,6 +564,10 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			}
 		}
 		addText(thoughts?.finish() ?? '');
+		if (!content && !calls.length && !finish) {
+			// Not an answer of a model, such as the page of a proxy.
+			throw new QuietError(vscode.l10n.t("The model returned no answer."));
+		}
 		messages.push({
 			role: 'assistant',
 			// The Connector goes on with a session only when it gets its answer back as it keeps it.
