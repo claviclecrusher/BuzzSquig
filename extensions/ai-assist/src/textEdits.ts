@@ -263,7 +263,7 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 		if (text.trimEnd().endsWith(end) && !opensBracket(text.trimEnd().slice(0, -end.length))) {
 			text = text.trimEnd().slice(0, -end.length);
 		}
-	} else if (nextLine.trim().length > 2) {
+	} else if (nextLine.trim().length > 2 || /^\s*[)\]}]/.test(nextLine)) {
 		// … or to go on with what follows the cursor.
 		const lines = text.split('\n');
 		// Brackets alone are in many places: only those at the same depth are the ones that follow.
