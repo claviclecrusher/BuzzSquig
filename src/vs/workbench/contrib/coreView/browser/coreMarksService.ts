@@ -95,6 +95,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		}));
 		// Marks move with the code; where they are is saved together with it.
 		this._register(this._textFileService.files.onDidSave(({ model }) => {
+			this._tracked.keep(model.resource);
 			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
 			if (folder && this.marks.get().some(mark => isEqual(mark.uri, model.resource))) {
 				this._queue.queue(() => this._tryWrite(folder));

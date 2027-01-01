@@ -175,6 +175,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		this._register(this._textFileService.files.onDidChangeOrphaned(() => this._updateSoon.schedule()));
 		// The code moves; where it is is saved together with it.
 		this._register(this._textFileService.files.onDidSave(({ model }) => {
+			this._tracked.keep(model.resource);
 			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
 			if (folder && isEqual(model.resource, joinPath(folder.uri, rulesPath))) {
 				this._queue.queue(() => this._tryRead(folder));

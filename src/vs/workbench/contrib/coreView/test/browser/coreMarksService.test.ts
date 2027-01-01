@@ -91,8 +91,8 @@ suite('CoreMarksService', () => {
 				return reference.object.textEditorModel;
 			},
 			close: async () => {
-				// An unsaved file stays loaded.
-				await textFiles.revert(at('a.py'));
+				// An unsaved file stays loaded. This is how an editor drops what is not saved.
+				await textFiles.revert(at('a.py'), { soft: true });
 				reference?.dispose();
 				// The model of the file goes a moment later.
 				await timeout(1);
@@ -189,6 +189,15 @@ suite('CoreMarksService', () => {
 		}
 		await close();
 		assert.deepStrictEqual(states, [['a.py 4-8'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 3-7'], ['a.py 4-8']]);
+	});
+
+	test('a mark finds its code after edits of its first line were not saved', async () => {
+		const { open, close, shown } = await setup([two]);
+		edit(await open(), new Range(6, 1, 6, 11), 'def second():');
+		await close();
+		await open();
+		assert.deepStrictEqual(shown(), ['a.py 6-7']);
+		await close();
 	});
 
 	test('a mark moves with its code to another place', async () => {
