@@ -6,6 +6,7 @@ import { connectToNode, connectToConfiguredHost, openSSHConfigFile, promptOpenRe
 import { HostTreeDataProvider } from './hostTreeView';
 import { getRemoteWorkspaceLocationData, RecentHosts, RemoteLocationHistory } from './remoteLocationHistory';
 import { KnownNodes, SlurmNodes } from './slurmNodes';
+import { readServerInfo, type ServerInfo } from './ssh/serverInfo';
 import SSHConfiguration from './ssh/sshConfig';
 import SSHDestination from './ssh/sshDestination';
 
@@ -22,6 +23,15 @@ export async function activate(context: vscode.ExtensionContext) {
     const remoteSSHResolver = new RemoteSSHResolver(context, logger, recentHosts);
     context.subscriptions.push(vscode.workspace.registerRemoteAuthorityResolver(REMOTE_SSH_AUTHORITY, remoteSSHResolver));
     context.subscriptions.push(remoteSSHResolver);
+
+    const serverInfo = new Promise<ServerInfo | undefined>(resolve => context.subscriptions.push(remoteSSHResolver.onDidConnect(async () => {
+        try {
+            resolve(await readServerInfo(remoteSSHResolver.host, remoteSSHResolver.address!));
+        } catch (e) {
+            logger.error(`Couldn't read what the server is`, e);
+            resolve(undefined);
+        }
+    })));
 
     const knownNodes = new KnownNodes(context);
     context.subscriptions.push(new SlurmNodes(context, remoteSSHResolver, logger, knownNodes));
@@ -42,6 +52,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('openremotessh.showLog', () => logger.show()));
 
     // For the Welcome page
+    context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServerInfo', () => serverInfo));
     context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServers', async () => (await SSHConfiguration.loadFromFS()).getServers().map(server => {
         const nodes = knownNodes.get(server.name).map(({ login, gpus, cpus, isHost }) => ({ name: login.name, user: isHost ? undefined : login.user, gpus, cpus, isHost }));
         return nodes.length ? { ...server, nodes } : server;

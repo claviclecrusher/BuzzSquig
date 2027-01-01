@@ -38,6 +38,8 @@ const root = isRemote ? `/home/${options.user}/core-view-e2e/mini gpt` : path.jo
 const soon = isRemote || process.platform === 'win32' ? 20_000 : 5000;
 
 const sources: Record<string, string> = {
+	'README.md': '# mini gpt\n\nA small GPT. Its method is the scaled attention.\n',
+	'docs/method.md': 'The warmup is linear.\n',
 	'model.py': `import math
 import torch.nn as nn
 
@@ -202,7 +204,7 @@ const mock = await startMockServer({ claude: scripts });
 
 let folder = pathToFileURL(root).toString();
 const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
-const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders': 'never', 'window.dialogStyle': 'custom' };
+const settings: Record<string, unknown> = { 'git.openRepositoryInParentFolders': 'never', 'window.dialogStyle': 'custom', 'aiAssist.summary.model': 'claude:claude-haiku-5-5' };
 if (isRemote) {
 	const relay = new Relay(Number(options.port));
 	await relay.start();
@@ -497,6 +499,67 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
 		await editor.until('at the class', async () => (await page.locator('.statusbar').innerText()).includes(`Ln ${lineOf('model.py', 'class GPT')}`), soon);
 	},
+	async 'choose from the important code that the AI recommends'() {
+		const marks = () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.map((mark: { path: string; startLine: number; endLine: number; note?: string }) => `${mark.path}:${mark.startLine}-${mark.endLine} ${mark.note}`);
+		const [att, lr] = [lineOf('model.py', 'att = (q @'), lineOf('train.py', 'def get_lr')];
+		const attentionPlace = { place: `model.py:${att}-${att + 2}`, title: 'Scaled attention', reason: 'It is the method of the README' };
+		const warmupPlace = { place: `train.py:${lr}-${lr + 2}`, title: 'Warmup', reason: 'It sets the learning rate' };
+		const readBoth = ['model.py', 'train.py'].map(path => ({ tool: 'read_file', input: { path } }));
+		scripts['Recommend the important code'] = [
+			[...readBoth, { tool: 'recommend_code', input: { places: [{ ...attentionPlace, place: 'data.py:1' }] } }],
+			[{ tool: 'recommend_code', input: { places: [attentionPlace, warmupPlace] } }],
+			[{ text: 'Done' }],
+		];
+		const recommend = algorithms.getByRole('button', { name: 'Have the AI read the documents' });
+		const list = page.locator('.quick-input-widget .quick-input-list .monaco-list-row');
+		const ok = page.locator('.quick-input-widget').getByRole('button', { name: 'OK' });
+		const asked = async () => (await (await fetch(`${mock.url}/log/claude`)).json()).filter((request: object) => JSON.stringify(request).includes('Recommend the important code'));
+		await goTo('algorithm');
+		await editor.until('one button, as nothing is there', async () => await recommend.count() === 1 && await algorithms.locator('.core-view-message').isVisible(), soon);
+		await picture('5-nothing-important');
+		await recommend.click();
+		await editor.until('a list to choose from', async () => await list.count() === 2, 2 * soon);
+		check((await list.first().innerText()).includes('It is the method of the README'), true, 'with the reasons');
+		await picture('5-recommended');
+		const requests = await asked();
+		const first = JSON.stringify(requests[0]);
+		check([requests[0].model, first.includes('Its method is the scaled attention'), first.includes('docs/method.md'), first.includes('CausalSelfAttention')], ['claude-haiku-5-5', true, true, true], 'the model for summaries gets the documents and the symbol map');
+		check(JSON.stringify(requests[1]).includes('Read data.py before you report code of it'), true, 'code that was not read is refused');
+		await list.last().locator('.monaco-checkbox').click();
+		await ok.click();
+		await editor.until('only what was chosen is added', async () => JSON.stringify(marks()) === JSON.stringify([`model.py:${att}-${att + 2} Scaled attention: It is the method of the README`]), soon);
+		await editor.until('and shown', async () => await algorithms.locator('.core-region').count() === 1 && await algorithms.locator('.core-view-message').isHidden(), soon);
+
+		scripts['Recommend the important code'] = [
+			[...readBoth],
+			[{ tool: 'recommend_code', input: { places: [attentionPlace] } }],
+			[{ tool: 'recommend_code', input: { places: [warmupPlace] } }],
+			[{ text: 'Done' }],
+		];
+		await recommend.click();
+		await editor.until('only what is new', async () => await list.count() === 1, 2 * soon);
+		check(JSON.stringify((await asked()).at(-1)).includes('which is marked already'), true, 'the model is told what is there');
+		await ok.click();
+		await editor.until('next to what was there', async () => marks().length === 2 && await algorithms.locator('.core-region').count() === 2, soon);
+		await picture('5-recommended-added');
+
+		scripts['Recommend the important code'] = [
+			[{ tool: 'read_file', input: { path: 'data.py' } }],
+			[{ tool: 'recommend_code', input: { places: [{ place: 'data.py:1', title: 'Cleaning', reason: 'The texts go through it' }] } }],
+			[{ text: 'Done' }],
+		];
+		await recommend.click();
+		await list.first().waitFor();
+		await page.keyboard.press('Escape');
+		await sleep(500);
+		check(marks().length, 2, 'nothing is added without a choice');
+		for (let left = 1; left >= 0; left--) {
+			await algorithms.locator('.core-region .star').first().click();
+			await editor.until('taken out', async () => marks().length === left, soon);
+		}
+		await goTo('editor');
+		await page.locator('.tab.active', { hasText: 'model.py' }).waitFor();
+	},
 	async 'add and exclude important code in the editor'() {
 		const bar = page.locator('.core-marks-bar');
 		const marks = () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.map((mark: { path: string; startLine: number; endLine: number }) => `${mark.path} ${mark.startLine}-${mark.endLine}`);
@@ -761,6 +824,19 @@ const steps: Record<string, () => Promise<void>> = {
 			check(await project(view).innerText(), 'nanotron', `also in the ${name} view`);
 			check(await view.locator('.core-region').count(), 0, 'without code of the first');
 		}
+		await goTo('algorithm');
+		cloned.write('README.md', 'Its net is the identity');
+		scripts['Recommend the important code'] = [
+			[{ tool: 'read_file', input: { path: 'model.py' } }, { tool: 'read_file', input: { path: 'nanotron/net.py' } }],
+			[{ tool: 'recommend_code', input: { places: [{ place: 'nanotron/net.py:2-3', title: 'Identity', reason: 'It is the net' }] } }],
+			[{ text: 'Done' }],
+		];
+		await algorithms.locator('.core-view-message').getByRole('button', { name: 'Have the AI read the documents' }).click();
+		await page.locator('.quick-input-list .monaco-list-row', { hasText: 'It is the net' }).waitFor();
+		const asked = (await (await fetch(`${mock.url}/log/claude`)).json()).filter((request: object) => JSON.stringify(request).includes('Recommend the important code')).slice(-2).map((request: object) => JSON.stringify(request));
+		check([asked[0].includes('Its net is the identity'), asked[0].includes('Its method is the scaled attention'), asked[0].includes('CausalSelfAttention'), asked[1].includes('model.py is not in the current project')], [true, false, false, true], 'the recommendation is about it alone');
+		await page.keyboard.press('Escape');
+		await goTo('comparison');
 		await choose(comparison, /^mini gpt \(Everything\)$/);
 		await comparison.locator('.core-region').first().waitFor();
 		await goTo('structure');

@@ -1511,6 +1511,28 @@
 	color: var(--vscode-descriptionForeground);
 }
 
+/* The server of this window, under the title */
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .header .server-info {
+	margin-top: var(--vscode-spacing-size120);
+	user-select: text;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .header .server-info.hidden {
+	display: none;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .header .server-info p {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-bodyFontSize);
+	margin: var(--vscode-spacing-size20) 0 0;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .header .server-info .server-info-name {
+	color: var(--vscode-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	margin-right: var(--vscode-spacing-size80);
+}
+
 /* The servers of the SSH configuration, as tiles under the title */
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories .servers {
 	grid-area: servers;

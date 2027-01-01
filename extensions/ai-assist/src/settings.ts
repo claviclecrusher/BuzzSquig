@@ -265,15 +265,14 @@ export class Settings {
 		return this.pick(choices.find(c => c.id === choiceId) ?? this.preferred(purpose, choices));
 	}
 
-	/** The model for summaries. Never another than the chosen one, which could cost money. */
+	/** The model for summaries and recommendations. Never another than the chosen one, which could cost money. */
 	async resolveSummaryModel(): Promise<ModelPick> {
 		const id = this.summaryModel;
 		const choice = (await this.choices()).find(c => c.id === id);
 		if (!choice) {
 			throw new Error(vscode.l10n.t("The model for summaries is not available: {0}", id));
 		}
-		// One sentence for each function needs little thought.
-		return { ...await this.pick(choice), effort: 'low' };
+		return this.pick(choice);
 	}
 
 	private async pick(choice: ModelChoice): Promise<ModelPick> {
