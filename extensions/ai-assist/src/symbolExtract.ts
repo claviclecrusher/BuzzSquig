@@ -356,12 +356,28 @@ function scriptClass(node: SyntaxNode, name: string, range: SyntaxNode, scope: s
 
 // --- C and C++
 
-/** What the grammar of C++ does not know: the qualifiers of CUDA, and a macro between `class` and the name, such as `class TORCH_API Linear`. */
-const unknownToCpp = /\b__(?:global|device|host|shared|constant|managed|forceinline|noinline)__\b|\b__launch_bounds__\s*\([^()]*\)|(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]+(?:\([^()]*\))?(?=\s+\w+\s*(?:final\s*)?(?::(?!:)|\{))/g;
+/**
+ * What the grammar of C++ does not know: the qualifiers of CUDA, also as macros such as `CUTLASS_DEVICE`, and a macro between
+ * `class` and the name, such as `class TORCH_API Linear`. Lines such as `#define` stay: the parser reads on in the next line when one ends with spaces.
+ */
+const unknownToCpp = /(?:\b__(?:global|device|host|shared|constant|managed|forceinline|noinline)__\b|\b__(?:launch_bounds|align)__\s*\([^()]*\)|(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]+(?:\([^()]*\))?(?=\s+\w+\s*(?:final\s*)?(?::(?!:)|\{))|\b(?:[A-Z\d]+_)*(?:(?:HOST_?|FORCE_?|ALWAYS_?|HD_?)?(?:DEVICE|INLINE)|HD|API|EXPORT)\b(?=\s+(?:::)?[a-zA-Z_]))(?<!^[ \t]*#.*)/gm;
+
+/** A condition with an alternative, and none in it. */
+const alternatives = /^(?<start>[ \t]*#[ \t]*if.*\r?\n)(?<first>(?:(?![ \t]*#[ \t]*(?:if|el|endif)).*\r?\n)*)(?<others>[ \t]*#[ \t]*el(?:(?![ \t]*#[ \t]*(?:if|endif)).*\r?\n)*[ \t]*#[ \t]*endif.*)$/gm;
+
+/** Keeps only the first of two beginnings of the same function: the parser takes them for two functions, of which one does not end. */
+function withoutSecondStart(text: string): string {
+	return text.replace(alternatives, (whole: string, start: string, first: string, others: string) => {
+		const code = first.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '').trim();
+		return !code || /[;}\\]$|^#.*$/.test(code.split('\n').at(-1)!.trim()) ? whole : blank(start) + first + blank(others);
+	});
+}
+
+const blank = (text: string) => text.replace(/\S/g, ' ');
 
 /** `text` for the parser. Every character stays at its place. */
 export function forParser(text: string, language: Language): string {
-	return language === 'cpp' ? text.replace(unknownToCpp, unknown => unknown.replace(/\S/g, ' ')) : text;
+	return language === 'cpp' ? withoutSecondStart(text.replace(unknownToCpp, blank)) : text;
 }
 
 function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out: Collector): void {
@@ -377,6 +393,9 @@ function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out
 				out.namespaces.add(name.trim());
 			}
 			cppBlock(node.childForFieldName('body'), scope, false, out);
+		} else if (node.type === 'friend_declaration') {
+			// A function that is written here is none of the class.
+			cppBlock(node, '', false, out);
 		} else if (node.type === 'linkage_specification' || node.type.startsWith('preproc_if') || node.type.startsWith('preproc_el') || node.type === 'declaration_list') {
 			cppBlock(node, scope, inClass, out);
 		} else if (node.type === 'function_definition' || (inClass && (node.type === 'declaration' || node.type === 'field_declaration'))) {

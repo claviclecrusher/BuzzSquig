@@ -454,6 +454,36 @@ struct FOO other = {1};
 `));
 });
 
+test('C++: CUDA macros of a project, beginnings that depend on a condition and functions of a friend', async () => {
+	const code = `
+#define CUTLASS_DEVICE __forceinline__ __device__
+struct Cache {
+	CUTLASS_DEVICE cute::tuple<int, int> indices() { return {}; }
+	CUTLASS_HOST_DEVICE
+	Cache(int n) { data = make(n)(_, _); }
+#ifdef ROCM
+	Cache() : id(1)
+#else
+	Cache() : id(2)
+#endif
+	, size(3) { }
+	friend Cache inverse(const Cache &m) { return m; }
+};
+#if defined(WIN32)
+DWORD WINAPI work(void *p)
+#else
+void *work(void *p)
+#endif
+{
+}
+struct __align__(8) Pair { int a; };
+int main() { }
+`;
+	const expected = ['class Cache', 'method Cache.indices', 'method Cache.Cache', 'method Cache.Cache', 'function inverse', 'function work', 'class Pair', 'function main'];
+	const found = async (text: string) => (await parse({ 'cache.cuh': text })).get('cache.cuh')!.symbols.map((symbol: { kind: string; name: string }) => `${symbol.kind} ${symbol.name}`);
+	assert.deepStrictEqual([await found(code), await found(code.replace(/\n/g, '\r\n'))], [expected, expected]);
+});
+
 test('TypeScript: no call of something else with the same name', async () => {
 	assert.deepStrictEqual(await callsOf({
 		'path.ts': 'export const normalize = make();\n',
