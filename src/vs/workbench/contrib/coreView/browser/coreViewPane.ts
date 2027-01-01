@@ -113,6 +113,8 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _reveal: { readonly id: string; readonly change?: { readonly region: ICoreRegion; readonly hunk: DetailedLineRangeMapping; readonly keepsFocus: boolean } } | undefined;
 	/** The block that was brought into view, until the user moves on. Blocks grow when their code arrives, and it stays in view. */
 	private _revealed: string | undefined;
+	/** Until the user does something: uncommitted changes and their code arrive after the map, and the blocks are placed as if all had been there at once. */
+	private _isArriving = false;
 	/** The block that stays where it is on the screen when the others move. */
 	private _anchor: string | undefined;
 	private readonly _zoom = observableValue(this, 1);
@@ -185,8 +187,14 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => this._scheduleRender()));
 		for (const type of [EventType.MOUSE_WHEEL, EventType.MOUSE_DOWN, EventType.KEY_DOWN]) {
-			this._register(addDisposableListener(this._root, type, () => this._revealed = undefined, { passive: true, capture: true }));
+			this._register(addDisposableListener(this._root, type, () => {
+				this._revealed = undefined;
+				this._isArriving = false;
+			}, { passive: true, capture: true }));
 		}
+		// What the AI changes from now on leaves the blocks where they are. The focus goes to its chat, which is a page within this one.
+		const window = getWindow(this._root);
+		this._register(addDisposableListener(window, EventType.BLUR, () => this._isArriving &&= !window.document.hasFocus()));
 		this._register(addDisposableListener(this._scroller, EventType.MOUSE_WHEEL, (event: IMouseWheelEvent) => {
 			if (event.ctrlKey || event.metaKey) {
 				event.preventDefault();
@@ -470,7 +478,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			return last.layout;
 		}
 		const places = this._flowPlaces.get(blocks);
-		const layout = layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size, places ?? last?.layout.nodes);
+		const layout = layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size, places ?? (this._isArriving ? undefined : last?.layout.nodes));
 		if (layout.nodes.size) {
 			this._flow = { blocks, window, layout, fit: () => this._fitFlow(size => layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size)) };
 			if (!places) {
@@ -596,6 +604,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			this._forgetFlow();
 			this._layout = { nodes: new Map(), width: 0, height: 0 };
 			this._scroller.scrollLeft = this._scroller.scrollTop = 0;
+			this._isArriving = true;
 		}
 		this._graphKey = { structure, project, shown };
 		this._graph = buildCoreGraph(inProject(structure.files, project), inProject(structure.calls, project), alsoShown, structure.changes);
@@ -635,6 +644,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			this._scroller.scrollLeft = (target.x + margin + target.width / 2 - view.width / 2) * zoom;
 			this._scroller.scrollTop = (target.y + margin + Math.min(target.height, view.height - 80) / 2 - view.height / 2) * zoom;
 			if (reveal.change) {
+				this._isArriving = false;
 				this._render();
 				const view = this._views.get(reveal.id)?.region(reveal.change.region.id);
 				if (view) {
@@ -642,6 +652,10 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 					this._revealChange(view.editor, reveal.change.hunk, reveal.change.keepsFocus);
 				}
 			}
+			return;
+		}
+		if (this._isArriving) {
+			this._scroller.scrollLeft = this._scroller.scrollTop = 0;
 			return;
 		}
 		const focused = [...this._views].find(([, view]) => view.focusedEditor)?.[0];

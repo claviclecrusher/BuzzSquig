@@ -920,6 +920,27 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('which come back', async () => await visible('sidebar') && await visible('activitybar') && await page.locator('.part.editor .tab').count() > 0, soon);
 		await picture('restarted-editor');
 	},
+	async 'after a restart the blocks are placed for the code that arrives late'() {
+		write('data.py', read('data.py')!.replace(/^class (\w+).*$/gm, '$&\n    late = 1\n    later = 2'));
+		await goTo('structure');
+		await button('Unfold All').click();
+		await fit();
+		const regions = () => core.locator('.core-region').count();
+		await editor.until('the changes are there', async () => await regions() > 1, soon);
+		await runCommand(page, 'Developer: Reload Window');
+		await editor.until('the window is new', async () => await page.locator('.core-region').count() === 0, 4 * soon);
+		await editor.until('the changes are there again', async () => await regions() > 1, 60_000);
+		await sleep(3000);
+		// Those far outside of the window are not there.
+		const places = async () => new Map(await core.locator('.core-container').evaluateAll(containers => containers.map((container): [string, string] => [container.getAttribute('aria-label')!, `${(container as HTMLElement).style.left} ${(container as HTMLElement).style.top}`])));
+		const first = await places();
+		check(await core.locator('.core-view-scroller').evaluate(scroller => scroller.scrollTop), 0, 'from the top');
+		await picture('restarted-with-changes');
+		await button('Fill the Window Anew').click();
+		await sleep(1000);
+		const anew = await places();
+		check([...first].filter(([name]) => anew.has(name)), [...anew].filter(([name]) => first.has(name)), 'where they would be anew');
+	},
 };
 
 let failed = false;
