@@ -110,7 +110,14 @@ export class Attachments {
 	}
 
 	private async folder(path: string): Promise<string> {
-		const inside = (await this.paths()).filter(other => other.startsWith(path) && !other.endsWith('/')).sort();
+		// The folder of the workspace itself has an absolute path, unlike what is in it.
+		const wanted = this.tools.resolve(path.replace(/(?<=.)\/$/, '')).path;
+		const root = vscode.workspace.workspaceFolders?.find(({ uri }) => uri.path === wanted);
+		const start = !root ? path : vscode.workspace.workspaceFolders!.length > 1 ? `${root.name}/` : '';
+		const inside = (await this.paths()).filter(other => other.startsWith(start) && !other.endsWith('/')).sort();
+		if (!inside.length) {
+			return '(No files. Those that git ignores are not listed.)';
+		}
 		const shown = inside.slice(0, 500);
 		return shown.join('\n') + (inside.length > shown.length ? `\n(… and ${inside.length - shown.length} more files; use list_files)` : '');
 	}

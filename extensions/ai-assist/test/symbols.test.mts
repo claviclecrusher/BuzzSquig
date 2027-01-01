@@ -178,6 +178,17 @@ test('Two projects with the same files do not get into each other', async () => 
 	]);
 });
 
+test('TypeScript: a copy of the project next to it, with a module that passes the class on', async () => {
+	const sources = (folder: string) => ({
+		[`${folder}net.ts`]: 'export class Net { }\n',
+		[`${folder}index.ts`]: 'export * from \'./net\';\n',
+		[`${folder}train.ts`]: 'import { Net } from \'./index\';\nexport class Trainer extends Net { }\n',
+	});
+	const model = await mapOf({ ...sources('one/'), ...sources('two/') });
+	model.setProjects(['one', 'two']);
+	assert.deepStrictEqual(relations(model), ['one/train.ts#Trainer Net one/net.ts#Net', 'two/train.ts#Trainer Net two/net.ts#Net']);
+});
+
 test('Python: each experiment with a model.py of its own', async () => {
 	const train = 'from model import Net\nNet()\n';
 	assert.deepStrictEqual(await callsOf({ 'a/model.py': 'class Net: pass\n', 'a/train.py': train, 'b/model.py': 'class Net: pass\n', 'b/train.py': train, 'test.py': train }), ['a/train.py > a/model.py#Net', 'b/train.py > b/model.py#Net']);
@@ -478,6 +489,54 @@ class Linear final : public Module {
 };
 struct FOO other = {1};
 `));
+});
+
+test('C++: CUDA macros of a project, beginnings that depend on a condition and functions of a friend', async () => {
+	const code = `
+#define CUTLASS_DEVICE __forceinline__ __device__
+struct Cache {
+	CUTLASS_DEVICE cute::tuple<int, int> indices() { return {}; }
+	CUTLASS_HOST_DEVICE
+	Cache(int n) { data = make(n)(_, _); }
+#ifdef ROCM
+	Cache() : id(1)
+#else
+	Cache() : id(2)
+#endif
+	, size(3) { }
+	friend Cache inverse(const Cache &m) { return m; }
+};
+#if defined(WIN32)
+DWORD WINAPI work(void *p)
+#else
+void *work(void *p)
+#endif
+{
+}
+struct __align__(8) Pair { int a; };
+int main() { }
+`;
+	const expected = ['class Cache', 'method Cache.indices', 'method Cache.Cache', 'method Cache.Cache', 'function inverse', 'function work', 'class Pair', 'function main'];
+	const found = async (text: string) => (await parse({ 'cache.cuh': text })).get('cache.cuh')!.symbols.map((symbol: { kind: string; name: string }) => `${symbol.kind} ${symbol.name}`);
+	assert.deepStrictEqual([await found(code), await found(code.replace(/\n/g, '\r\n'))], [expected, expected]);
+});
+
+test('Classes with the same name: the imported one, also through a module that only passes it on', async () => {
+	const model = await mapOf({
+		'lib/__init__.py': 'from .utils import Mixin\nfrom .layers import *\n',
+		'lib/utils.py': 'class Mixin: pass\n',
+		'lib/layers.py': 'class Block: pass\n',
+		'lib/dummies.py': 'class Mixin: pass\nclass Block: pass\n',
+		'lib/models/gpt.py': 'from ...lib import Mixin, Block as Part\nclass GPT(Mixin, Part): pass\n',
+		'web/line.ts': 'export class Line { }\nexport class Event { }\n',
+		'web/gpu/line.ts': 'export class Line { }\n',
+		'web/thick.ts': `import { Line } from './line';\nimport { Event } from '../../base/event';\nimport { Line as Other } from './gpu/line.js';\nclass Thick extends Line { event: Event; other: Other; }\n`,
+	});
+	const targets = (path: string) => model.files.get(path).flatMap((symbol: MapSymbol) => [...symbol.bases ?? [], ...symbol.has ?? []].map(({ name, target }) => `${name}: ${target}`));
+	assert.deepStrictEqual([targets('lib/models/gpt.py'), targets('web/thick.ts')], [
+		['Mixin: lib/utils.py#Mixin', 'Part: lib/layers.py#Block'],
+		['Line: web/line.ts#Line', 'Event: undefined', 'Other: web/gpu/line.ts#Line'],
+	]);
 });
 
 test('TypeScript: no call of something else with the same name', async () => {

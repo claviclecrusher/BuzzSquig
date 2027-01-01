@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { languageOf, RawFile } from './symbolExtract';
-import { append, isPython, isSameLanguage, lastPart, MapSymbol, outerPart, SymbolModel } from './symbolModel';
+import { append, asModule, isPython, isSameLanguage, isScript, lastPart, MapSymbol, outerPart, SymbolModel } from './symbolModel';
 
 // Which function or class of the project a call means. Only what the text makes certain is told: a call of
 // something in a variable, for example, is left out.
@@ -32,9 +32,6 @@ interface FunctionInfo {
 
 const constructors = ['__init__', 'constructor', 'new'];
 const isCpp = (path: string) => languageOf(path) === 'cpp';
-const isScript = (path: string) => /\.[cm]?[jt]sx?$/.test(path);
-/** A path without what an import can leave out. */
-const asModule = (path: string) => path.replace(/\.[cm]?[jt]sx?$/, '').replace(/(?:^|\/)index$/, '');
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
 export class SymbolCalls {

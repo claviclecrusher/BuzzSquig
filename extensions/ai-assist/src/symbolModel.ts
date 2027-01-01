@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { posix } from 'path';
 import { ownerOf } from './projectPaths';
 import { languageOf, RawFile, RawSymbol, SymbolKind } from './symbolExtract';
 
@@ -71,6 +72,11 @@ export class SymbolModel {
 	/** The folders of the repositories, of which several can be open at once. */
 	private projects: ReadonlySet<string> = new Set();
 	private readonly projectsOfFolders = new Map<string, string>();
+	/** What `everythingPassedOn` found since the last change. */
+	private readonly starNames = new Map<string, ReadonlyMap<string, readonly string[]>>();
+	private readonly namesIn = new WeakMap<RawFile, ReadonlySet<string>>();
+	/** What `origin` found since the last change. */
+	private readonly origins = new Map<string, Origin>();
 	/** Rust: the traits that types implement, which can be written in another file. */
 	private readonly traits = new Map<string /* type */, { readonly path: string; readonly trait: string }[]>();
 
@@ -87,6 +93,9 @@ export class SymbolModel {
 	update(changes: ReadonlyMap<string, RawFile | undefined>): string[] {
 		const dirty = new Set<string>();
 		let modulesChanged = false;
+		let scriptsChanged = false;
+		this.origins.clear();
+		this.starNames.clear();
 		for (const [path, file] of changes) {
 			const before = this.raw.get(path);
 			const namesBefore = this.namesOf(path, before);
@@ -103,7 +112,8 @@ export class SymbolModel {
 					dirty.add(name);
 				}
 			}
-			modulesChanged ||= !before !== !file && isPython(path);
+			modulesChanged ||= isPython(path) && (!before !== !file || JSON.stringify([before?.imports, before?.passesOn]) !== JSON.stringify([file?.imports, file?.passesOn]));
+			scriptsChanged ||= isScript(path) && (!before !== !file || JSON.stringify(before?.passesOn) !== JSON.stringify(file?.passesOn));
 		}
 		// A type also changes with a trait that another file implements for it
 		for (const [type, implemented] of this.traits) {
@@ -116,7 +126,7 @@ export class SymbolModel {
 		}
 		const changed: string[] = [];
 		for (const [path, file] of this.raw) {
-			if (!changes.has(path) && !(modulesChanged && file.imports && isPython(path)) && !usesAny(file, dirty)) {
+			if (!changes.has(path) && !(file.imports && (modulesChanged && isPython(path) || scriptsChanged && isScript(path))) && !usesAny(file, dirty)) {
 				continue;
 			}
 			const symbols = this.resolve(path, file);
@@ -140,6 +150,8 @@ export class SymbolModel {
 		}
 		this.projects = new Set(folders);
 		this.projectsOfFolders.clear();
+		this.origins.clear();
+		this.starNames.clear();
 		const changed: string[] = [];
 		for (const [path, file] of this.raw) {
 			const symbols = this.resolve(path, file);
@@ -280,8 +292,74 @@ export class SymbolModel {
 			return { kind: 'unknown' };
 		}
 		const full = [imported, ...rest].join('.');
-		const paths = this.filesOfModule(full, path);
-		return paths.length || imported.startsWith('.') ? { kind: 'project', paths, name: full } : { kind: 'external' };
+		// The same name can be another module in another folder
+		const key = `${path.slice(0, path.lastIndexOf('/') + 1)} ${full}`;
+		let origin = this.origins.get(key);
+		if (!origin) {
+			const paths = this.filesOfModule(full, path);
+			origin = paths.length || imported.startsWith('.') ? { kind: 'project', ...this.passedOn(full, paths) } : { kind: 'external' };
+			this.origins.set(key, origin);
+		}
+		return origin;
+	}
+
+	private namesOfFile(path: string): ReadonlySet<string> | undefined {
+		const file = this.raw.get(path);
+		let names = file && this.namesIn.get(file);
+		if (file && !names) {
+			names = new Set(file.symbols.map(symbol => symbol.name));
+			this.namesIn.set(file, names);
+		}
+		return names;
+	}
+
+	private hasName(path: string, name: string): boolean {
+		return !!this.namesOfFile(path)?.has(name);
+	}
+
+	/** Follows the name `full`, which is in the modules at `paths`, when those only pass on what another one has, as an `__init__.py` does. */
+	private passedOn(full: string, paths: readonly string[], seen = new Set(paths)): { readonly name: string; readonly paths: readonly string[] } {
+		const name = lastPart(full);
+		for (const path of paths) {
+			const file = this.raw.get(path);
+			if (!file || this.hasName(path, name)) {
+				continue;
+			}
+			const imported = file.imports && Object.hasOwn(file.imports, name) ? file.imports[name] : undefined;
+			const found = imported ? this.passedOn(imported, this.unseen(this.filesOfModule(imported, path), seen), seen)
+				: this.passedOn(name, this.unseen(this.everythingPassedOn(path).get(name) ?? [], seen), seen);
+			if (found.paths.some(other => this.hasName(other, lastPart(found.name)))) {
+				return found;
+			}
+		}
+		return { name: full, paths };
+	}
+
+	private unseen(paths: readonly string[], seen: Set<string>): string[] {
+		return paths.filter(path => !seen.has(path) && seen.add(path));
+	}
+
+	/** For a module that imports everything of others: where each name is that it gets in this way, or is imported. */
+	private everythingPassedOn(path: string): ReadonlyMap<string, readonly string[]> {
+		const known = this.starNames.get(path);
+		if (known) {
+			return known;
+		}
+		const names = new Map<string, readonly string[]>();
+		const aliases = new Map<string, readonly string[]>();
+		const seen = new Set([path]);
+		const queue = [path];
+		for (const from of queue) {
+			const others = (this.raw.get(from)?.passesOn ?? []).flatMap(module => this.filesOfModule(module, from));
+			for (const other of this.unseen(others, seen)) {
+				queue.push(other);
+				this.namesOfFile(other)?.forEach(name => names.has(name) || names.set(name, [other]));
+				Object.keys(this.raw.get(other)?.imports ?? {}).forEach(name => aliases.has(name) || aliases.set(name, [other]));
+			}
+		}
+		aliases.forEach((paths, name) => names.has(name) || names.set(name, paths));
+		this.starNames.set(path, names);
+		return names;
 	}
 
 	/** The one class of the project that `name` means in the file at `path`. */
@@ -289,6 +367,10 @@ export class SymbolModel {
 		const origin = this.origin(name, path, file);
 		if (origin.kind === 'external' || (name.startsWith('std.') && languageOf(path) === 'cpp')) {
 			return undefined;
+		}
+		const imported = isScript(path) ? this.findImported(name, path, file, self) : undefined;
+		if (imported) {
+			return imported.id;
 		}
 		const outer = outerPart(name);
 		const isUnknown = origin.kind === 'unknown' && isPython(path);
@@ -300,10 +382,31 @@ export class SymbolModel {
 		const narrower = [
 			// A name with the class around it.
 			outer ? all.filter(entry => entry.name === name) : [],
-			origin.kind === 'project' ? all.filter(entry => origin.paths.includes(entry.path)) : all.filter(entry => entry.path === path && !outer),
+			origin.kind === 'project' ? named.filter(entry => origin.paths.includes(entry.path)) : all.filter(entry => entry.path === path && !outer),
 			all,
 		].find(entries => entries.length) ?? [];
 		return narrower.length === 1 ? narrower[0].id : undefined;
+	}
+
+	/** The class that `name` means when the file imports it from another file of a project in JavaScript, without an id when it is not known. */
+	private findImported(name: string, path: string, file: RawFile, self: string | undefined): { readonly id?: string } | undefined {
+		const [first, ...rest] = name.split('.');
+		const [module, original] = file.imports && Object.hasOwn(file.imports, first) ? file.imports[first].split('#') : [''];
+		// An alias for a folder is not known here, and a package can be another folder of the same project.
+		if (!module.startsWith('.')) {
+			return undefined;
+		}
+		// `import * as x`, `import x`, `import { y as x }`
+		const exported = original === '' ? rest[0] : original === 'default' ? first : original;
+		const wanted = asModule(posix.join(posix.dirname(path), module));
+		const named = (this.classes.get(rest.at(-1) ?? exported) ?? []).filter(entry => entry.id !== self && isScript(entry.path));
+		const all = this.near(named, path);
+		const there = named.filter(entry => asModule(entry.path) === wanted);
+		if (there.length) {
+			return there.length === 1 ? there[0] : {};
+		}
+		const isPassedOn = scriptEnds.some(end => this.raw.get(`${wanted}${end}`)?.passesOn?.some(passed => passed === '*' || passed === exported));
+		return isPassedOn && all.length === 1 ? all[0] : {};
 	}
 
 	private resolve(path: string, file: RawFile): MapSymbol[] {
@@ -358,6 +461,11 @@ export function append<T>(map: Map<string, T[]>, key: string, value: T): void {
 		map.set(key, [value]);
 	}
 }
+
+/** A path of JavaScript without what an import can leave out. */
+export const asModule = (path: string) => path.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, '').replace(/(?:^|\/)index$/, '');
+const scriptEnds = ['', '/index'].flatMap(name => ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.d.ts'].map(end => `${name}${end}`));
+export const isScript = (path: string) => /\.[cm]?[jt]sx?$/.test(path);
 
 export const isPython = (path: string) => /\.pyi?$/.test(path);
 

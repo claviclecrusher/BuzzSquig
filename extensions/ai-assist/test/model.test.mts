@@ -21,7 +21,15 @@ const readFile = { name: 'read_file', description: '', input_schema: { type: 'ob
 async function filesRead(pieces: readonly object[]): Promise<string[]> {
 	let requests = 0;
 	const server = http.createServer((request, response) => {
-		request.resume().on('end', () => {
+		let body = '';
+		request.on('data', data => body += data).on('end', () => {
+			try {
+				// As llama.cpp does with the calls of earlier rounds.
+				JSON.parse(body).messages.forEach((message: { tool_calls?: { function: { arguments: string } }[] }) => message.tool_calls?.forEach(call => JSON.parse(call.function.arguments)));
+			} catch {
+				response.writeHead(400).end();
+				return;
+			}
 			const send = (delta: object, finish: string | null = null) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
 			response.writeHead(200, { 'content-type': 'text/event-stream' });
 			if (requests++) {
@@ -60,5 +68,6 @@ test('several tool calls of a local server, whatever index it gives them', async
 		sameIndex: await filesRead([call('a', 0), call('b', 0)]),
 		noIndex: await filesRead([call('a'), call('b')]),
 		allInEachPiece: await filesRead([call('a', 0, '{"path":'), call('a', 0, '"a"}')]),
-	}, { numbered: ['a', 'b'], sameIndex: ['a', 'b'], noIndex: ['a', 'b'], allInEachPiece: ['a'] });
+		broken: await filesRead([call('a', 0, '{"path": "a'), call('b', 1, ''), call('c', 2)]),
+	}, { numbered: ['a', 'b'], sameIndex: ['a', 'b'], noIndex: ['a', 'b'], allInEachPiece: ['a'], broken: ['c'] });
 });
