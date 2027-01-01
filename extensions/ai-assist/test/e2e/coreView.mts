@@ -408,11 +408,29 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Control+KeyA');
 		await page.keyboard.press('Control+Slash');
 		await page.keyboard.press('Control+KeyS');
-		await editor.until('all of a block is the code it shows', async () => read('model.py') !== before, soon);
-		check([...read('model.py')!.matchAll(/^ *# /gm)].length, 2, 'lines in a comment');
+		// Only these lines, and not the whole file, are in a comment.
+		await editor.until('all of a block is the code it shows', async () => [...read('model.py')!.matchAll(/^ *# /gm)].length === 2, soon);
 		await page.keyboard.press('Control+Slash');
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('as before', async () => read('model.py') === before, soon);
+		// The search also finds code that the block does not show.
+		const search = region.locator('.find-widget.visible');
+		await page.keyboard.press('Control+KeyF');
+		await search.waitFor();
+		await search.locator('.find-part textarea').first().fill('class MLP');
+		await editor.until('found', async () => (await search.locator('.matchesCount').innerText()).endsWith('of 1'), soon);
+		await page.keyboard.press('Enter');
+		await editor.until('the search is closed', async () => {
+			await page.keyboard.press('Escape');
+			return await search.count() === 0;
+		}, soon);
+		await page.keyboard.type('#');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('typed into the code that is shown', async () => (await code(region)).join('|').includes('#') && read('model.py')!.includes('#'), soon);
+		check(read('model.py')!.includes('class MLP'), true, 'what the search found is still there');
+		await page.keyboard.press('Control+KeyZ');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('as before the search', async () => read('model.py') === before, soon);
 		await region.locator('.view-line').last().click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');

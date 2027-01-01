@@ -454,12 +454,16 @@ export class RegionView extends Disposable {
 		}));
 		this._register(this.editor.onDidChangeCursorSelection(event => this._selectOnlyShown(event)));
 		this._register(this.editor.onKeyDown(event => {
+			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
+			if (!isModifier && event.keyCode !== KeyCode.F3) {
+				// The search can have left the cursor in code that is not shown.
+				this._keepSelectionShown();
+			}
 			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')) {
 				// It would delete code that is not shown.
 				event.preventDefault();
 				event.stopPropagation();
 			}
-			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
 			if (this._region && !isModifier && !event.altKey) {
 				this._host.hold(this._region);
 			}
@@ -540,12 +544,20 @@ export class RegionView extends Disposable {
 		return model ? shownRange(model, this.editor.getHiddenAreas()) : undefined;
 	}
 
-	/** Takes the code that is not shown out of the selection, which Ctrl+A has as well: the next key would change it. */
+	/** Ctrl+A selects the code that is not shown as well, and the next key would change it. */
 	private _selectOnlyShown({ selection, secondarySelections, source }: ICursorSelectionChangedEvent): void {
 		const shown = this._shownRange();
-		const selections = [selection, ...secondarySelections];
 		// The search goes on from where it found something, also when that is not shown.
-		if (!shown || source === 'api' && selections.every(selection => !Range.areIntersectingOrTouching(shown, selection))) {
+		if (shown && (source !== 'api' || [selection, ...secondarySelections].some(selection => Range.areIntersectingOrTouching(shown, selection)))) {
+			this._keepSelectionShown();
+		}
+	}
+
+	/** Takes the code that is not shown out of the selection. */
+	private _keepSelectionShown(): void {
+		const shown = this._shownRange();
+		const selections = this.editor.getSelections();
+		if (!shown || !selections) {
 			return;
 		}
 		const wanted = shownSelections(shown, selections);
