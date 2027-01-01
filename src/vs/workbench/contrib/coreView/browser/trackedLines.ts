@@ -122,13 +122,21 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 				this._place(model, item.id, lines);
 				continue;
 			}
-			const change = decoration?.model === model ? changes.find(({ range }) => isAround(range, item)) : undefined;
-			if (!decoration || !change) {
+			if (decoration?.model !== model) {
+				continue;
+			}
+			const textOf = (change: IModelContentChange): ILines => {
+				const start = changes.reduce((offset, other) => other.rangeOffset < change.rangeOffset ? offset + other.text.length - other.rangeLength : offset, change.rangeOffset);
+				return { startLine: model.getPositionAt(start).lineNumber, endLine: model.getPositionAt(start + change.text.length).lineNumber };
+			};
+			const change = changes.find(({ range }) => isAround(range, item));
+			if (!change) {
+				this._keepEnds(model, item, decoration.id, changes, textOf);
 				continue;
 			}
 			// The decoration cannot tell where the code is in a text that replaced more than it, or that it is gone.
-			const start = changes.reduce((offset, other) => other.rangeOffset < change.rangeOffset ? offset + other.text.length - other.rangeLength : offset, change.rangeOffset);
-			const place = findMark(item, model.getLinesContent()) ?? replacedLines(item, change, model.getPositionAt(start).lineNumber, model.getPositionAt(start + change.text.length).lineNumber);
+			const text = textOf(change);
+			const place = findMark(item, model.getLinesContent()) ?? replacedLines(item, change, text.startLine, text.endLine);
 			if (place) {
 				this._place(model, item.id, place);
 			} else {
@@ -139,6 +147,31 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 		this._readDecorations();
 		if (changes.some(({ range, text }) => range.startLineNumber !== range.endLineNumber || text.includes('\n'))) {
 			this._find(model);
+		}
+	}
+
+	/**
+	 * A file that is loaded again is one change, from its first to its last line that is different. When an end of
+	 * the item is among the replaced lines, the decoration leaves out all of them, also those that are as before.
+	 */
+	private _keepEnds(model: ITextModel, item: T, decoration: string, changes: readonly IModelContentChange[], textOf: (change: IModelContentChange) => ILines): void {
+		const atStart = changes.find(({ range, text }) => text.trim() && range.startLineNumber < item.startLine && range.endLineNumber >= item.startLine);
+		const atEnd = changes.find(({ range, text }) => text.trim() && range.startLineNumber <= item.endLine && range.endLineNumber > item.endLine);
+		const range = atStart || atEnd ? model.getDecorationRange(decoration) : undefined;
+		if (!range) {
+			return;
+		}
+		let { startLineNumber: startLine, endLineNumber: endLine } = range;
+		if (atStart) {
+			const text = textOf(atStart);
+			startLine = nearestLine(model, item.firstLine, text, text.endLine - (atStart.range.endLineNumber - item.startLine));
+		}
+		if (atEnd) {
+			const text = textOf(atEnd);
+			endLine = nearestLine(model, item.lastLine, text, text.startLine + item.endLine - atEnd.range.startLineNumber);
+		}
+		if (startLine <= endLine) {
+			this._place(model, item.id, { startLine, endLine });
 		}
 	}
 
@@ -176,6 +209,17 @@ function isAcrossEnd(range: IRange, { startLine, endLine }: ILines): boolean {
 /** Whether a change took away all lines of an item and more. */
 function isAround(range: IRange, { startLine, endLine }: ILines): boolean {
 	return range.startLineNumber < startLine && range.endLineNumber >= endLine || range.startLineNumber === startLine && range.startColumn === 1 && range.endLineNumber > endLine;
+}
+
+/** The line in `text` that reads `anchor` and is the nearest to `expected`, or else `expected` itself. */
+function nearestLine(model: ITextModel, anchor: string, { startLine, endLine }: ILines, expected: number): number {
+	let nearest: number | undefined;
+	for (let line = startLine; anchor && line <= endLine; line++) {
+		if (anchorOf(model.getLineContent(line)) === anchor && (nearest === undefined || Math.abs(line - expected) < Math.abs(nearest - expected))) {
+			nearest = line;
+		}
+	}
+	return nearest ?? Math.max(startLine, Math.min(expected, endLine));
 }
 
 /** The new lines of a change that replaced the lines of an item and none around them. `first` and `last` are where its text starts and ends. */
