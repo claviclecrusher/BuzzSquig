@@ -589,10 +589,14 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			this._isChosen = this._isRestored = false;
 			this._selected = undefined;
 			this._reveal = undefined;
-			this._scroller.scrollLeft = this._scroller.scrollTop = 0;
-			this._forgetFlow();
 		}
-		const isFirst = isOtherProject || !this._graph.nodes.size;
+		// Files with important code can be there before the map is.
+		const isFirst = isOtherProject || !this._graph.nodes.size || !before?.structure.files.size;
+		if (isFirst) {
+			this._forgetFlow();
+			this._layout = { nodes: new Map(), width: 0, height: 0 };
+			this._scroller.scrollLeft = this._scroller.scrollTop = 0;
+		}
 		this._graphKey = { structure, project, shown };
 		this._graph = buildCoreGraph(inProject(structure.files, project), inProject(structure.calls, project), alsoShown, structure.changes);
 		this._structure = new Structure(this._graph, file => {
