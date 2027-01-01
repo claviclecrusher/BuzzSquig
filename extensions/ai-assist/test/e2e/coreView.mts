@@ -348,7 +348,8 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('blocks are larger', async () => await width() > wide || wide >= 259, soon);
 		await button('Zoom In').click();
 		await editor.until('and larger again', async () => await width() > 260, soon);
-		check(await core.locator('.core-view-scroller').evaluate(node => node.scrollWidth <= node.clientWidth), true, 'they fill the window at every size');
+		// The blocks are larger at once, and placed anew for that size a moment later
+		await editor.until('they fill the window at every size', () => core.locator('.core-view-scroller').evaluate(node => node.scrollWidth <= node.clientWidth), soon);
 		await button('Reset Zoom').click();
 		await button('Fill the Window Anew').click();
 		await shows([]);
