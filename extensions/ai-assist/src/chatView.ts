@@ -1045,6 +1045,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		return answer;
 	}
 
+	/** What the user wrote last, which also tells their language. */
+	get lastQuestion(): string | undefined {
+		return this.history.findLast(({ role }) => role === 'user')?.content;
+	}
+
 	/** Whether the assistant is working on an answer. */
 	get isBusy(): boolean {
 		return !!this.running;

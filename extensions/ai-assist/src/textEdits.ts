@@ -193,3 +193,37 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	text = text.trimEnd();
 	return text.trim() ? text : '';
 }
+
+/** Matches paths like the tools of the chat do: a pattern without a folder fits in every folder. */
+export function pathMatcher(pattern: string): (path: string) => boolean {
+	const source = (pattern.includes('/') ? pattern.replace(/^\.?\//, '') : `**/${pattern}`).replace(/\*\*\/|\*\*|[*?{},.+^$()|[\]\\]/g, part => {
+		switch (part) {
+			case '**/': return '(?:.*/)?';
+			case '**': return '.*';
+			case '*': return '[^/]*';
+			case '?': return '[^/]';
+			case '{': return '(?:';
+			case '}': return ')';
+			case ',': return '|';
+			default: return `\\${part}`;
+		}
+	});
+	const expression = new RegExp(`^${source}$`);
+	return path => expression.test(path);
+}
+
+/** Where `find` is in `text` outside of its conflicts, or what to tell the model when it is not. */
+export function placeOf(text: string, find: string): { readonly find: string; readonly line: number } | string {
+	const found = findUnique(text, find);
+	if (found.kind !== 'found') {
+		return found.kind === 'missing' ? 'The text to find is not in the file. Copy it exactly from read_file, without the line numbers.' : `The text to find is ${found.count} times in the file. Include more lines.`;
+	}
+	const before = text.slice(0, found.offset);
+	const isWithin = before.split(/^<{7} mine$/m).length > before.split(/^>{7} remote$/m).length;
+	if (isWithin || /^(<{7} mine|={7}|>{7} remote)$/m.test(find)) {
+		return 'This is within a conflict. Take care of it in the proposal for that conflict.';
+	}
+	// A file with Windows line ends has the text with those.
+	const exact = text.startsWith(find, found.offset) ? find : find.replace(/\n/g, '\r\n');
+	return { find: exact, line: before.split('\n').length };
+}

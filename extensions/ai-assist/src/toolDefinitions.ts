@@ -368,6 +368,63 @@ const recommendTool: ToolDefinition = {
 /** The tools to recommend important code with: none of them changes anything. */
 export const recommendTools: readonly ToolDefinition[] = [...readTools.filter(({ name }) => name !== 'get_problems'), recommendTool];
 
+const conflictTool: ToolDefinition = {
+	name: 'propose_merge',
+	description: 'Propose what takes the place of one conflict. Call it once for each conflict. Another call for the same conflict takes the place of the earlier one.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			conflict: { type: 'integer', description: 'The number of the conflict.' },
+			explanation: { type: 'string', description: 'What each side changed here and why they collide, in one or two short sentences.' },
+			take: { type: 'string', description: '"text": the lines in text take the place of the conflict. "mine" or "remote": that side is taken as it is. For a conflict about a whole file only "mine" or "remote", which deletes the file when that side deleted it.' },
+			text: { type: 'string', description: 'The merged lines, complete and with their indentation, without the lines around the conflict and without markers. Empty unless take is "text".' },
+			reason: { type: 'string', description: 'What the proposal takes from which side and why, in one short sentence. Say here when you are not sure.' },
+		},
+		required: ['conflict', 'explanation', 'take', 'text', 'reason'],
+		additionalProperties: false,
+	},
+};
+
+const breakTool: ToolDefinition = {
+	name: 'report_break',
+	description: 'Report code outside of the conflicts that git merges without a question but that does not work in the merged project, with the change that repairs it. One call for each place.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			path: { type: 'string', description: 'The file, as the tools give it.' },
+			find: { type: 'string', description: 'The exact text to replace, copied from read_file without the line numbers, as whole lines. It must occur exactly once in the file, outside of its conflicts.' },
+			replace: { type: 'string', description: 'The text to put in its place.' },
+			problem: { type: 'string', description: 'What goes wrong after the merge, and which change of which side causes it, in one or two short sentences.' },
+			reason: { type: 'string', description: 'What the change does about it, in one short sentence.' },
+		},
+		required: ['path', 'find', 'replace', 'problem', 'reason'],
+		additionalProperties: false,
+	},
+};
+
+const mergeSummaryTool: ToolDefinition = {
+	name: 'summarize_merge',
+	description: 'Tell the user what the two sides changed. Call it once, before you propose anything.',
+	input_schema: {
+		type: 'object',
+		properties: {
+			mine: { type: 'string', description: 'What the user changed and what for, in one or two short sentences.' },
+			remote: { type: 'string', description: 'What the remote changed and what for, in one or two short sentences.' },
+			judgement: { type: 'string', description: 'Whether both can be kept, and where the user has to look closely, in one or two short sentences.' },
+		},
+		required: ['mine', 'remote', 'judgement'],
+		additionalProperties: false,
+	},
+};
+
+/** The tools to merge with. Those that look things up look in the merged project, not in the files on disk. */
+export const mergeTools: readonly ToolDefinition[] = [
+	...readTools.filter(({ name }) => ['list_files', 'read_file', 'search'].includes(name)).map(tool => tool.name !== 'read_file' ? tool : {
+		...tool, description: `Read a file of the merged project: its lines, each prefixed with its number and a tab. Conflicts are in it with the markers <<<<<<< mine, ======= and >>>>>>> remote. At most ${maxReadLines} lines a call; pass a line range for the rest of a longer file.`,
+	}),
+	mergeSummaryTool, conflictTool, breakTool,
+];
+
 /** What the model can do in a mode. A tool that is not in the list is refused, whatever the model tries. */
 export function toolsFor(mode: Mode, withCommands: boolean): ToolDefinition[] {
 	const look = withCommands ? [checkCommandTool] : [];

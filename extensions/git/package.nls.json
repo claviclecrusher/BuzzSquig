@@ -93,6 +93,7 @@
 	"command.fetchPrune": "Fetch (Prune)",
 	"command.fetchAll": "Fetch From All Remotes",
 	"command.pull": "Pull",
+	"command.compareAndMerge": "Compare and Merge with Remote...",
 	"command.pullRebase": "Pull (Rebase)",
 	"command.pullFrom": "Pull from...",
 	"command.push": "Push",
