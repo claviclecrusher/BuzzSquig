@@ -244,18 +244,25 @@ export class BackgroundCommands implements vscode.Disposable {
 		return this.entries.find(entry => entry.stored.id === id);
 	}
 
-	private async load(): Promise<void> {
+	/** The commands on this computer, of all workspaces. */
+	private async read(): Promise<Entry[]> {
 		const names = await fs.promises.readdir(this.root).catch((): string[] => []);
+		const entries = await Promise.all(names.map(async name => {
+			const root = path.join(this.root, name);
+			try {
+				return new Entry(root, JSON.parse(await fs.promises.readFile(path.join(root, 'command.json'), 'utf8')));
+			} catch {
+				return undefined;
+			}
+		}));
+		return entries.filter(entry => entry !== undefined);
+	}
+
+	private async load(): Promise<void> {
 		const found: Entry[] = [];
 		const ended: Entry[] = [];
-		for (const name of names) {
-			const root = path.join(this.root, name);
-			let entry: Entry;
-			try {
-				entry = new Entry(root, JSON.parse(await fs.promises.readFile(path.join(root, 'command.json'), 'utf8')));
-			} catch {
-				continue;
-			}
+		for (const entry of await this.read()) {
+			const { root } = entry;
 			const { end, pid, identity } = entry.stored;
 			if (end && Date.now() - end.at > keepEnded) {
 				await fs.promises.rm(root, { recursive: true, force: true });
@@ -361,7 +368,9 @@ export class BackgroundCommands implements vscode.Disposable {
 			throw error;
 		}
 		// A number is not used again: the conversation can still speak of the command that had it.
-		const id = Math.max(this.context.workspaceState.get(lastIdKey, 0), ...this.entries.map(entry => entry.stored.id)) + 1;
+		// Someone can have the folder open on another computer too, and start commands there.
+		const others = (await this.read()).filter(({ stored }) => stored.workspace === this.workspace);
+		const id = Math.max(this.context.workspaceState.get(lastIdKey, 0), ...[...this.entries, ...others].map(entry => entry.stored.id)) + 1;
 		const entry = new Entry(root, { id, workspace: this.workspace, command, folder: label, node: node?.name, ...started, startedAt });
 		this.entries.push(entry);
 		await Promise.all([entry.write(), this.context.workspaceState.update(lastIdKey, id)]);
