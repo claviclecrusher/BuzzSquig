@@ -134,7 +134,8 @@ interface Undo {
 	readonly mergeState?: readonly { readonly name: string; readonly text: string }[];
 }
 
-const nullOid = '0'.repeat(40);
+/** What git takes for no object: as long as the other names, which are longer in a repository with SHA-256. */
+const nullOid = (like: string) => '0'.repeat(like.length);
 const maxTextSize = 5_000_000;
 /** Largest untracked file that the AI can look at. */
 const maxUntrackedSize = 500_000;
@@ -928,7 +929,7 @@ export class RemoteMerge {
 		return this.withIndex(async env => {
 			await this.git(['read-tree', tree], { env });
 			// First what goes away: a folder can take the place of a file.
-			const lines = [...updates].sort(([, a], [, b]) => Number(!!a) - Number(!!b)).map(([file, blob]) => blob ? `${blob.mode} ${blob.oid} 0\t${file}\0` : `0 ${nullOid}\t${file}\0`);
+			const lines = [...updates].sort(([, a], [, b]) => Number(!!a) - Number(!!b)).map(([file, blob]) => blob ? `${blob.mode} ${blob.oid} 0\t${file}\0` : `0 ${nullOid(tree)}\t${file}\0`);
 			if (lines.length) {
 				await this.git(['update-index', '-z', '--index-info'], { env, input: lines.join('') });
 			}
@@ -972,7 +973,8 @@ export class RemoteMerge {
 	private async setIndex(paths: readonly string[], entries: string): Promise<void> {
 		if (paths.length) {
 			const overlooked = [...await this.overlooked(paths, true), ...await this.overlooked(paths, false)];
-			await this.git(['update-index', '-z', '--index-info'], { input: paths.map(file => `0 ${nullOid}\t${file}\0`).join('') + entries });
+			const none = nullOid(await this.commit('HEAD'));
+			await this.git(['update-index', '-z', '--index-info'], { input: paths.map(file => `0 ${none}\t${file}\0`).join('') + entries });
 			for (const flag of ['--assume-unchanged', '--skip-worktree']) {
 				const files = overlooked.filter(({ file, flags }) => flags.includes(flag) && entries.includes(`\t${file}\0`));
 				if (files.length) {
