@@ -15,7 +15,7 @@ export default class SSHDestination {
 
     /** What to call the server for the user. */
     get label(): string {
-        return this.via ? `${this.via} / ${this.hostname}` : this.hostname;
+        return this.via ? `${this.via} / ${this.nodeUser ? `${this.nodeUser}@` : ''}${this.hostname}` : this.hostname;
     }
 
     static parse(dest: string): SSHDestination {

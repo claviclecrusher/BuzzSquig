@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, readNodeLogins, startFolders } = require('../out/ssh/slurm.js');
+const { accountProblem, findMount, hasSlurm, isNetworkMount, listSlurmNodes, parseMounts, readNodeLogins, startFolders } = require('../out/ssh/slurm.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 
 const answers = (stdout: string, stderr = '') => ({ exec: async () => ({ stdout, stderr }) });
@@ -58,6 +58,40 @@ test('the user, address and port of a node, by the SSH configuration of the host
 	]);
 });
 
+test('an entry that only sets the user, and an account that was chosen', async () => {
+	const settings = (host: string, user: string) => `nazar==node\nhost ${host}\nuser ${user}\nhostname ${host}\nport 22\n`;
+	const login = (byName: string, byAddress: string, accounts?: Record<string, string>) => readNodeLogins(answers('nazar==user kim\n' + settings('ws', byName) + settings('10.0.0.2', byAddress)), [{ name: 'ws', address: '10.0.0.2' }], accounts);
+	assert.deepStrictEqual([
+		await login('user', 'kim'),
+		await login('kim', 'user'),
+		await login('kim', 'kim', { ws: 'lee', other: 'x' }),
+		await login('user', 'kim', { ws: 'lee' }),
+		await readNodeLogins(answers('nazar==user kim\n' + settings('nims', 'x') + settings('10.0.0.1', 'x')), [{ name: 'nims', address: '10.0.0.1', isHost: true }]),
+	].flat().map(({ address, hostname, user }: { address: string; hostname: string; user: string }) => [address, hostname, user]), [
+		['ws', 'ws', 'user'],
+		['10.0.0.2', '10.0.0.2', 'user'],
+		['lee@10.0.0.2', '10.0.0.2', 'lee'],
+		['lee@ws', 'ws', 'lee'],
+		['10.0.0.1', '10.0.0.1', 'kim'],
+	]);
+	assert.deepStrictEqual(['', 'kim', 'kim.lee-2', 'kim@lab.org', '-oProxyCommand=x', 'a b', '$(x)'].map(user => !accountProblem(user)), [true, true, true, true, false, false, false]);
+});
+
+test('an entry with another name that leads to the node', async () => {
+	const settings = (kind: string, user: string, hostname: string) => `nazar==${kind}\nuser ${user}\nhostname ${hostname}\nport 22\n`;
+	const login = async (addressUser: string, ...entries: string[]) => {
+		const [{ address, user }] = await readNodeLogins(answers('nazar==user kim\n' + settings('node', 'kim', 'ws') + settings('node', addressUser, '10.0.0.2') + entries.join('')), [{ name: 'ws', address: '10.0.0.2' }]);
+		return [address, user];
+	};
+	const dell = settings('entry dell', 'user', '10.0.0.2');
+	assert.deepStrictEqual([
+		await login('kim', settings('entry gpu', 'lee', '10.0.0.3'), dell),
+		await login('kim', settings('entry same', 'kim', '10.0.0.2'), dell),
+		await login('kim', settings('entry gpu', 'lee', '10.0.0.3')),
+		await login('lee', dell),
+	], [['dell', 'user'], ['dell', 'user'], ['10.0.0.2', 'kim'], ['10.0.0.2', 'lee']]);
+});
+
 test('several nodes at once', async () => {
 	const settings = (hostname: string, user: string) => `nazar==node\nuser ${user}\nhostname ${hostname}\nport 22\n`;
 	const logins = await readNodeLogins(answers(settings('a', 'x') + settings('10.0.0.1', 'one') + settings('b', 'x') + settings('10.0.0.2', 'two')), [{ name: 'a', address: '10.0.0.1' }, { name: 'b', address: '10.0.0.2' }]);
@@ -94,6 +128,6 @@ test('the folders to start with: home, disks and network folders, not the system
 test('the address of a window on a node', () => {
 	const node = new SSHDestination('node01', undefined, undefined, 'cluster', '10.0.0.1', 'user', 2222);
 	const again = SSHDestination.parseEncoded(node.toEncodedString());
-	assert.deepStrictEqual([again.hostname, again.via, again.address, again.label, again.nodeUser, again.nodePort], ['node01', 'cluster', '10.0.0.1', 'cluster / node01', 'user', 2222]);
+	assert.deepStrictEqual([again.hostname, again.via, again.address, again.label, again.nodeUser, again.nodePort], ['node01', 'cluster', '10.0.0.1', 'cluster / user@node01', 'user', 2222]);
 	assert.strictEqual(new SSHDestination('cluster', 'kim').toEncodedString(), Buffer.from('{"hostName":"cluster","user":"kim"}').toString('hex'), 'other addresses stay as they were');
 });

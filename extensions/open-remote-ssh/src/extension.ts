@@ -43,7 +43,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // For the Welcome page
     context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.getServers', async () => (await SSHConfiguration.loadFromFS()).getServers().map(server => {
-        const nodes = knownNodes.get(server.name).map(({ login, gpus, cpus, isHost }) => ({ name: login.name, gpus, cpus, isHost }));
+        const nodes = knownNodes.get(server.name).map(({ login, gpus, cpus, isHost }) => ({ name: login.name, user: isHost ? undefined : login.user, gpus, cpus, isHost }));
         return nodes.length ? { ...server, nodes } : server;
     })));
     context.subscriptions.push(vscode.commands.registerCommand('_openremotessh.connect', (host: string, newWindow: boolean) => connectToConfiguredHost(recentHosts, host, !newWindow)));
