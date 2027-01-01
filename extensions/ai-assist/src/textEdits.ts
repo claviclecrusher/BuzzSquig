@@ -31,7 +31,7 @@ export function findUnique(text: string, needle: string): FindResult {
 		}
 		return { kind: 'ambiguous', count };
 	}
-	if (text.includes('\r\n') && !needle.includes('\r\n')) {
+	if (text.includes('\r\n') && needle.includes('\n') && !needle.includes('\r\n')) {
 		// The model writes \n; the file uses \r\n.
 		return findUnique(text, needle.replace(/\n/g, '\r\n'));
 	}
@@ -154,6 +154,19 @@ export function duration(milliseconds: number): string {
 	return first < 0 ? '0s' : units.slice(first, first + 2).filter(([value]) => value).map(([value, unit]) => `${value}${unit}`).join(' ');
 }
 
+/** Whether a bracket is opened in `text` and not closed. */
+function opensBracket(text: string): boolean {
+	let open = 0;
+	for (const char of text) {
+		if ('([{'.includes(char)) {
+			open++;
+		} else if (')]}'.includes(char)) {
+			open = Math.max(0, open - 1);
+		}
+	}
+	return open > 0;
+}
+
 /**
  * Makes the answer of a model fit the cursor: `linePrefix` and `lineSuffix` are the text of the line
  * before and after it, `nextLine` is the next line with text. Returns '' when there is nothing to insert.
@@ -181,8 +194,10 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 	if (lineSuffix.trim()) {
 		// Text after the cursor stays, so one line has to do, without what is there already.
 		text = text.split('\n')[0];
-		if (text.trimEnd().endsWith(lineSuffix.trim())) {
-			text = text.trimEnd().slice(0, -lineSuffix.trim().length);
+		const end = lineSuffix.trim();
+		// Not when it closes what the answer itself opened, as in `f(x)` before a `)`.
+		if (text.trimEnd().endsWith(end) && !opensBracket(text.trimEnd().slice(0, -end.length))) {
+			text = text.trimEnd().slice(0, -end.length);
 		}
 	} else if (nextLine.trim().length > 2) {
 		// … or to go on with what follows the cursor.

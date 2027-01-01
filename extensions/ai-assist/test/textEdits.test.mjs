@@ -18,12 +18,14 @@ test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
 		empty: findUnique('abc', ''),
 		ambiguous: findUnique('ab ab ab', 'ab'),
 		crlf: findUnique('a\r\nb\r\nc', 'b\nc'),
+		missingInCrlf: [findUnique('a\r\nb', 'x'), findUnique('a\r\nb', 'x\ny')],
 	}, {
 		found: { kind: 'found', offset: 2 },
 		missing: { kind: 'missing' },
 		empty: { kind: 'missing' },
 		ambiguous: { kind: 'ambiguous', count: 3 },
 		crlf: { kind: 'found', offset: 3 },
+		missingInCrlf: [{ kind: 'missing' }, { kind: 'missing' }],
 	});
 });
 
@@ -108,6 +110,7 @@ test('fitCompletion inserts only what is missing at the cursor', () => {
 		indented: fitCompletion('\tif (x) {\n\t\treturn;\n\t}', '', '', '', false),
 		repeatedNext: fitCompletion('a + b;\nreturn done;\nmore', 'x = ', '', '  return done;', false),
 		repeatedSuffix: fitCompletion('a, b)', 'add(', ')', '', false),
+		ownBracket: [fitCompletion('f(a)', 'add(', ')', '', false), fitCompletion('f(a))', 'add(', ')', '', false)],
 		cutOff: fitCompletion('one\ntwo\nthr', '', '', '', true),
 		nothing: fitCompletion(' \n', 'x', '', '', false),
 	}, {
@@ -117,6 +120,7 @@ test('fitCompletion inserts only what is missing at the cursor', () => {
 		indented: '\tif (x) {\n\t\treturn;\n\t}',
 		repeatedNext: 'a + b;',
 		repeatedSuffix: 'a, b',
+		ownBracket: ['f(a)', 'f(a)'],
 		cutOff: 'one\ntwo',
 		nothing: '',
 	});
