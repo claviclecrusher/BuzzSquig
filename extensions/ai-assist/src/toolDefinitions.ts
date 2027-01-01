@@ -117,7 +117,7 @@ const editTools: ToolDefinition[] = [
 	},
 	{
 		name: 'create_file',
-		description: 'Create a new file with the given content. Fails when the file exists. The user can reject it, which deletes the file. Notebooks (.ipynb) cannot be created.',
+		description: 'Create a new file with the given content. Fails when the file exists and has text in it. The user can reject it, which deletes the file. Notebooks (.ipynb) cannot be created.',
 		input_schema: {
 			type: 'object',
 			properties: {

@@ -497,6 +497,9 @@ export class WorkspaceTools {
 		const document = await openCurrent(uri);
 		const look = () => {
 			const text = document.getText();
+			if (!find && !text.trim()) {
+				return { offset: 0, length: text.length };
+			}
 			const found = findUnique(text, find);
 			switch (found.kind) {
 				case 'missing': return 'find was not found in the file. Read the file again and copy the text exactly, without line numbers.';
@@ -521,13 +524,19 @@ export class WorkspaceTools {
 		if (isNotebook(uri)) {
 			return notebookRefusal;
 		}
+		let exists = false;
 		try {
 			await vscode.workspace.fs.stat(uri);
-			return { ok: false, text: 'The file exists. Change it with propose_edit.' };
+			exists = true;
 		} catch {
 			// Not there: it can be created.
 		}
 		const content = String(input.content);
+		if (exists) {
+			// A file without text, such as most __init__.py, has nothing that propose_edit could find.
+			const isEmpty = !(await openCurrent(uri)).getText().trim();
+			return isEmpty ? this.proposeEdit({ ...input, find: '', replace: content }, call) : { ok: false, text: 'The file exists. Change it with propose_edit.' };
+		}
 		return this.change(uri, content, input, call, () => this.pending.proposeFile(uri, content, call.by, reasonOf(input)),
 			() => `Created ${this.display(uri)}. It waits for the user to accept or reject it.`);
 	}

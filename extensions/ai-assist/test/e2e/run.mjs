@@ -89,6 +89,14 @@ const claudeScripts = {
 		[{ tool: 'propose_edit', input: { path: 'src/app.js', find: 'First', replace: 'Second' } }, { tool: 'create_file', input: { path: 'extra.txt', content: 'extra\n' } }],
 		[{ text: 'Second.' }],
 	],
+	'Fill the empty files': [
+		[
+			{ tool: 'create_file', input: { path: 'empty1.txt', content: 'one\n' } },
+			{ tool: 'propose_edit', input: { path: 'empty2.txt', find: '', replace: 'two\n' } },
+			{ tool: 'create_file', input: { path: 'README.md', content: 'three\n' } },
+		],
+		[{ text: 'Filled.' }],
+	],
 	'Change protected files': [
 		[
 			{ tool: 'propose_edit', input: { path: '.git/config', find: '[core]', replace: '[core]\n\tfsmonitor = ./evil' } },

@@ -666,6 +666,24 @@ async function unsavedFile() {
 	});
 }
 
+/** A file without text, such as most __init__.py, has nothing that an edit could replace. */
+async function emptyFiles() {
+	const files = ['empty1.txt', 'empty2.txt'];
+	await Promise.all(files.map(name => vscode.workspace.fs.writeFile(file(name), new Uint8Array())));
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'Fill the empty files', 'edit', 'claude:claude-opus-5-6');
+	const results = lastResults(await log('/log/claude'));
+	const filled = await Promise.all(files.map(onDisk));
+	await vscode.commands.executeCommand('aiReview.rejectAll');
+	const rejected = await Promise.all(files.map(onDisk));
+	await Promise.all(files.map(name => vscode.workspace.fs.delete(file(name))));
+	assert.deepStrictEqual({ results, filled, rejected }, {
+		results: ['Applied to empty1.txt (now lines 1-2). It waits for the user to accept or reject it.', 'Applied to empty2.txt (now lines 1-2). It waits for the user to accept or reject it.', 'The file exists. Change it with propose_edit.'],
+		filled: ['one\n', 'two\n'],
+		rejected: ['', ''],
+	});
+}
+
 async function askMode() {
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Where is it', 'ask', 'claude:claude-opus-5-6');
@@ -903,7 +921,7 @@ exports.run = async () => {
 	// The chosen model is kept in the state of the extension, which the editor reports back a moment later. After
 	// two changes in a row the first one can come back for about 0.1 s, so a step that goes on at once with
 	// another message does not come after one that changes the model.
-	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
+	const steps = { claudeEdit, closedTabs, decideOneByOne, rejectFileAndAll, lookingAround, commands, protectedFiles, changedMeanwhile, backgroundCommands, messageWhileWorking, modeOfEachMessage, unsavedFile, emptyFiles, stop, goBack, notebook, askMode, planMode, runMode, completion, localSearch, inlineEdit, rules, commitMessage, symbolMap, codeSummaries };
 	const only = process.env.AI_ASSIST_E2E_ONLY?.split(',');
 	for (const [name, step] of Object.entries(steps).filter(([name]) => !only || only.includes(name))) {
 		await step();
