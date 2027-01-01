@@ -8,7 +8,7 @@ import { IObservable, ISettableObservable, observableValue, transaction } from '
 import { hasKey } from '../../../../base/common/types.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { conflictsOf, IMergeBreak, IMergeConflict, IMergeContent, IMergeDecision, IMergeOutcome, IMergeProposal, IMergeSession, IMergeSummary, keepDecisions, MergeChoice, resultsOf } from '../common/gitMerge.js';
+import { conflictsOf, IMergeBreak, IMergeConflict, IMergeContent, IMergeDecision, IMergeDraft, IMergeOutcome, IMergeProposal, IMergeSession, IMergeSummary, keepDecisions, MergeChoice, resultsOf } from '../common/gitMerge.js';
 
 /** An answer of the git extension (extensions/git/src/remoteMergeCommands.ts). */
 type Answer<T> = { readonly value: T } | { readonly error: string; readonly isChanged?: boolean };
@@ -153,23 +153,32 @@ export class GitMergeModel extends Disposable {
 	decide(id: string, choice: MergeChoice, text?: string): void {
 		this._conflicts.set(this._conflicts.get().map(conflict => {
 			const content: IMergeContent | undefined = conflict.id !== id ? undefined : choice === 'edited' ? { text: text! } : choice === 'proposal' ? conflict.proposal?.content : { side: choice };
-			return content ? { ...conflict, decision: { choice, content } satisfies IMergeDecision } : conflict;
+			return content ? { ...conflict, decision: { choice, content } satisfies IMergeDecision, draft: undefined } : conflict;
 		}), undefined);
 	}
 
 	decideBreak(id: string, choice: 'proposal' | 'edited' | 'keep', text?: string): void {
-		this._breaks.set(this._breaks.get().map(found => found.id === id ? { ...found, decision: { choice, text: text ?? (choice === 'keep' ? found.find : found.replace) } } : found), undefined);
+		this._breaks.set(this._breaks.get().map(found => found.id === id ? { ...found, decision: { choice, text: text ?? (choice === 'keep' ? found.find : found.replace) }, draft: undefined } : found), undefined);
 	}
 
-	/** Accepts the proposals of the AI wherever nothing was decided yet. */
+	/** Starts or ends the time in which the user writes an own version. It is kept here, because the tab has no editors while another one is shown. */
+	setDraft(id: string, draft: IMergeDraft | undefined): void {
+		const change = <T extends { readonly id: string }>(items: readonly T[]) => items.map(item => item.id === id ? { ...item, draft } : item);
+		transaction(tx => {
+			this._conflicts.set(change(this._conflicts.get()), tx);
+			this._breaks.set(change(this._breaks.get()), tx);
+		});
+	}
+
+	/** Accepts the proposals of the AI wherever nothing was decided yet and the user is not writing. */
 	acceptAll(): void {
-		for (const { id, decision, proposal } of this._conflicts.get()) {
-			if (!decision && proposal) {
+		for (const { id, decision, proposal, draft } of this._conflicts.get()) {
+			if (!decision && !draft && proposal) {
 				this.decide(id, 'proposal');
 			}
 		}
-		for (const { id, decision } of this._breaks.get()) {
-			if (!decision) {
+		for (const { id, decision, draft } of this._breaks.get()) {
+			if (!decision && !draft) {
 				this.decideBreak(id, 'proposal');
 			}
 		}
