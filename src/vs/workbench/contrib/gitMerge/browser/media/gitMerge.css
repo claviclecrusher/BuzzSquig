@@ -1,0 +1,249 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+.git-merge {
+	--git-merge-mine: var(--vscode-charts-blue);
+	--git-merge-remote: var(--vscode-charts-orange);
+	--git-merge-result: var(--vscode-charts-green);
+	container-type: inline-size;
+}
+
+.git-merge-scroller {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 14px 18px;
+	scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
+}
+
+.git-merge-scroller.over {
+	opacity: 0.55;
+}
+
+.git-merge-overflow {
+	height: 0;
+	left: 0;
+	position: absolute;
+	top: 0;
+	z-index: 10;
+}
+
+.git-merge-summary,
+.git-merge-card,
+.git-merge-merged:not(:empty) {
+	background-color: var(--vscode-editorWidget-background);
+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-medium, 6px);
+	margin-bottom: 14px;
+	padding: 12px 16px;
+}
+
+.git-merge-summary {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	line-height: 1.5;
+	user-select: text;
+}
+
+.git-merge-summary-head,
+.git-merge-card-head,
+.git-merge-buttons,
+.git-merge-bar {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 8px;
+}
+
+.git-merge .note {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-bodyFontSize-small, 12px);
+}
+
+.git-merge-summary-row {
+	display: grid;
+	gap: 12px;
+	grid-template-columns: 64px minmax(0, 1fr);
+	margin-top: 4px;
+}
+
+.git-merge .git-merge-label {
+	font-weight: 600;
+}
+
+.git-merge-label.mine {
+	color: var(--git-merge-mine);
+}
+
+.git-merge-label.remote {
+	color: var(--git-merge-remote);
+}
+
+.git-merge-label.result {
+	color: var(--git-merge-result);
+}
+
+.git-merge-failed,
+.git-merge-status.problem {
+	color: var(--vscode-errorForeground);
+}
+
+.git-merge-card-head .title {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.git-merge-card-head .state {
+	align-items: center;
+	color: var(--git-merge-result);
+	display: flex;
+	gap: 4px;
+	margin-left: auto;
+}
+
+.git-merge-tag {
+	border: 1px solid currentColor;
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	font-size: 11px;
+	font-weight: 600;
+	padding: 1px 7px;
+}
+
+.git-merge-tag.conflict {
+	color: var(--vscode-errorForeground);
+}
+
+.git-merge-tag.found {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.git-merge-problem {
+	font-size: var(--vscode-bodyFontSize, 13px);
+	line-height: 1.5;
+	margin: 8px 0;
+	user-select: text;
+}
+
+.git-merge-sides {
+	display: grid;
+	gap: 16px;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	margin-bottom: 10px;
+}
+
+.git-merge-side > .git-merge-label {
+	margin-bottom: 4px;
+}
+
+.git-merge-card > .git-merge-label {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	margin: 6px 0 4px;
+}
+
+.git-merge-card > .git-merge-label > span {
+	color: var(--vscode-descriptionForeground);
+	font-weight: normal;
+	user-select: text;
+}
+
+.git-merge-code,
+.git-merge-diff {
+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+	border-radius: var(--vscode-cornerRadius-small, 4px);
+	overflow: hidden;
+}
+
+.git-merge-code.result {
+	border-color: var(--git-merge-result);
+}
+
+.git-merge-code.removed {
+	border-bottom: none;
+}
+
+.git-merge-result.kept .git-merge-code.result {
+	display: none;
+}
+
+.git-merge-line.mine {
+	background-color: color-mix(in srgb, var(--git-merge-mine) 18%, transparent);
+}
+
+.git-merge-line.remote {
+	background-color: color-mix(in srgb, var(--git-merge-remote) 18%, transparent);
+}
+
+.git-merge-line.result {
+	background-color: var(--vscode-diffEditor-insertedLineBackground);
+}
+
+.git-merge-line.removed {
+	background-color: var(--vscode-diffEditor-removedLineBackground);
+}
+
+.git-merge-context {
+	opacity: 0.55;
+}
+
+.git-merge-buttons {
+	margin-top: 10px;
+}
+
+.git-merge-buttons:empty {
+	display: none;
+}
+
+.git-merge .core-button.text:not(.primary) {
+	border: 1px solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent));
+}
+
+.git-merge .core-button.text {
+	height: 24px;
+	padding: 0 10px;
+}
+
+.git-merge .core-button[aria-pressed="true"] {
+	border-color: var(--git-merge-result);
+	color: var(--git-merge-result);
+}
+
+.git-merge .git-merge-merged-head,
+.git-merge .git-merge-file-head {
+	justify-content: flex-start;
+}
+
+.git-merge-merged-head {
+	font-weight: 600;
+}
+
+.git-merge-files {
+	padding: 6px 0 0 14px;
+}
+
+.git-merge-file-head .note {
+	margin-left: 8px;
+}
+
+.git-merge-diff {
+	margin: 4px 0 10px;
+}
+
+.git-merge-bar {
+	border-top: 1px solid var(--vscode-editorGroup-border, var(--vscode-widget-border, transparent));
+	flex: none;
+	padding: 8px 18px;
+}
+
+.git-merge-status {
+	flex: 1 1 200px;
+	user-select: text;
+}
+
+@container (max-width: 640px) {
+	.git-merge-sides {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

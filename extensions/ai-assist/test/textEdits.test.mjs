@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion, shortenDiff, sameLinesAtStart } = require('../out/textEdits.js');
+const { findUnique, cleanOutput, numberedLines, keepEnds, plainOutput, lastLines, duration, fitCompletion, shortenDiff, sameLinesAtStart, pathMatcher, placeOf } = require('../out/textEdits.js');
 const { bestMatches } = require('../out/fuzzy.js');
 
 test('findUnique needs exactly one occurrence and tolerates CRLF files', () => {
@@ -119,4 +119,17 @@ test('fitCompletion inserts only what is missing at the cursor', () => {
 test('bestMatches prefers the file name', () => {
 	assert.deepStrictEqual(bestMatches(['src/model/', 'src/model/train.py', 'src/model.py', 'docs/models.md', 'README.md'], 'model', 3), ['src/model/', 'src/model.py', 'docs/models.md']);
 	assert.deepStrictEqual(bestMatches(['src/model/train.py', 'README.md'], 'smtr', 3), ['src/model/train.py']);
+});
+
+test('pathMatcher fits patterns without a folder in every folder', () => {
+	const paths = ['a.py', 'src/b.py', 'src/c/d.ts', 'src/b+.py'];
+	const found = pattern => paths.filter(pathMatcher(pattern));
+	assert.deepStrictEqual(['**', '*.py', 'src/*.py', 'src/**', '**/*.{ts,js}', 'b?.py', './a.py'].map(found), [paths, ['a.py', 'src/b.py', 'src/b+.py'], ['src/b.py', 'src/b+.py'], ['src/b.py', 'src/c/d.ts', 'src/b+.py'], ['src/c/d.ts'], ['src/b+.py'], ['a.py']]);
+});
+
+test('placeOf finds text outside of conflicts', () => {
+	const text = 'a\n<<<<<<< mine\nb\n=======\nc\n>>>>>>> remote\nd\na()\n';
+	assert.deepStrictEqual(placeOf(text, 'a()'), { find: 'a()', line: 8 });
+	assert.deepStrictEqual(placeOf(text.replace(/\n/g, '\r\n'), 'd\na()'), { find: 'd\r\na()', line: 7 });
+	assert.ok(['b', 'c', 'x', 'a', '=======\nc'].every(find => typeof placeOf(text, find) === 'string'));
 });

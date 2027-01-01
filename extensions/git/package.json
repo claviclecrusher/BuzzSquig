@@ -639,6 +639,13 @@
         "enablement": "!operationInProgress"
       },
       {
+        "command": "git.compareAndMerge",
+        "title": "%command.compareAndMerge%",
+        "category": "Git",
+        "icon": "$(git-merge)",
+        "enablement": "!operationInProgress"
+      },
+      {
         "command": "git.pullRebase",
         "title": "%command.pullRebase%",
         "category": "Git",
@@ -1502,6 +1509,10 @@
         },
         {
           "command": "git.pull",
+          "when": "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "git.compareAndMerge",
           "when": "config.git.enabled && !git.missing && gitOpenRepositoryCount != 0"
         },
         {
@@ -3065,6 +3076,10 @@
         {
           "command": "git.pullFrom",
           "group": "2_pull@3"
+        },
+        {
+          "command": "git.compareAndMerge",
+          "group": "2_pull@4"
         },
         {
           "command": "git.push",

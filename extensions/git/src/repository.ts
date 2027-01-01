@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ChildProcess } from 'child_process';
 import { cp } from '@vscode/fs-copyfile';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { uniqueNamesGenerator, adjectives, animals, colors, NumberDictionary } from '@joaomoreno/unique-names-generator';
@@ -18,7 +19,7 @@ import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constan
 import { AutoFetcher } from './autofetch';
 import { GitBranchProtectionProvider, IBranchProtectionProviderRegistry } from './branchProtection';
 import { debounce, memoize, sequentialize, throttle } from './decorators';
-import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, Stash, Submodule, Worktree } from './git';
+import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, SpawnOptions, Stash, Submodule, Worktree } from './git';
 import { GitHistoryProvider } from './historyProvider';
 import { Operation, OperationKind, OperationManager, OperationResult } from './operation';
 import { CommitCommandsCenter, IPostCommitCommandsProviderRegistry } from './postCommitCommands';
@@ -1879,6 +1880,15 @@ export class Repository implements Disposable {
 		const signCommit = config.get<boolean>('enableCommitSigning') === true;
 
 		await this.run(Operation.Merge, () => this.repository.merge(ref, { signCommit }));
+	}
+
+	/** Runs a merge that `RemoteMerge` carries out, and looks at the result. */
+	async remoteMerge<T>(run: () => Promise<T>): Promise<T> {
+		return this.run(Operation.Merge, run);
+	}
+
+	spawnGit(args: string[], options: SpawnOptions): ChildProcess {
+		return this.repository.spawn(args, options);
 	}
 
 	async mergeAbort(): Promise<void> {

@@ -8,8 +8,10 @@ import type { Branch } from './api/git';
 import { RefType, Status } from './api/git.constants';
 import { OperationKind } from './operation';
 import { CommitCommandsCenter } from './postCommitCommands';
+import { RemoteMerge } from './remoteMerge';
+import { runGit } from './remoteMergeCommands';
 import { Repository } from './repository';
-import { dispose } from './util';
+import { dispose, relativePath } from './util';
 
 function isActionButtonStateEqual(state1: ActionButtonState, state2: ActionButtonState): boolean {
 	return state1.HEAD?.name === state2.HEAD?.name &&
@@ -27,7 +29,8 @@ function isActionButtonStateEqual(state1: ActionButtonState, state2: ActionButto
 		state1.isRebaseInProgress === state2.isRebaseInProgress &&
 		state1.isSyncInProgress === state2.isSyncInProgress &&
 		state1.repositoryHasChangesToCommit === state2.repositoryHasChangesToCommit &&
-		state1.repositoryHasUnresolvedConflicts === state2.repositoryHasUnresolvedConflicts;
+		state1.repositoryHasUnresolvedConflicts === state2.repositoryHasUnresolvedConflicts &&
+		state1.needsMerge === state2.needsMerge;
 }
 
 interface ActionButtonState {
@@ -39,6 +42,8 @@ interface ActionButtonState {
 	readonly isSyncInProgress: boolean;
 	readonly repositoryHasChangesToCommit: boolean;
 	readonly repositoryHasUnresolvedConflicts: boolean;
+	/** A pull would not take in the changes of the remote by itself. */
+	readonly needsMerge: boolean;
 }
 
 export class ActionButton {
@@ -58,6 +63,8 @@ export class ActionButton {
 		this._onDidChange.fire();
 	}
 
+	private incomingFiles: { readonly key: string; readonly files: Promise<ReadonlySet<string> | undefined> } | undefined;
+
 	private disposables: Disposable[] = [];
 
 	constructor(
@@ -73,7 +80,8 @@ export class ActionButton {
 			isRebaseInProgress: false,
 			isSyncInProgress: false,
 			repositoryHasChangesToCommit: false,
-			repositoryHasUnresolvedConflicts: false
+			repositoryHasUnresolvedConflicts: false,
+			needsMerge: false
 		};
 
 		// The repository can have run git status and operations already, for example when it is attached again
@@ -105,9 +113,9 @@ export class ActionButton {
 	get button(): SourceControlActionButton | undefined {
 		if (!this.state.HEAD) { return undefined; }
 
-		let actionButton: SourceControlActionButton | undefined;
+		let actionButton: SourceControlActionButton | undefined = this.getMergeActionButton();
 
-		if (this.state.repositoryHasChangesToCommit) {
+		if (!actionButton && this.state.repositoryHasChangesToCommit) {
 			// Commit Changes (enabled)
 			actionButton = this.getCommitActionButton();
 		}
@@ -122,6 +130,28 @@ export class ActionButton {
 		})}`);
 
 		return actionButton;
+	}
+
+	private getMergeActionButton(): SourceControlActionButton | undefined {
+		const { HEAD, needsMerge, repositoryHasChangesToCommit, repositoryHasUnresolvedConflicts } = this.state;
+		if (!needsMerge && !repositoryHasUnresolvedConflicts) { return undefined; }
+
+		const counts = repositoryHasUnresolvedConflicts ? '' : `${HEAD?.behind ? ` ${HEAD.behind}$(arrow-down)` : ''}${HEAD?.ahead ? ` ${HEAD.ahead}$(arrow-up)` : ''}`;
+		const commit = repositoryHasChangesToCommit ? this.getCommitActionButton() : undefined;
+		return {
+			command: {
+				command: 'git.compareAndMerge',
+				title: l10n.t('{0} Compare and Merge{1}', '$(git-merge)', counts),
+				shortTitle: `$(git-merge)${counts}`,
+				tooltip: repositoryHasUnresolvedConflicts
+					? l10n.t('Files have merge conflicts. Compare both sides and merge them.')
+					: l10n.t('You and the remote have different changes. Compare both sides and merge them.'),
+				arguments: [this.sourceControl],
+			},
+			// Committing stays possible.
+			secondaryCommands: commit ? [[commit.command], ...commit.secondaryCommands ?? []] : undefined,
+			enabled: !this.state.isCheckoutInProgress && !this.state.isCommitInProgress && !this.state.isSyncInProgress
+		};
 	}
 
 	private getCommitActionButton(): SourceControlActionButton | undefined {
@@ -293,6 +323,36 @@ export class ActionButton {
 			repositoryHasChangesToCommit: this.repositoryHasChangesToCommit(),
 			repositoryHasUnresolvedConflicts: this.repository.mergeChanges.length > 0
 		};
+		this.updateNeedsMerge();
+	}
+
+	private async updateNeedsMerge(): Promise<void> {
+		const { HEAD, mergeInProgress, rebaseCommit } = this.repository;
+		let needsMerge = false;
+		if (HEAD?.commit && HEAD.upstream?.commit && HEAD.behind && !mergeInProgress && !rebaseCommit) {
+			if (HEAD.ahead) {
+				needsMerge = true;
+			} else {
+				const changed = [...this.repository.indexChanges, ...this.repository.workingTreeChanges, ...this.repository.untrackedChanges];
+				const incoming = changed.length ? await this.getIncomingFiles(HEAD.commit, HEAD.upstream.commit) : undefined;
+				needsMerge = !!incoming && changed.some(({ original, resourceUri }) =>
+					[original, resourceUri].some(({ fsPath }) => incoming.has(relativePath(this.repository.root, fsPath).replace(/\\/g, '/'))));
+				if (HEAD !== this.repository.HEAD) {
+					// A later status is on its way or done.
+					return;
+				}
+			}
+		}
+		this.state = { ...this.state, needsMerge };
+	}
+
+	/** Asked for again and again with the same commits, after each change of a file. */
+	private getIncomingFiles(head: string, upstream: string): Promise<ReadonlySet<string> | undefined> {
+		const key = `${head} ${upstream}`;
+		if (this.incomingFiles?.key !== key) {
+			this.incomingFiles = { key, files: RemoteMerge.incomingFiles(runGit(this.repository), head, upstream).catch(() => undefined) };
+		}
+		return this.incomingFiles.files;
 	}
 
 	private repositoryHasChangesToCommit(): boolean {

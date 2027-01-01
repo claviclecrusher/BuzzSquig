@@ -241,6 +241,7 @@ import './contrib/inlineChat/browser/inlineChat.contribution.js';
 import './contrib/aiReview/browser/aiReview.contribution.js';
 import './contrib/coreView/browser/coreView.contribution.js';
 import './contrib/aiReview/browser/aiInlinePrompt.contribution.js';
+import './contrib/gitMerge/browser/gitMerge.contribution.js';
 
 // Copilot Voice
 import './contrib/agentsVoice/browser/agentsVoice.contribution.js';

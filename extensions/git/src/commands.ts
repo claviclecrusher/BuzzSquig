@@ -11,6 +11,7 @@ import type { CommitOptions, RemoteSourcePublisher, Remote, Branch, Ref } from '
 import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constants';
 import { Git, GitError, Repository as GitRepository, Stash, Worktree } from './git';
 import { Model } from './model';
+import { RemoteMergeCommands } from './remoteMergeCommands';
 import { GitResourceGroup, Repository, Resource, ResourceGroupType } from './repository';
 import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
 import { fromGitUri, toGitUri, isGitUri, toMergeUris, toMultiFileDiffEditorUris } from './uri';
@@ -781,6 +782,8 @@ async function evaluateDiagnosticsCommitHook(repository: Repository, options: Co
 
 export class CommandCenter {
 
+	private readonly remoteMerge: RemoteMergeCommands;
+
 	private disposables: Disposable[];
 	private commandErrors = new CommandErrorOutputTextDocumentContentProvider();
 
@@ -797,6 +800,7 @@ export class CommandCenter {
 			return commands.registerCommand(commandId, command);
 		});
 
+		this.disposables.push(this.remoteMerge = new RemoteMergeCommands(model));
 		this.disposables.push(workspace.registerTextDocumentContentProvider('git-output', this.commandErrors));
 	}
 
@@ -4054,6 +4058,11 @@ export class CommandCenter {
 		await repository.pull(repository.HEAD);
 	}
 
+	@command('git.compareAndMerge', { repository: true })
+	async compareAndMerge(repository: Repository): Promise<void> {
+		await this.remoteMerge.open(repository);
+	}
+
 	@command('git.pullRebase', { repository: true })
 	async pullRebase(repository: Repository): Promise<void> {
 		const remotes = repository.remotes;
@@ -5616,6 +5625,7 @@ export class CommandCenter {
 
 				let message: string;
 				let type: 'error' | 'warning' | 'information' = 'error';
+				let isMergePossible = true;
 
 				const choices = new Map<string, () => void>();
 				const openOutputChannelChoice = l10n.t('Open Git Log');
@@ -5717,6 +5727,21 @@ export class CommandCenter {
 
 						break;
 					}
+				}
+
+				const isPull = ['git.pull', 'git.pullRebase', 'git.sync', 'git.syncRebase'].includes(id);
+				if (isPull && err.gitErrorCode === GitErrorCodes.DirtyWorkTree) {
+					message = l10n.t('You have uncommitted changes in files that the remote changed as well.');
+				} else if (isPull && /divergent branches|Not possible to fast-forward/i.test(err.stderr || '')) {
+					message = l10n.t('You and the remote have different commits.');
+				} else if (err.gitErrorCode !== GitErrorCodes.Conflict && err.gitErrorCode !== GitErrorCodes.StashConflict) {
+					isMergePossible = false;
+				}
+				if (isMergePossible) {
+					const others = [...choices];
+					choices.clear();
+					choices.set(l10n.t('Compare and Merge'), () => commands.executeCommand('git.compareAndMerge', args[0]));
+					others.forEach(([label, run]) => choices.set(label, run));
 				}
 
 				if (!message) {

@@ -179,6 +179,15 @@ The comparison view shows the rules of the project next to the code they are abo
 - Rules that are not about code, such as the language of the answers, are listed at the end.
 - The verdicts are those of a model and can be wrong. The links and the verdicts are in `.nazar/view/comparison.json`, which git does not ignore.
 
+### Merging with the remote
+
+When a pull does not work, because you and the remote changed the same files or both have commits, Source Control shows the button **Compare and Merge**. It is also in the message of a pull that failed, in the menu **Pull, Push** and in the command palette, and it appears when git already left conflicts in the files, after a merge, a rebase or a stash.
+
+- The tab shows what both sides changed, in a summary by the AI, and each conflict with your code, the remote code and a proposal by the AI. Accept it, take one side, edit it, or ask the AI again with a remark.
+- The AI also looks for code that git merges without a conflict but that does not work afterwards, such as a call of a function that the remote renamed. These places are marked **Found by AI**, and you decide about each.
+- No file changes before **Merge**. Your edits without a commit stay without one. When both sides have commits, the merge commit is made for you; nothing is pushed. **Undo Merge** brings back your files and the branch, as long as the files and the branch were not changed again.
+- The AI works with the model of the chat as soon as the tab opens. It gets both sides as patches and can read and search the merged project. Without a model everything can still be decided by hand.
+
 ### Folders you do not trust
 
 The assistant is off in a folder until you say that you trust it, because it reads the instructions in the folder and can run commands there. The editor asks when you open a folder for the first time; **Trust This Folder…** in the panel asks again.
@@ -201,6 +210,7 @@ With a remote folder the extension runs on the server: requests to the model lea
 - `src/commands.ts` runs approved commands with bash, zsh or sh, and with PowerShell on Windows.
 - `src/background.ts` keeps the background commands. Each is a process of its own with a folder in the storage of the extension for its output and exit code, so another window can take it over.
 - `src/notebooks.ts` tells what a notebook is; those are read and not changed.
+- `src/mergeAssist.ts` compares and proposes for the tab that merges with the remote. The tab is in `src/vs/workbench/contrib/gitMerge`, and the merge itself in `extensions/git/src/remoteMerge.ts`.
 - `src/commitMessage.ts` writes the commit message, with the API of the git extension.
 - `src/chatView.ts` and `media/` are the chat panel. `math/` draws its formulas with KaTeX; `esbuild.webview.mts` bundles it into `math-out/`. `src/chatStore.ts` keeps the conversations and the file states to go back to, per workspace.
 - `src/attachments.ts` and `src/rules.ts` collect what goes along with a message.
@@ -219,7 +229,7 @@ Tests:
     cd extensions/ai-assist && node --test test/*.test.mjs     # text helpers
     node extensions/ai-assist/test/e2e/run.mjs                 # the editor against a mock model server; add --show for a window, --only <step>,<step> for some steps
 
-`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the structure view and the algorithm view. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python extensions from Open VSX on an SSH server prepared with `pythonServer.sh` and uses them.
+`test/e2e/packaged.mts` uses the built editor with keys and clicks, in a local folder or on an SSH server; the build workflow runs it on Windows. `test/e2e/coreView.mts` does the same with the structure view and the algorithm view. `test/e2e/gitMerge.mts` makes a repository whose remote conflicts with it, and compares, merges and undoes the merge with clicks. `test/e2e/firstUse.mts` goes the way of a new user on an SSH server, from the first start to the next day, and takes a picture of every step. `test/e2e/python.mts` installs the Python extensions from Open VSX on an SSH server prepared with `pythonServer.sh` and uses them.
 
 The end-to-end test needs no key and calls no real model.
 

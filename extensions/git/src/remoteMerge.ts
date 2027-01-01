@@ -1,0 +1,842 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as crypto from 'crypto';
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+// Merges what is on the remote into what is here, uncommitted edits included, without touching a file before the
+// user decided about every conflict. All of it is done with trees of git: `git merge` would change the files at
+// once, and `git merge-tree` needs a newer git than many servers have.
+
+/** Runs git in the repository. Rejects when it ends with a code that is not in `codes` (default: only 0). */
+export type RunGit = (args: readonly string[], options?: { readonly input?: string | Buffer; readonly env?: Record<string, string>; readonly codes?: readonly number[] }) => Promise<Buffer>;
+
+/** Text that is the same whatever the user decides, or a place where both sides changed the same lines. */
+export type MergePart =
+	| { readonly text: string }
+	| { readonly mine: string; readonly base: string | undefined; readonly remote: string };
+
+/** A file that git cannot merge by itself. */
+export interface MergeFile {
+	readonly path: string;
+	/** Undefined when only one of the two files as a whole can be taken. */
+	readonly parts?: readonly MergePart[];
+	/** Whether the file exists on each side. */
+	readonly hasMine: boolean;
+	readonly hasRemote: boolean;
+}
+
+/** A file that is merged without a question. */
+export interface MergedFile {
+	readonly path: string;
+	readonly change: 'added' | 'modified' | 'deleted';
+	/** Both sides changed it. */
+	readonly isMixed: boolean;
+	/** The blobs before and after. */
+	readonly before?: string;
+	readonly after?: string;
+}
+
+/** `remote`: nothing was merged yet. The others: git stopped in the middle and left conflicts in the files. */
+export type MergeKind = 'remote' | 'merge' | 'stash' | 'rebase' | 'other';
+
+export interface MergeSession {
+	readonly id: string;
+	readonly root: string;
+	readonly kind: MergeKind;
+	readonly branch: string;
+	readonly upstream: string;
+	/** Commits that only one side has. */
+	readonly ahead: number;
+	readonly behind: number;
+	readonly hasUncommitted: boolean;
+	readonly files: readonly MergeFile[];
+	readonly merged: readonly MergedFile[];
+}
+
+/** What a file becomes: a text, or the file of one side, which can mean that it is deleted. */
+export type MergeResult = { readonly path: string; readonly text: string } | { readonly path: string; readonly side: 'mine' | 'remote' };
+
+export interface MergeOutcome {
+	readonly commit?: string;
+	/** Files whose uncommitted edits are in the merge commit, because they cannot be told apart from it. */
+	readonly included: readonly string[];
+	/** Why the merge commit was not made although all files are merged. */
+	readonly commitError?: string;
+}
+
+/** The files or the branch are not what they were when they were compared. */
+export class MergeChangedError extends Error { }
+
+interface Blob {
+	readonly mode: string;
+	readonly oid: string;
+}
+
+interface Entry {
+	readonly path: string;
+	/** Other paths of the same file, which go away. */
+	readonly removes: readonly string[];
+	readonly mine?: Blob;
+	readonly remote?: Blob;
+	/** The result when there is no question, with `undefined` for a deleted file. */
+	readonly merged?: { readonly blob: Blob | undefined; readonly isMixed: boolean };
+	readonly parts?: readonly MergePart[];
+	/** The mode of a file that is merged from `parts`. */
+	readonly mode?: string;
+}
+
+interface Change {
+	readonly status: string;
+	readonly before: Blob | undefined;
+	readonly after: Blob | undefined;
+	readonly from: string;
+	readonly to: string;
+}
+
+interface State {
+	readonly session: MergeSession;
+	readonly entries: readonly Entry[];
+	readonly head: string;
+	readonly theirs: string;
+	readonly base: string;
+	/** The files here with uncommitted edits, as a tree. */
+	readonly mine: string;
+	/** What the merge would give now, with markers in the conflicts. For the AI to look around in. */
+	readonly preview: string;
+}
+
+interface Undo {
+	readonly before: string;
+	readonly after: string;
+	/** What the files were and became, as trees. */
+	readonly mine: string;
+	readonly result: string;
+	readonly paths: readonly string[];
+	/** The entries that the index had for `paths`. */
+	readonly index: string;
+	/** Files as they were in the middle of a merge, where markers are in them, as blobs of their bytes. */
+	readonly raw?: readonly { readonly path: string; readonly oid?: string }[];
+	/** Files with which git remembers the merge. */
+	readonly mergeState?: readonly { readonly name: string; readonly text: string }[];
+}
+
+const nullOid = '0'.repeat(40);
+const maxTextSize = 5_000_000;
+/** Largest untracked file that the AI can look at. */
+const maxUntrackedSize = 500_000;
+const maxUntrackedFiles = 2000;
+const markerSize = 43;
+const mergeStateFiles = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE'];
+const isSame = (a: Blob | undefined, b: Blob | undefined) => a?.oid === b?.oid && a?.mode === b?.mode;
+/** Whether it has a text of its own, and not one for each side or that of a side. */
+const isText = <T extends object>(value: T): value is Extract<T, { readonly text: string }> => (value as { readonly text?: string }).text !== undefined;
+const isRegular = (blob: Blob) => blob.mode.startsWith('100');
+const splitZero = (output: Buffer) => output.toString('utf8').split('\0').filter(part => part);
+const linesOf = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+function textOf(content: Buffer): string | undefined {
+	if (content.length > maxTextSize || content.includes(0) || content.subarray(0, 40).toString('latin1').startsWith('version https://git-lfs')) {
+		return undefined;
+	}
+	const text = content.toString('utf8');
+	return Buffer.from(text, 'utf8').equals(content) ? text : undefined;
+}
+
+/** Splits text with conflict markers. Undefined when the markers do not fit together. */
+export function parseConflicts(text: string, size: number): MergePart[] | undefined {
+	const parts: MergePart[] = [];
+	const marker = (line: string, character: string) => line.startsWith(character.repeat(size)) && /^(\s|$)/.test(line.slice(size));
+	let plain: string[] = [];
+	let conflict: { mine: string[]; base?: string[]; remote?: string[] } | undefined;
+	const addPlain = () => {
+		if (plain.length) {
+			parts.push({ text: plain.join('') });
+			plain = [];
+		}
+	};
+	for (const line of linesOf(text)) {
+		if (!conflict) {
+			if (marker(line, '<')) {
+				conflict = { mine: [] };
+			} else {
+				plain.push(line);
+			}
+		} else if (marker(line, '<')) {
+			return undefined;
+		} else if (marker(line, '|') && !conflict.base && !conflict.remote) {
+			conflict.base = [];
+		} else if (marker(line, '=') && !conflict.remote) {
+			conflict.remote = [];
+		} else if (marker(line, '>')) {
+			const { mine, base, remote } = conflict;
+			if (!remote) {
+				return undefined;
+			}
+			// What both sides have in common at the edges is no question.
+			let start = 0;
+			while (start < mine.length && start < remote.length && mine[start] === remote[start]) {
+				start++;
+			}
+			let end = 0;
+			while (end < mine.length - start && end < remote.length - start && mine[mine.length - 1 - end] === remote[remote.length - 1 - end]) {
+				end++;
+			}
+			plain.push(...mine.slice(0, start));
+			if (start + end < mine.length || start + end < remote.length) {
+				addPlain();
+				parts.push({ mine: mine.slice(start, mine.length - end).join(''), base: base?.join(''), remote: remote.slice(start, remote.length - end).join('') });
+			}
+			plain.push(...mine.slice(mine.length - end));
+			conflict = undefined;
+		} else {
+			(conflict.remote ?? conflict.base ?? conflict.mine).push(line);
+		}
+	}
+	addPlain();
+	return conflict ? undefined : parts;
+}
+
+function swapSides(parts: readonly MergePart[]): MergePart[] {
+	return parts.map(part => isText(part) ? part : { mine: part.remote, base: part.base, remote: part.mine });
+}
+
+async function inParallel<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+	const results: R[] = new Array(items.length);
+	const queue = items.entries();
+	await Promise.all(Array.from({ length: 8 }, async () => {
+		for (const [index, item] of queue) {
+			results[index] = await run(item);
+		}
+	}));
+	return results;
+}
+
+export class RemoteMerge {
+
+	private state: State | undefined;
+
+	/** `gitDir` is the folder with the index and HEAD of this working tree. */
+	constructor(private readonly root: string, private readonly gitDir: string, private readonly git: RunGit) { }
+
+	get session(): MergeSession | undefined {
+		return this.state?.session;
+	}
+
+	/** The files that the remote has different from the branch here. */
+	static async incomingFiles(git: RunGit, head: string, upstream: string): Promise<ReadonlySet<string>> {
+		return new Set(splitZero(await git(['diff', '--name-only', '--no-renames', '-z', head, upstream])));
+	}
+
+	/** Compares both sides. Undefined when there is nothing to merge. The remote has to be fetched before. */
+	async start(): Promise<MergeSession | undefined> {
+		this.state = undefined;
+		const unmerged = splitZero(await this.git(['ls-files', '-u', '-z']));
+		const head = await this.commit('HEAD');
+		const branch = (await this.git(['rev-parse', '--abbrev-ref', 'HEAD'])).toString().trim();
+		this.state = unmerged.length ? await this.startWithin(unmerged, head, branch) : await this.startRemote(head, branch);
+		return this.state?.session;
+	}
+
+	stop(): void {
+		this.state = undefined;
+	}
+
+	// --- comparing
+
+	private async startRemote(head: string, branch: string): Promise<State | undefined> {
+		const theirs = await this.commit('@{upstream}');
+		const upstream = (await this.git(['rev-parse', '--abbrev-ref', '@{upstream}'])).toString().trim();
+		const [ahead, behind] = (await this.git(['rev-list', '--left-right', '--count', `${head}...${theirs}`])).toString().trim().split(/\s+/).map(Number);
+		if (!behind) {
+			return undefined;
+		}
+		const base = (await this.git(['merge-base', head, theirs], { codes: [0, 1] })).toString().trim();
+		if (!base) {
+			throw new Error('The branches have no commit in common.');
+		}
+		const mine = await this.treeOfFiles(await this.addedIn(base, theirs));
+		const entries = await this.mergeTrees(base, mine, theirs);
+		const preview = await this.previewOf(mine, entries);
+		return {
+			session: {
+				id: crypto.randomUUID(), root: this.root, kind: 'remote', branch, upstream, ahead, behind,
+				hasUncommitted: mine !== await this.tree(head),
+				...describe(entries),
+			},
+			entries, head, theirs, base, mine, preview,
+		};
+	}
+
+	/** Git stopped in the middle: what is in the files now counts, since the user can have solved a part already. */
+	private async startWithin(unmerged: readonly string[], head: string, branch: string): Promise<State> {
+		const exists = async (name: string) => !!await fs.stat(path.join(this.gitDir, name)).catch(() => undefined);
+		const kind: MergeKind = await exists('MERGE_HEAD') ? 'merge'
+			: await exists('rebase-merge') || await exists('rebase-apply') ? 'rebase'
+				: await exists('CHERRY_PICK_HEAD') || await exists('REVERT_HEAD') ? 'other' : 'stash';
+		// Git puts the own commits and the stash on top of the other side.
+		const isSwapped = kind === 'rebase' || kind === 'stash';
+		const stages = new Map<string, (Blob | undefined)[]>();
+		for (const line of unmerged) {
+			const { mode, oid, stage, file } = /^(?<mode>\d+) (?<oid>\w+) (?<stage>\d)\t(?<file>[^]+)$/.exec(line)!.groups!;
+			const blobs = stages.get(file) ?? [];
+			blobs[Number(stage)] = { mode, oid };
+			stages.set(file, blobs);
+		}
+		const entries = await inParallel([...stages], async ([file, blobs]): Promise<Entry> => {
+			const [mine, remote] = isSwapped ? [blobs[3], blobs[2]] : [blobs[2], blobs[3]];
+			const entry: Entry = { path: file, removes: [], mine, remote };
+			if (!mine || !remote || !isRegular(mine) || !isRegular(remote) || (await Promise.all([mine, remote].map(async ({ oid }) => textOf(await this.blob(oid))))).includes(undefined)) {
+				return entry;
+			}
+			const text = await fs.readFile(path.join(this.root, file)).then(textOf, () => undefined);
+			const parts = text === undefined ? undefined : parseConflicts(text, 7);
+			return parts ? { ...entry, parts: isSwapped ? swapSides(parts) : parts, mode: mine.mode } : entry;
+		});
+		const theirs = kind === 'merge' ? await this.commit('MERGE_HEAD') : head;
+		const mine = await this.treeOfFiles([]);
+		const base = (await this.git(['merge-base', head, theirs], { codes: [0, 1] })).toString().trim() || head;
+		const [ahead, behind] = (await this.git(['rev-list', '--left-right', '--count', `${head}...${theirs}`])).toString().trim().split(/\s+/).map(Number);
+		const upstream = kind === 'merge' ? (await this.git(['name-rev', '--name-only', '--always', theirs])).toString().trim().replace(/^remotes\//, '') : '';
+		return {
+			session: { id: crypto.randomUUID(), root: this.root, kind, branch, upstream, ahead, behind, hasUncommitted: false, ...describe(entries) },
+			entries, head, theirs, base, mine, preview: await this.previewOf(mine, []),
+		};
+	}
+
+	/** Merges the files that `theirs` changed since `base` into the tree `mine`. */
+	private async mergeTrees(base: string, mine: string, theirs: string): Promise<Entry[]> {
+		const [ours, incoming] = await Promise.all([this.changes(base, mine, true), this.changes(base, theirs, true)]);
+		const byOrigin = new Map(ours.filter(({ before }) => before).map(change => [change.from, change]));
+		const byPath = new Map(ours.filter(({ after }) => after).map(change => [change.to, change]));
+		return (await inParallel(incoming, async ({ before, after, from, to }): Promise<Entry | undefined> => {
+			const own = before ? byOrigin.get(from) : byPath.get(to);
+			if (!own) {
+				// It is at its old place here, or, when it is new there, not here at all.
+				const inTheWay = after && to !== from ? byPath.get(to) : undefined;
+				return inTheWay
+					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!)
+					: { path: to, removes: from !== to && before ? [from] : [], mine: before, remote: after, merged: { blob: after, isMixed: false } };
+			}
+			if (isSame(own.after, after) && (!after || own.to === to)) {
+				return undefined;
+			}
+			if (!own.after || !after) {
+				// Deleted on one side and changed on the other.
+				return own.after
+					? { path: own.to, removes: [], mine: own.after }
+					: { path: to, removes: [], remote: after };
+			}
+			const target = own.to !== from ? own.to : to;
+			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after);
+		})).filter(entry => !!entry);
+	}
+
+	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob): Promise<Entry> {
+		const entry = { path: file, removes: [...new Set(removes)], mine, remote };
+		const mode = base && mine.mode === base.mode ? remote.mode : mine.mode;
+		if (mine.oid === remote.oid) {
+			return { ...entry, merged: { blob: { mode, oid: mine.oid }, isMixed: true } };
+		}
+		if (!isRegular(mine) || !isRegular(remote) || base && !isRegular(base)) {
+			return entry;
+		}
+		if (base && (base.oid === mine.oid || base.oid === remote.oid)) {
+			return { ...entry, merged: { blob: { mode, oid: base.oid === mine.oid ? remote.oid : mine.oid }, isMixed: true } };
+		}
+		const contents = await Promise.all([mine, base, remote].map(async blob => blob ? this.blob(blob.oid) : Buffer.alloc(0)));
+		if (contents.some(content => textOf(content) === undefined)) {
+			return entry;
+		}
+		const text = await this.mergeTexts(contents);
+		const parts = parseConflicts(text, markerSize);
+		if (!parts) {
+			return entry;
+		}
+		return parts.every(part => isText(part))
+			? { ...entry, merged: { blob: { mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }, isMixed: true } }
+			: { ...entry, parts, mode };
+	}
+
+	/** Merges `[mine, base, remote]`, with markers of `markerSize` where that is not possible. */
+	private async mergeTexts(contents: readonly Buffer[]): Promise<string> {
+		const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'nazar-merge-'));
+		try {
+			const files = ['mine', 'base', 'remote'].map(name => path.join(folder, name));
+			await Promise.all(files.map((file, index) => fs.writeFile(file, contents[index], { mode: 0o600 })));
+			// The exit code is the number of conflicts, at most 127.
+			return (await this.git(['merge-file', '-p', '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString('utf8');
+		} finally {
+			await fs.rm(folder, { recursive: true, force: true });
+		}
+	}
+
+	// --- what the AI and the view ask for
+
+	/** What each side changed since they parted, as patches. */
+	async diffs(): Promise<{ readonly mine: string; readonly remote: string }> {
+		const { session, base, head, mine, theirs, entries } = this.current();
+		if (session.kind === 'remote' || session.kind === 'merge') {
+			const [own, other] = await Promise.all([session.kind === 'remote' ? mine : head, theirs].map(tree => this.git(['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', base, tree])));
+			return { mine: own.toString('utf8'), remote: other.toString('utf8') };
+		}
+		const against = async (stage: 2 | 3) => (await inParallel(entries.filter(({ mine, remote }) => mine && remote), ({ path: file }) =>
+			this.git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${file}`, `:${stage}:${file}`], { codes: [0, 1, 128] }))).join('\n');
+		const [second, third] = await Promise.all([against(2), against(3)]);
+		return session.kind === 'other' ? { mine: second, remote: third } : { mine: third, remote: second };
+	}
+
+	/** The text of a file in the merged project, with markers where it has conflicts. */
+	async previewText(file: string): Promise<string | undefined> {
+		const output = await this.git(['cat-file', 'blob', `${this.current().preview}:${file}`], { codes: [0, 128] });
+		return output.length || await this.has(file) ? textOf(output) : undefined;
+	}
+
+	private async has(file: string): Promise<boolean> {
+		return (await this.git(['ls-tree', '-z', '--name-only', this.current().preview, '--', `:(literal)${file}`], { codes: [0, 128] })).length > 0;
+	}
+
+	async previewFiles(): Promise<string[]> {
+		return splitZero(await this.git(['ls-tree', '-r', '-z', '--name-only', this.current().preview]));
+	}
+
+	async previewSearch(query: string, isRegex: boolean, isCaseSensitive: boolean, include: string | undefined): Promise<string> {
+		const { preview } = this.current();
+		const output = await this.git(['grep', '-n', '-I', '--no-color', ...(isCaseSensitive ? [] : ['-i']), isRegex ? '-E' : '-F', '-e', query, preview, ...(include ? ['--', `:(glob)${include}`] : [])], { codes: [0, 1] });
+		return output.toString('utf8').split('\n').map(line => line.startsWith(`${preview}:`) ? line.slice(preview.length + 1) : line).join('\n').trim();
+	}
+
+	async blobText(oid: string): Promise<string | undefined> {
+		if (!/^[0-9a-f]{40,64}$/.test(oid)) {
+			return undefined;
+		}
+		return textOf(await this.blob(oid));
+	}
+
+	// --- merging
+
+	/** Merges with what the user decided: one result for each file of the session, and for others that change as well. */
+	async apply(id: string, results: readonly MergeResult[]): Promise<MergeOutcome> {
+		const state = this.current();
+		if (state.session.id !== id) {
+			throw new MergeChangedError();
+		}
+		const byPath = new Map(results.map(result => [result.path, result]));
+		const missing = state.entries.find(entry => !entry.merged && !byPath.has(entry.path));
+		if (missing) {
+			throw new Error(`There is no decision about ${missing.path}.`);
+		}
+		const outcome = state.session.kind === 'remote' ? await this.applyRemote(state, byPath) : await this.applyWithin(state, byPath);
+		this.state = undefined;
+		return outcome;
+	}
+
+	private async applyRemote(state: State, results: ReadonlyMap<string, MergeResult>): Promise<MergeOutcome> {
+		const { entries, head, theirs, base, session, preview } = state;
+		const added = await this.addedIn(base, theirs);
+		if (await this.commit('HEAD') !== head || await this.treeOfFiles(added) !== state.mine) {
+			throw new MergeChangedError();
+		}
+		// Files that are not in git yet count only when something in them changes.
+		const tracked = new Set(splitZero(await this.git(['ls-tree', '-r', '-z', '--name-only', state.mine])));
+		const untracked = [...results.keys()].filter(file => !tracked.has(file) && !entries.some(entry => entry.path === file));
+		const mine = untracked.length ? await this.treeOfFiles([...added, ...untracked]) : state.mine;
+		for (const file of untracked) {
+			if (!isSame(await this.blobAt(mine, file), await this.blobAt(preview, file))) {
+				throw new MergeChangedError();
+			}
+		}
+		const updates = new Map<string, Blob | undefined>();
+		for (const entry of entries) {
+			entry.removes.forEach(file => updates.set(file, undefined));
+		}
+		for (const entry of entries) {
+			updates.set(entry.path, entry.merged ? entry.merged.blob : await this.resultOf(entry, results.get(entry.path)!));
+		}
+		for (const result of results.values()) {
+			if (isText(result) && !entries.some(entry => entry.path === result.path && !entry.merged)) {
+				const before = updates.has(result.path) ? updates.get(result.path) : await this.blobAt(mine, result.path);
+				if (!before) {
+					throw new MergeChangedError();
+				}
+				updates.set(result.path, { mode: before.mode, oid: await this.write(await this.withLineEnds(result.text, before)) });
+			}
+		}
+		const result = await this.changedTree(mine, updates);
+
+		const included: string[] = [];
+		let commit = theirs;
+		if (session.ahead) {
+			const tree = mine === await this.tree(head) ? result : await this.committedTree({ ...state, mine }, result, results, included);
+			const config = (await this.git(['config', '--type=bool', '--get', 'commit.gpgSign'], { codes: [0, 1] })).toString().trim();
+			commit = (await this.git(['commit-tree', ...(config === 'true' ? ['-S'] : []), '-p', head, '-p', theirs, '-m', `Merge remote-tracking branch '${session.upstream}' into ${session.branch}`, tree])).toString().trim();
+		}
+
+		// From here on the repository changes.
+		const fileChanges = await this.changes(mine, result, false);
+		const paths = [...new Set([...fileChanges, ...await this.changes(head, commit, false)].map(({ to }) => to))];
+		const undo: Undo = { before: head, after: commit, mine, result, paths, index: await this.indexEntries(paths) };
+		await this.saveUndo(undo);
+		try {
+			await this.setIndex(paths, await this.entriesOf(commit, paths));
+			await this.checkout(result, fileChanges);
+			await this.git(['update-ref', '-m', `merge ${session.upstream}`, 'HEAD', commit, head]);
+		} catch (error) {
+			await this.checkout(mine, await this.changes(result, mine, false)).catch(() => undefined);
+			await this.setIndex(paths, undo.index).catch(() => undefined);
+			await this.dropUndo();
+			throw error;
+		}
+		await this.git(['update-ref', 'ORIG_HEAD', head]).catch(() => undefined);
+		await this.refreshIndex();
+		return { commit: session.ahead ? commit : undefined, included };
+	}
+
+	/** What goes into the merge commit when there are uncommitted edits, which stay out of it. */
+	private async committedTree({ head, theirs, base, mine }: State, result: string, results: ReadonlyMap<string, MergeResult>, included: string[]): Promise<string> {
+		const updates = new Map<string, Blob | undefined>();
+		const entries = await this.mergeTrees(base, head, theirs);
+		entries.forEach(({ removes }) => removes.forEach(file => updates.set(file, undefined)));
+		for (const entry of entries) {
+			if (entry.merged) {
+				updates.set(entry.path, entry.merged.blob);
+				if (!results.has(entry.path)) {
+					continue;
+				}
+			}
+			const [merged, edited] = await Promise.all([this.blobAt(result, entry.path), this.blobAt(mine, entry.path)]);
+			if (isSame(edited, entry.mine)) {
+				updates.set(entry.path, merged);
+				continue;
+			}
+			// Takes the uncommitted edits out of the result again.
+			const clean = merged && edited && entry.mine && await this.withoutEdits(merged, edited, entry.mine);
+			if (clean) {
+				updates.set(entry.path, clean);
+			} else if (!entry.merged) {
+				updates.set(entry.path, merged ?? entry.remote);
+				included.push(entry.path);
+			}
+		}
+		// What the AI found in files that the remote did not change.
+		for (const result_ of results.values()) {
+			if (isText(result_) && !entries.some(entry => entry.path === result_.path)) {
+				const [merged, edited, committed] = await Promise.all([result, mine, head].map(tree => this.blobAt(tree, result_.path)));
+				const clean = merged && committed && (isSame(edited, committed) ? merged : edited && await this.withoutEdits(merged, edited, committed));
+				if (clean) {
+					updates.set(result_.path, clean);
+				}
+			}
+		}
+		return this.changedTree(head, updates);
+	}
+
+	private async withoutEdits(merged: Blob, edited: Blob, committed: Blob): Promise<Blob | undefined> {
+		if (![merged, edited, committed].every(isRegular)) {
+			return undefined;
+		}
+		const contents = await Promise.all([merged, edited, committed].map(({ oid }) => this.blob(oid)));
+		if (contents.some(content => textOf(content) === undefined)) {
+			return undefined;
+		}
+		const parts = parseConflicts(await this.mergeTexts(contents), markerSize);
+		return parts?.every(part => isText(part))
+			? { mode: committed.mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }
+			: undefined;
+	}
+
+	private async applyWithin(state: State, results: ReadonlyMap<string, MergeResult>): Promise<MergeOutcome> {
+		const { entries, head, mine, session } = state;
+		if (await this.commit('HEAD') !== head || await this.treeOfFiles([]) !== mine) {
+			throw new MergeChangedError();
+		}
+		const paths = [...new Set([...entries.map(entry => entry.path), ...results.keys()])];
+		const contents = await inParallel(paths, async file => {
+			const result = results.get(file);
+			const before = await fs.readFile(path.join(this.root, file)).catch(() => undefined);
+			if (!result || isText(result)) {
+				return { file, before, after: result ? Buffer.from(toLineEnds(result.text, before?.toString('utf8') ?? '')) : before };
+			}
+			const blob = entries.find(entry => entry.path === file)?.[result.side];
+			return { file, before, blob, isSide: true };
+		});
+		const raw = await inParallel(contents, async ({ file, before }) => ({ path: file, oid: before && await this.write(before) }));
+		const mergeState = session.kind !== 'merge' ? [] : (await Promise.all(mergeStateFiles.map(async name => ({ name, text: await fs.readFile(path.join(this.gitDir, name), 'utf8').catch(() => undefined) }))))
+			.flatMap(({ name, text }) => text === undefined ? [] : [{ name, text }]);
+		const index = await this.indexEntries(paths);
+		const saveUndo = async () => this.saveUndo({ before: head, after: await this.commit('HEAD'), mine, result: await this.treeOfFiles([]), paths, index, raw, mergeState });
+		await saveUndo();
+		// Of the other files only those without uncommitted edits go into the commit.
+		const added = (await inParallel(paths, async file => entries.some(entry => entry.path === file)
+			|| index.includes(`\t${file}\0`) && (await this.git(['diff', '--name-only', '--', `:(literal)${file}`])).length === 0 ? [`:(literal)${file}`] : [])).flat();
+		for (const content of contents) {
+			const file = path.join(this.root, content.file);
+			if (!content.isSide) {
+				if (content.after && !content.before?.equals(content.after)) {
+					await fs.writeFile(file, content.after);
+				}
+			} else if (content.blob) {
+				await this.setIndex([content.file], `${content.blob.mode} ${content.blob.oid} 0\t${content.file}\0`);
+				await this.git(['checkout-index', '-f', '-z', '--stdin'], { input: `${content.file}\0` });
+			} else {
+				await fs.rm(file, { force: true });
+			}
+		}
+		await this.git(['add', '-A', '--', ...added]);
+		let commitError: string | undefined;
+		if (session.kind === 'stash') {
+			// The edits were not committed before either.
+			await this.git(['reset', '-q', '--', ...added], { codes: [0, 1] });
+		} else if (session.kind === 'merge') {
+			await this.git(['commit', '--no-edit', '-q'], { env: { GIT_EDITOR: 'true' } }).catch(error => commitError = error.stderr || error.message);
+		}
+		await saveUndo();
+		const after = await this.commit('HEAD');
+		return { commit: after === head ? undefined : after, included: [], commitError };
+	}
+
+	private async resultOf(entry: Entry, result: MergeResult): Promise<Blob | undefined> {
+		if (!isText(result)) {
+			return entry[result.side];
+		}
+		const before = entry.mine ?? entry.remote!;
+		return { mode: entry.mode ?? before.mode, oid: await this.write(await this.withLineEnds(result.text, before)) };
+	}
+
+	private async withLineEnds(text: string, like: Blob): Promise<string> {
+		return toLineEnds(text, (await this.blob(like.oid)).toString('utf8'));
+	}
+
+	// --- going back
+
+	private get undoFile(): string {
+		return path.join(this.gitDir, 'nazar-merge-undo.json');
+	}
+
+	private async saveUndo(undo: Undo): Promise<void> {
+		await fs.writeFile(this.undoFile, JSON.stringify(undo), { mode: 0o600 });
+	}
+
+	private async dropUndo(): Promise<void> {
+		await fs.rm(this.undoFile, { force: true });
+	}
+
+	private async readUndo(): Promise<Undo | undefined> {
+		try {
+			return JSON.parse(await fs.readFile(this.undoFile, 'utf8'));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Makes the branch and the files what they were before the last merge. Later edits in other files stay. */
+	async undo(): Promise<void> {
+		const undo = await this.readUndo();
+		if (!undo || await this.commit('HEAD') !== undo.after) {
+			throw new MergeChangedError();
+		}
+		const paths = new Set(undo.paths);
+		const now = await this.treeOfFiles(undo.paths);
+		if ((await this.changes(undo.result, now, false)).some(({ to }) => paths.has(to))) {
+			throw new MergeChangedError();
+		}
+		if (undo.raw) {
+			for (const { path: file, oid } of undo.raw) {
+				if (oid) {
+					await fs.mkdir(path.dirname(path.join(this.root, file)), { recursive: true });
+					await fs.writeFile(path.join(this.root, file), await this.blob(oid));
+				} else {
+					await fs.rm(path.join(this.root, file), { force: true });
+				}
+			}
+		} else {
+			await this.checkout(undo.mine, await this.changes(undo.result, undo.mine, false));
+		}
+		await this.git(['update-ref', '-m', 'undo merge', 'HEAD', undo.before, undo.after]);
+		await this.setIndex(undo.paths, undo.index);
+		for (const { name, text } of undo.mergeState ?? []) {
+			await fs.writeFile(path.join(this.gitDir, name), text);
+		}
+		await this.refreshIndex();
+		await this.dropUndo();
+	}
+
+	// --- git
+
+	private current(): State {
+		if (!this.state) {
+			throw new MergeChangedError();
+		}
+		return this.state;
+	}
+
+	private async commit(name: string): Promise<string> {
+		return (await this.git(['rev-parse', '--verify', '-q', `${name}^{commit}`])).toString().trim();
+	}
+
+	private async tree(commit: string): Promise<string> {
+		return (await this.git(['rev-parse', '--verify', '-q', `${commit}^{tree}`])).toString().trim();
+	}
+
+	private blob(oid: string): Promise<Buffer> {
+		return this.git(['cat-file', 'blob', oid]);
+	}
+
+	private async write(content: string | Buffer): Promise<string> {
+		return (await this.git(['hash-object', '-w', '--stdin'], { input: content })).toString().trim();
+	}
+
+	private async entriesOf(tree: string, paths: readonly string[]): Promise<string> {
+		const wanted = new Set(paths);
+		return splitZero(await this.git(['ls-tree', '-r', '-z', tree])).flatMap(line => {
+			const { mode, oid, file } = /^(?<mode>\d+) \w+ (?<oid>\w+)\t(?<file>[^]+)$/.exec(line)!.groups!;
+			return wanted.has(file) ? [`${mode} ${oid} 0\t${file}\0`] : [];
+		}).join('');
+	}
+
+	private async blobAt(tree: string, file: string): Promise<Blob | undefined> {
+		const match = /^(?<mode>\d+) blob (?<oid>\w+)\t/.exec((await this.git(['ls-tree', '-z', tree, '--', `:(literal)${file}`])).toString('utf8'));
+		return match ? { mode: match.groups!.mode, oid: match.groups!.oid } : undefined;
+	}
+
+	private async changes(from: string, to: string, withRenames: boolean): Promise<Change[]> {
+		const fields = (await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', withRenames ? '-M' : '--no-renames', from, to])).toString('utf8').split('\0');
+		const changes: Change[] = [];
+		for (let index = 0; index + 1 < fields.length;) {
+			const [oldMode, newMode, oldOid, newOid, status] = fields[index++].slice(1).split(' ');
+			const first = fields[index++];
+			changes.push({
+				status: status[0],
+				before: status === 'A' ? undefined : { mode: oldMode, oid: oldOid },
+				after: status === 'D' ? undefined : { mode: newMode, oid: newOid },
+				from: first,
+				to: status[0] === 'R' ? fields[index++] : first,
+			});
+		}
+		return changes;
+	}
+
+	private async addedIn(base: string, theirs: string): Promise<string[]> {
+		return (await this.changes(base, theirs, false)).filter(({ status }) => status === 'A').map(({ to }) => to);
+	}
+
+	private async withIndex<T>(run: (env: Record<string, string>, file: string) => Promise<T>): Promise<T> {
+		const folder = await fs.mkdtemp(path.join(this.gitDir, 'nazar-merge-'));
+		try {
+			const file = path.join(folder, 'index');
+			return await run({ GIT_INDEX_FILE: file }, file);
+		} finally {
+			await fs.rm(folder, { recursive: true, force: true });
+		}
+	}
+
+	/** The tracked files as they are on disk, and those of `others` that are there too. */
+	private treeOfFiles(others: readonly string[], withUntracked = false): Promise<string> {
+		return this.withIndex(async (env, file) => {
+			const index = path.join(this.gitDir, 'index');
+			const stat = await fs.stat(index).catch(() => undefined);
+			if (stat) {
+				await fs.copyFile(index, file);
+				// Git looks closer at files that are not older than the index.
+				await fs.utimes(file, stat.atime, stat.mtime);
+			}
+			await this.git(['add', '-u', '--', ':/'], { env });
+			const extra = (await inParallel(others, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() || stat.isSymbolicLink(), () => false) ? [other] : [])).flat();
+			if (withUntracked) {
+				const untracked = splitZero(await this.git(['ls-files', '--others', '--exclude-standard', '-z'])).slice(0, maxUntrackedFiles);
+				extra.push(...(await inParallel(untracked, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() && stat.size <= maxUntrackedSize, () => false) ? [other] : [])).flat());
+			}
+			if (extra.length) {
+				await this.git(['update-index', '--add', '-z', '--stdin'], { env, input: extra.map(other => `${other}\0`).join('') });
+			}
+			return (await this.git(['write-tree'], { env })).toString().trim();
+		});
+	}
+
+	private changedTree(tree: string, updates: ReadonlyMap<string, Blob | undefined>): Promise<string> {
+		return this.withIndex(async env => {
+			await this.git(['read-tree', tree], { env });
+			// First what goes away: a folder can take the place of a file.
+			const lines = [...updates].sort(([, a], [, b]) => Number(!!a) - Number(!!b)).map(([file, blob]) => blob ? `${blob.mode} ${blob.oid} 0\t${file}\0` : `0 ${nullOid}\t${file}\0`);
+			if (lines.length) {
+				await this.git(['update-index', '-z', '--index-info'], { env, input: lines.join('') });
+			}
+			return (await this.git(['write-tree'], { env })).toString().trim();
+		});
+	}
+
+	private async previewOf(mine: string, entries: readonly Entry[]): Promise<string> {
+		const updates = new Map<string, Blob | undefined>();
+		for (const entry of entries) {
+			entry.removes.forEach(file => updates.set(file, undefined));
+			if (entry.merged) {
+				updates.set(entry.path, entry.merged.blob);
+			} else if (entry.parts) {
+				const text = entry.parts.map(part => isText(part) ? part.text : `<<<<<<< mine\n${part.mine}=======\n${part.remote}>>>>>>> remote\n`).join('');
+				updates.set(entry.path, { mode: entry.mode!, oid: await this.write(text) });
+			}
+		}
+		const withUntracked = await this.treeOfFiles([], true);
+		// The files of `mine` are in it as well, except for those that are ignored here and new there.
+		const added = (await this.changes(withUntracked, mine, false)).filter(({ status }) => status === 'A');
+		return this.changedTree(withUntracked, new Map([...added.map(({ to, after }): [string, Blob | undefined] => [to, after]), ...updates]));
+	}
+
+	private async indexEntries(paths: readonly string[]): Promise<string> {
+		const wanted = new Set(paths);
+		return splitZero(await this.git(['ls-files', '-s', '-z'])).filter(line => wanted.has(line.slice(line.indexOf('\t') + 1))).map(line => `${line}\0`).join('');
+	}
+
+	private async setIndex(paths: readonly string[], entries: string): Promise<void> {
+		if (paths.length) {
+			await this.git(['update-index', '-z', '--index-info'], { input: paths.map(file => `0 ${nullOid}\t${file}\0`).join('') + entries });
+		}
+	}
+
+	private async refreshIndex(): Promise<void> {
+		await this.git(['update-index', '-q', '--refresh'], { codes: [0, 1] }).catch(() => undefined);
+	}
+
+	/** Brings the files of `changes` on disk to what they are in `tree`. */
+	private async checkout(tree: string, changes: readonly Change[]): Promise<void> {
+		// The folder of a submodule stays as it is, as git leaves it.
+		for (const { to } of changes.filter(({ before, after }) => !after && before?.mode !== '160000')) {
+			await fs.rm(path.join(this.root, to), { force: true });
+			for (let folder = path.dirname(to); folder !== '.'; folder = path.dirname(folder)) {
+				if (!await fs.rmdir(path.join(this.root, folder)).then(() => true, () => false)) {
+					break;
+				}
+			}
+		}
+		const present = changes.filter(({ after }) => after && after.mode !== '160000').map(({ to }) => `${to}\0`).join('');
+		if (present) {
+			await this.withIndex(async env => {
+				await this.git(['read-tree', tree], { env });
+				await this.git(['checkout-index', '-f', '-z', '--stdin'], { env, input: present });
+			});
+		}
+	}
+}
+
+/** `text` with Windows line ends when `like` has only those. */
+function toLineEnds(text: string, like: string): string {
+	const windows = like.split('\r\n').length;
+	return windows > 1 && windows === like.split('\n').length ? text.replace(/\r?\n/g, '\r\n') : text;
+}
+
+function describe(entries: readonly Entry[]): Pick<MergeSession, 'files' | 'merged'> {
+	return {
+		files: entries.filter(({ merged }) => !merged).map(({ path, parts, mine, remote }) => ({ path, parts, hasMine: !!mine, hasRemote: !!remote })),
+		merged: entries.flatMap(({ path, merged, mine }) => merged ? [{
+			path,
+			change: !merged.blob ? 'deleted' as const : mine ? 'modified' as const : 'added' as const,
+			isMixed: merged.isMixed,
+			before: mine?.oid,
+			after: merged.blob?.oid,
+		}] : []),
+	};
+}

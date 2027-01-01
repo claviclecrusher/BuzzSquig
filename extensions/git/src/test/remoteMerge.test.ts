@@ -1,0 +1,246 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import 'mocha';
+import * as assert from 'assert';
+import * as cp from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { MergeChangedError, MergeFile, MergePart, MergeResult, parseConflicts, RemoteMerge, RunGit } from '../remoteMerge';
+
+suite('git remote merge', () => {
+
+	const isText = (part: MergePart): part is Extract<MergePart, { readonly text: string }> => (part as { text?: string }).text !== undefined;
+
+	let folder: string;
+	let here: string;
+	let other: string;
+
+	function git(cwd: string, ...args: string[]): string {
+		return cp.execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+	}
+
+	const write = (root: string, files: Record<string, string | undefined>) => Object.entries(files).forEach(([file, text]) => {
+		const target = path.join(root, file);
+		if (text === undefined) {
+			fs.rmSync(target);
+		} else {
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, text);
+		}
+	});
+	const read = (file: string) => fs.existsSync(path.join(here, file)) ? fs.readFileSync(path.join(here, file), 'utf8') : undefined;
+	const commit = (root: string, files: Record<string, string | undefined>) => {
+		write(root, files);
+		git(root, 'add', '-A');
+		git(root, 'commit', '-qm', 'change');
+	};
+	const status = () => git(here, 'status', '--porcelain');
+	const config = (root: string) => Object.entries({ 'user.name': 'a', 'user.email': 'a@a', 'core.autocrlf': 'false', 'commit.gpgsign': 'false' }).forEach(([key, value]) => git(root, 'config', key, value));
+
+	/** The remote has `remote` after `base`, and here it was fetched. */
+	function prepare(base: Record<string, string>, remote: Record<string, string | undefined>): void {
+		commit(other, base);
+		git(other, 'push', '-q', 'origin', 'HEAD:main');
+		git(here, 'fetch', '-q');
+		git(here, 'checkout', '-q', '-B', 'main', 'origin/main');
+		commit(other, remote);
+		git(other, 'push', '-q', 'origin', 'HEAD:main');
+		git(here, 'fetch', '-q');
+	}
+
+	const run: RunGit = (args, options) => new Promise((resolve, reject) => {
+		const { input, env, codes = [0] } = options ?? {};
+		const child = cp.spawn('git', args, { cwd: here, env: { ...process.env, ...env } });
+		const output: Buffer[] = [];
+		let problem = '';
+		child.stdout.on('data', data => output.push(data));
+		child.stderr.on('data', data => problem += data);
+		child.stdin.on('error', () => { });
+		child.stdin.end(input ?? '');
+		child.on('close', code => codes.includes(code!) ? resolve(Buffer.concat(output)) : reject(Object.assign(new Error(`git ${args.join(' ')}: ${problem}`), { stderr: problem })));
+	});
+	const merge = () => new RemoteMerge(here, path.join(here, '.git'), run);
+
+	/** Takes `choose` for every conflict. */
+	const resolve = (files: readonly MergeFile[], choose: (part: { mine: string; remote: string }) => string): MergeResult[] =>
+		files.map(({ path, parts }) => ({ path, text: parts!.map(part => isText(part) ? part.text : choose(part)).join('') }));
+	const both = ({ mine, remote }: { mine: string; remote: string }) => mine + remote;
+
+	setup(() => {
+		folder = fs.mkdtempSync(path.join(os.tmpdir(), 'git-remote-merge-'));
+		[here, other] = ['here', 'other'].map(name => path.join(folder, name));
+		git(folder, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+		for (const root of [here, other]) {
+			git(folder, 'init', '-q', '-b', 'main', root);
+			config(root);
+			git(root, 'remote', 'add', 'origin', path.join(folder, 'origin.git'));
+		}
+	});
+
+	teardown(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+	test('finds conflict markers', () => {
+		assert.deepStrictEqual(parseConflicts('a\n<<<<<<< x\nsame\nb\n||||||| y\nz\n=======\nsame\nc\n>>>>>>> w\nd', 7), [{ text: 'a\nsame\n' }, { mine: 'b\n', base: 'z\n', remote: 'c\n' }, { text: 'd' }]);
+		assert.strictEqual(parseConflicts('<<<<<<< x\nb\n', 7), undefined);
+		assert.deepStrictEqual(parseConflicts('title\n=======\n', 7), [{ text: 'title\n=======\n' }]);
+	});
+
+	test('uncommitted edits: nothing changes before, they stay uncommitted after, and undo', async () => {
+		prepare({ 'a.py': '1\n2\n3\n', 'b.py': 'b\n', 'c.py': 'c\n' }, { 'a.py': '1\nremote\n3\n', 'b.py': 'b2\n', 'new/d.py': 'd\n', 'c.py': undefined });
+		write(here, { 'a.py': '1\nmine\n3\n', 'e.py': 'e\n', 'staged.py': 's\n' });
+		git(here, 'add', 'staged.py');
+		const [head, before] = [git(here, 'rev-parse', 'HEAD'), status()];
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.deepStrictEqual(session.files, [{ path: 'a.py', hasMine: true, hasRemote: true, parts: [{ text: '1\n' }, { mine: 'mine\n', base: '2\n', remote: 'remote\n' }, { text: '3\n' }] }]);
+		assert.deepStrictEqual(session.merged.map(({ path, change }) => [path, change]), [['b.py', 'modified'], ['c.py', 'deleted'], ['new/d.py', 'added']]);
+		assert.deepStrictEqual([session.ahead, session.behind, session.hasUncommitted], [0, 1, true]);
+		assert.ok((await merging.previewFiles()).includes('e.py'));
+		assert.strictEqual(await merging.previewSearch('REMOTE', false, false, undefined), 'a.py:5:remote\na.py:6:>>>>>>> remote');
+		assert.deepStrictEqual([status(), read('a.py'), read('b.py')], [before, '1\nmine\n3\n', 'b\n']);
+
+		const outcome = await merging.apply(session.id, resolve(session.files, both));
+		assert.deepStrictEqual(outcome, { commit: undefined, included: [] });
+		assert.deepStrictEqual([read('a.py'), read('b.py'), read('c.py'), read('new/d.py')], ['1\nmine\nremote\n3\n', 'b2\n', undefined, 'd\n']);
+		assert.strictEqual(git(here, 'rev-parse', 'HEAD'), git(here, 'rev-parse', 'origin/main'));
+		assert.strictEqual(status(), ' M a.py\nA  staged.py\n?? e.py\n');
+
+		await merging.undo();
+		assert.deepStrictEqual([git(here, 'rev-parse', 'HEAD'), status(), read('a.py'), read('b.py'), read('c.py'), read('new/d.py')], [head, before, '1\nmine\n3\n', 'b\n', 'c\n', undefined]);
+		assert.strictEqual(fs.existsSync(path.join(here, 'new')), false);
+	});
+
+	test('commits on both sides: a merge commit, without the uncommitted edits', async () => {
+		prepare({ 'a.py': '1\n2\n3\n4\n5\n6\n7\n8\n9\n', 'b.py': 'b\n' }, { 'a.py': '1\nremote\n3\n4\n5\n6\n7\n8\n9\n', 'r.py': 'r\n' });
+		commit(here, { 'a.py': '1\nmine\n3\n4\n5\n6\n7\n8\n9\n' });
+		write(here, { 'a.py': '1\nmine\n3\n4\n5\n6\n7\n8\nedited\n', 'b.py': 'edited\n' });
+		const head = git(here, 'rev-parse', 'HEAD').trim();
+		const merging = merge();
+		const session = (await merging.start())!;
+		const outcome = await merging.apply(session.id, resolve(session.files, both));
+		assert.deepStrictEqual(outcome.included, []);
+		assert.strictEqual(git(here, 'show', 'HEAD:a.py'), '1\nmine\nremote\n3\n4\n5\n6\n7\n8\n9\n');
+		assert.strictEqual(git(here, 'show', 'HEAD:b.py'), 'b\n');
+		assert.strictEqual(read('a.py'), '1\nmine\nremote\n3\n4\n5\n6\n7\n8\nedited\n');
+		assert.strictEqual(git(here, 'log', '-1', '--format=%P|%s').trim(), `${head} ${git(here, 'rev-parse', 'origin/main').trim()}|Merge remote-tracking branch 'origin/main' into main`);
+		assert.strictEqual(status(), ' M a.py\n M b.py\n');
+		await merging.undo();
+		assert.deepStrictEqual([git(here, 'rev-parse', 'HEAD').trim(), read('a.py'), read('r.py'), status()], [head, '1\nmine\n3\n4\n5\n6\n7\n8\nedited\n', undefined, ' M a.py\n M b.py\n']);
+	});
+
+	test('changes that an edit cannot be told apart from are named', async () => {
+		prepare({ 'a.py': '1\n2\n3\n' }, { 'a.py': '1\nremote\n3\n' });
+		commit(here, { 'a.py': '1\nmine\n3\n' });
+		write(here, { 'a.py': '1\nmine, edited\n3\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		const outcome = await merging.apply(session.id, resolve(session.files, () => 'all\n'));
+		assert.deepStrictEqual([outcome.included, read('a.py'), status()], [['a.py'], '1\nall\n3\n', '']);
+	});
+
+	test('a fix in a file that the remote did not change', async () => {
+		prepare({ 'a.py': 'a\n', 'm.py': 'm\n' }, { 'a.py': 'remote\n' });
+		commit(here, { 'a.py': 'mine\n', 'use.py': 'old()\n' });
+		write(here, { 'mine.py': 'old()\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.strictEqual(await merging.previewText('mine.py'), 'old()\n');
+		await merging.apply(session.id, [...resolve(session.files, both), { path: 'use.py', text: 'new()\n' }]);
+		assert.deepStrictEqual([read('use.py'), git(here, 'show', 'HEAD:use.py'), status()], ['new()\n', 'new()\n', '?? mine.py\n']);
+	});
+
+	test('a fix in an untracked file, and undo', async () => {
+		prepare({ 'a.py': 'a\n' }, { 'a.py': 'remote\n' });
+		commit(here, { 'a.py': 'mine\n' });
+		write(here, { 'mine.py': 'old()\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		await merging.apply(session.id, [...resolve(session.files, both), { path: 'mine.py', text: 'new()\n' }]);
+		assert.deepStrictEqual([read('mine.py'), status()], ['new()\n', '?? mine.py\n']);
+		await merging.undo();
+		assert.deepStrictEqual([read('mine.py'), status()], ['old()\n', '?? mine.py\n']);
+	});
+
+	test('renamed, deleted, added twice and binary files', async () => {
+		const long = Array.from({ length: 30 }, (_, index) => `line ${index}\n`).join('');
+		prepare({ 'old.py': long, 'gone.py': 'g\n', 'kept.py': 'k\n', 'b.bin': 'x\0' }, { 'old.py': undefined, 'new.py': long.replace('line 3\n', 'remote 3\n'), 'gone.py': undefined, 'kept.py': 'k2\n', 'twice.py': 'remote\n', 'b.bin': 'y\0' });
+		write(here, { 'old.py': long.replace('line 20\n', 'mine 20\n'), 'gone.py': 'g mine\n', 'kept.py': undefined, 'twice.py': 'mine\n', 'b.bin': 'z\0' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.deepStrictEqual(session.files.map(({ path, parts, hasMine, hasRemote }) => [path, parts?.length, hasMine, hasRemote]), [['b.bin', undefined, true, true], ['gone.py', undefined, true, false], ['kept.py', undefined, false, true], ['twice.py', 1, true, true]]);
+		await merging.apply(session.id, [
+			{ path: 'b.bin', side: 'remote' }, { path: 'gone.py', side: 'mine' }, { path: 'kept.py', side: 'mine' }, { path: 'twice.py', text: 'both\n' },
+		]);
+		assert.deepStrictEqual([read('old.py'), read('new.py'), read('b.bin'), read('gone.py'), read('kept.py'), read('twice.py')],
+			[undefined, long.replace('line 3\n', 'remote 3\n').replace('line 20\n', 'mine 20\n'), 'y\0', 'g mine\n', undefined, 'both\n']);
+		await merging.undo();
+		assert.deepStrictEqual([read('old.py'), read('new.py'), read('b.bin'), read('twice.py')], [long.replace('line 20\n', 'mine 20\n'), undefined, 'z\0', 'mine\n']);
+	});
+
+	test('refuses when something changed in between, and keeps Windows line ends', async () => {
+		prepare({ 'a.py': '1\r\n2\r\n3\r\n' }, { 'a.py': '1\r\nremote\r\n3\r\n' });
+		write(here, { 'a.py': '1\r\nmine\r\n3\r\n' });
+		const merging = merge();
+		let session = (await merging.start())!;
+		write(here, { 'a.py': '1\r\nmine 2\r\n3\r\n' });
+		await assert.rejects(merging.apply(session.id, resolve(session.files, both)), MergeChangedError);
+		assert.strictEqual(read('a.py'), '1\r\nmine 2\r\n3\r\n');
+		session = (await merging.start())!;
+		await merging.apply(session.id, resolve(session.files, () => 'x\ny\n'));
+		assert.strictEqual(read('a.py'), '1\r\nx\r\ny\r\n3\r\n');
+		write(here, { 'a.py': 'later\n' });
+		await assert.rejects(merging.undo(), MergeChangedError);
+		assert.strictEqual(read('a.py'), 'later\n');
+	});
+
+	test('a merge that git left in the middle, partly solved by hand, and undo', async () => {
+		prepare({ 'a.py': '1\n2\n3\n4\n5\n5\n5\n6\n7\n', 'b.py': 'b\n' }, { 'a.py': '1\nremote\n3\n4\n5\n5\n5\nremote\n7\n', 'b.py': 'b remote\n' });
+		commit(here, { 'a.py': '1\nmine\n3\n4\n5\n5\n5\nmine\n7\n', 'b.py': 'b mine\n' });
+		assert.throws(() => git(here, 'merge', 'origin/main'));
+		const byHand = read('a.py')!.replace(/<<<<<<<[^]*?>>>>>>>.*\n/, 'by hand\n');
+		write(here, { 'a.py': byHand });
+		const before = status();
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.deepStrictEqual([session.kind, session.files.map(({ path, parts }) => [path, parts!.length])], ['merge', [['a.py', 3], ['b.py', 1]]]);
+		const outcome = await merging.apply(session.id, resolve(session.files, both));
+		assert.ok(outcome.commit);
+		assert.deepStrictEqual([read('a.py'), status(), git(here, 'log', '-1', '--format=%P').trim().split(' ').length], ['1\nby hand\n3\n4\n5\n5\n5\nmine\nremote\n7\n', '', 2]);
+		await merging.undo();
+		assert.deepStrictEqual([read('a.py'), status(), fs.existsSync(path.join(here, '.git/MERGE_HEAD'))], [byHand, before, true]);
+	});
+
+	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
+		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
+		write(here, { 'a.py': 'mine\n' });
+		git(here, 'stash', '-q');
+		git(here, 'merge', '-q', 'origin/main');
+		assert.throws(() => git(here, 'stash', 'pop'));
+		const merging = merge();
+		let session = (await merging.start())!;
+		assert.deepStrictEqual([session.kind, session.files[0].parts], ['stash', [{ mine: 'mine\n', base: undefined, remote: 'remote\n' }]]);
+		assert.ok((await merging.diffs()).mine.includes('+mine'));
+		await merging.apply(session.id, resolve(session.files, both));
+		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', ' M a.py\n']);
+
+		git(here, 'checkout', '-q', '-f', '-B', 'main', 'origin/main~1');
+		git(here, 'branch', '-q', '-u', 'origin/main');
+		commit(here, { 'a.py': 'mine\n' });
+		assert.throws(() => git(here, 'rebase', 'origin/main'));
+		session = (await merging.start())!;
+		assert.deepStrictEqual([session.kind, session.files[0].parts!.map(part => isText(part) ? part.text : [part.mine, part.remote])], ['rebase', [['mine\n', 'remote\n']]]);
+		await merging.apply(session.id, resolve(session.files, both));
+		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', 'M  a.py\n']);
+	});
+
+	test('files of the remote, and nothing to merge', async () => {
+		prepare({ 'a.py': 'a\n', 'b.py': 'b\n' }, { 'a.py': 'remote\n' });
+		assert.deepStrictEqual([...await RemoteMerge.incomingFiles(run, 'HEAD', 'origin/main')], ['a.py']);
+		git(here, 'reset', '-q', '--hard', 'origin/main');
+		assert.strictEqual(await merge().start(), undefined);
+	});
+});
