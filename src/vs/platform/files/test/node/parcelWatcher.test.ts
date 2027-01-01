@@ -1017,6 +1017,19 @@ suite.skip('File Watcher (parcel)', function () {
 		}
 	}
 
+	test('a replaced folder is watched again', async () => {
+		const folderPath = join(testDir, 'deep');
+		await watcher.watch([{ path: folderPath, excludes: [], recursive: true }]);
+
+		const addedFuture = awaitEvent(watcher, folderPath, FileChangeType.ADDED);
+		await promises.rename(folderPath, join(testDir, 'old'));
+		await promises.mkdir(folderPath);
+		await addedFuture;
+		await timeout(500); // until it is watched again
+
+		await basicCrudTest(join(folderPath, 'newFile.txt'));
+	});
+
 	test('watch request reuses another recursive watcher even when requests are coming in at the same time', async function () {
 		const folderPath1 = join(testDir, 'deep', 'not-existing1');
 		const folderPath2 = join(testDir, 'deep', 'not-existing2');

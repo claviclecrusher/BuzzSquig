@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { DeferredPromise, ThrottledDelayer } from '../../../../base/common/async.js';
 import { hash } from '../../../../base/common/hash.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { Promises } from '../../../../base/node/pfs.js';
 
 interface ISuspendedWatchRequest {
 	readonly id: number;
@@ -174,7 +175,7 @@ export abstract class BaseWatcher extends Disposable implements IWatcher {
 			}
 
 			if (error) {
-				this.monitorSuspendedWatchRequest(request, disposables);
+				this.onMonitoringFailed(request, disposables);
 			} else if (change?.type === FileChangeType.ADDED) {
 				this.onMonitoredPathAdded(request);
 			}
@@ -187,6 +188,22 @@ export abstract class BaseWatcher extends Disposable implements IWatcher {
 		}
 
 		return false;
+	}
+
+	private async onMonitoringFailed(request: ISuspendedWatchRequest, disposables: DisposableStore): Promise<void> {
+
+		// The folder around the path can have been replaced, and
+		// the path be back before anything else looks for it
+		const exists = await Promises.exists(request.path);
+		if (disposables.isDisposed) {
+			return;
+		}
+
+		if (exists) {
+			this.onMonitoredPathAdded(request);
+		} else {
+			this.monitorSuspendedWatchRequest(request, disposables);
+		}
 	}
 
 	private doMonitorWithNodeJS(request: ISuspendedWatchRequest, disposables: DisposableStore): void {
