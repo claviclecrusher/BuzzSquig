@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Server installation script
 
+# What login files can set: to end at the first error or unknown variable, and not to overwrite files
+set +euC
+echo "%%SCRIPT_ID%%: running"
+
 %%SEND_ENV_VAR_LINES%%
 
 TMP_DIR="${XDG_RUNTIME_DIR:-"/tmp"}"

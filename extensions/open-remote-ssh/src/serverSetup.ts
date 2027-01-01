@@ -369,13 +369,19 @@ async function runInstallScript(
         const base64Script = Buffer.from(installServerScript).toString('base64').replace(/.{900}/g, '$& ');
         let transfer: Promise<void> | undefined;
         let transferError: Error | undefined;
-        const output = await conn.execPartial(`echo ${base64Script} | tr -d ' ' | base64 -d | bash -l`, (stdout: string) => {
+        const run = (shell: string) => conn.execPartial(`echo ${base64Script} | tr -d ' ' | base64 -d | ${shell}`, (stdout: string) => {
             const request = transfer ? undefined : parseLocalDownloadMarker(stdout, installOptions.id);
             if (request) {
                 transfer = transferServer(conn, installOptions, request, logger, onProgress).catch(e => { transferError = e; });
             }
             return stdout.includes(`${installOptions.id}: end`);
         });
+        let output = await run('bash -l');
+        if (!output.stdout.includes(`${installOptions.id}: running`)) {
+            // A login file can end bash, or replace it with a shell that does not understand the script, such as `exec fish`
+            logger.info('The login files of the host did not let the install script run. Trying again without them.', withoutValues(output.stderr.trim(), installOptions.sendEnvVars));
+            output = await run('bash');
+        }
         if (transferError) {
             if (/\b404\b/.test(transferError.message)) {
                 throw new ServerInstallError(describeMissingServer(installOptions));

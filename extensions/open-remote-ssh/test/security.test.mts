@@ -73,7 +73,7 @@ test('the variables of SendEnv arrive as they are', { skip: process.platform !==
 	});
 	const start = script.slice(0, script.indexOf('TMP_DIR='));
 	const names = Object.keys(sendEnvVars);
-	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(0, -1), Object.values(sendEnvVars));
+	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(1, -1), Object.values(sendEnvVars));
 });
 
 test('a folder for the server can have a space in its name, and the server that runs there is found again', { skip: process.platform !== 'linux' }, async () => {
