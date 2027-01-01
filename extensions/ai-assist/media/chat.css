@@ -366,12 +366,15 @@ button.pending-file {
 }
 
 .pending-file .name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
 .pending-file .folder {
 	color: var(--vscode-descriptionForeground);
-	flex: 1;
+	flex: 1 9999;
 	font-size: 0.9em;
 	min-width: 0;
 	overflow: hidden;
@@ -514,6 +517,7 @@ button.primary:hover {
 	align-items: center;
 	color: var(--vscode-descriptionForeground);
 	display: flex;
+	flex-wrap: wrap;
 	font-size: 0.9em;
 	margin: 4px 0 -6px 4px;
 }
@@ -655,7 +659,7 @@ select option {
 
 .usage {
 	color: var(--vscode-descriptionForeground);
-	flex: 1;
+	flex: 1 0 auto;
 	font-size: 0.85em;
 	overflow: hidden;
 	padding: 0 6px;
