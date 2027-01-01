@@ -18,11 +18,21 @@ export class SymbolPlaces extends Disposable {
 
 	private _symbols: readonly ISymbolEntry[] = [];
 	private _decorations: readonly string[] = [];
+	/** Whether the text was edited since the last symbol map, which is about the file on the disk. */
+	private _isEdited = false;
 
 	constructor(private readonly _model: ITextModel, symbolMapService: ICoreSymbolMapService) {
 		super();
 		const symbols = derived(this, reader => symbolMapService.files.read(reader).get(_model.uri.toString()));
 		this._register(autorun(reader => this._set(symbols.read(reader) ?? [])));
+		// The map of a file that changed on the disk can come before its text, and is then on the old text.
+		this._register(_model.onDidChangeContent(({ detailedReasons }) => {
+			if (!detailedReasons.every(({ metadata }) => metadata.source === 'reloadFromDisk')) {
+				this._isEdited = true;
+			} else if (!this._isEdited) {
+				this._set(this._symbols);
+			}
+		}));
 		this._register(toDisposable(() => this._set([])));
 	}
 
@@ -32,6 +42,7 @@ export class SymbolPlaces extends Disposable {
 		}
 		const last = this._model.getLineCount();
 		this._symbols = symbols;
+		this._isEdited = false;
 		this._decorations = this._model.deltaDecorations([...this._decorations], symbols.map(symbol => {
 			const endLine = Math.min(symbol.endLine, last);
 			return { range: new Range(Math.min(symbol.startLine, last), 1, endLine, this._model.getLineMaxColumn(endLine)), options: symbolDecoration };
