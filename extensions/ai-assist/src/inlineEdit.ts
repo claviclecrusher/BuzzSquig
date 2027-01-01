@@ -192,7 +192,7 @@ export async function selectModel(settings: Settings, purpose: 'edit' | 'complet
 	const placeHolders = {
 		edit: vscode.l10n.t("Model for inline edits and commit messages"),
 		completion: vscode.l10n.t("Model for completion while typing. A small, fast one works best."),
-		summary: vscode.l10n.t("Model that writes a summary of each function. A small one is enough."),
+		summary: vscode.l10n.t("Model that writes the code summaries and recommends important code. A small one is enough."),
 	};
 	const picked = await vscode.window.showQuickPick(
 		choices.map(choice => ({ label: choice.label, description: choice.id === current ? vscode.l10n.t("current") : isRecommended(choice) ? vscode.l10n.t("recommended") : undefined, id: choice.id })),

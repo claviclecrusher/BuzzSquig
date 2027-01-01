@@ -180,6 +180,8 @@ export class Summarizer implements vscode.Disposable {
 		let missing = 0;
 		let saved = Date.now();
 		let failure: { readonly error: unknown } | undefined;
+		// One sentence for each function needs little thought.
+		const writer: ModelPick = { ...pick, effort: 'low' };
 		try {
 			await Promise.all(Array.from({ length: costsMoney(pick) ? parallelRequests : 1 }, async () => {
 				for (const request of queue) {
@@ -187,7 +189,7 @@ export class Summarizer implements vscode.Disposable {
 						return;
 					}
 					try {
-						const summaries = readSummaries(await complete(pick, summaryPrompt, summaryMessage(request.map(({ part }) => part)), token), request.length);
+						const summaries = readSummaries(await complete(writer, summaryPrompt, summaryMessage(request.map(({ part }) => part)), token), request.length);
 						request.forEach(({ part, store }, index) => summaries[index] ? store.add(part, summaries[index]) : missing++);
 					} catch (error) {
 						failure ??= { error };

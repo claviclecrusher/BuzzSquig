@@ -18,6 +18,7 @@ import { friendly, hasClaudeCredentials, listModels } from './model';
 import { Mode } from './modes';
 import { PendingEdits } from './pendingEdits';
 import { choosePlace } from './place';
+import { KnownCode, Recommender } from './recommender';
 import { whenTrusted } from './restricted';
 import { RuleChecker, RuleRequest } from './ruleCheck';
 import { openProjectRules } from './rules';
@@ -60,6 +61,7 @@ function start(context: vscode.ExtensionContext): void {
 	const summarizer = new Summarizer(settings, symbols);
 	const completion = new Completion(settings);
 	const ruleChecker = new RuleChecker(settings, tools, symbols, () => chat.isBusy);
+	const recommender = new Recommender(settings, tools, symbols);
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
@@ -82,6 +84,7 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
 		vscode.commands.registerCommand('_aiAssist.checkRules', (rules: readonly RuleRequest[], isAutomatic: boolean) => ruleChecker.run(rules, isAutomatic)),
 		vscode.commands.registerCommand('_aiAssist.stopRuleCheck', () => ruleChecker.stop()),
+		vscode.commands.registerCommand('_aiAssist.recommendImportantCode', (known: readonly KnownCode[]) => recommender.run(known)),
 		vscode.commands.registerCommand('_aiAssist.answerQuestion', (answer: string) => chat.answerQuestion(answer)),
 		vscode.commands.registerCommand('_aiAssist.isAsking', () => chat.isAsking),
 		vscode.commands.registerCommand('_aiAssist.continue', () => chat.continue()),
