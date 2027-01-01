@@ -5,7 +5,7 @@
 
 import { createHash } from 'crypto';
 
-// The summaries of the functions and classes of one folder, by the hash of their code: an unchanged function keeps
+// The summaries of the files, functions and classes of one folder, by the hash of their code: an unchanged function keeps
 // its summary, also in another file or after a branch was changed and changed back.
 
 export interface Part {
@@ -14,6 +14,8 @@ export interface Part {
 	readonly kind: string;
 	readonly hash: string;
 	readonly code: string;
+	/** What of it tells whether the summary is outdated, when that is not the code. */
+	readonly basis?: string;
 }
 
 /** A summary, and the lines of the code it was written for, each as a short hash. */
@@ -70,16 +72,21 @@ export class SummaryStore {
 		return (this.entries.get(hash) ?? (withSimilar ? this.entries.get(this.similar.get(hash) ?? '') : undefined))?.[0];
 	}
 
-	add({ id, hash, code }: Part, summary: string): void {
-		this.entries.set(hash, [oneLine(summary), linesOf(code)]);
+	/** The last summary of a symbol, whatever changed since. */
+	latest(id: string): string | undefined {
+		return this.entries.get(this.last.get(id) ?? '')?.[0];
+	}
+
+	add({ id, hash, code, basis = code }: Part, summary: string): void {
+		this.entries.set(hash, [oneLine(summary), linesOf(basis)]);
 		this.last.set(id, hash);
 	}
 
 	/** Whether the code of `part` is new, or at least `changedPart` of it is different from what was summarized. */
-	isOutdated({ id, hash, code }: Part, changedPart: number): boolean {
+	isOutdated({ id, hash, code, basis = code }: Part, changedPart: number): boolean {
 		const last = this.last.get(id);
 		const before = last === undefined ? undefined : this.entries.get(last);
-		if (!before || difference(before[1], linesOf(code)) >= changedPart) {
+		if (!before || difference(before[1], linesOf(basis)) >= changedPart) {
 			this.similar.delete(hash);
 			return true;
 		}

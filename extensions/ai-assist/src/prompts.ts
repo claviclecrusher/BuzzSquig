@@ -73,8 +73,8 @@ export function commitMessage(request: CommitRequest): string {
 /** Instructions for the summaries in the symbol map. */
 export const summaryPrompt = [
 	'You summarize parts of a program for an index that another assistant uses to find its way.',
-	'For each numbered part write one sentence of at most 25 words in English: what the function computes, returns or changes, or what the class stands for. Say what its name and parameters do not tell already.',
-	'Of a class you see the code without its methods. A long part is cut off.',
+	'For each numbered part write one sentence of at most 25 words in English: what the function computes, returns or changes, what the class stands for, or what the file is for in the program. Say what its name and parameters do not tell already.',
+	'Of a class you see the code without its methods. Of a file you see the code outside of its functions and classes, then the list of those. A long part is cut off.',
 	'Answer with exactly one line for each part, in the form "<number>: <summary>", and nothing else.',
 	material,
 ].join(' ');
@@ -173,7 +173,8 @@ You see a short listing of the workspace, not its files. Read before you rely on
 - find_symbols: classes, methods and functions by name, and how classes relate.
 - get_problems: the errors and warnings the editor reports.
 - mark_important (modes ask, edit and auto): when the user asks to mark or pick important or core code, find it and call this for each place. It changes no file of the code. The user confirms every place.
-<symbol_map>, after these instructions, lists the classes and functions of the project, or its folders when that is too long. It is made from the saved files as the user's message arrives, so your own edits since are not in it. The sentence after a "—" there and in find_symbols is a summary that a model wrote: use it to find the way, and read the code before you rely on it.
+<symbol_map>, after these instructions, lists the classes and functions of the project with their lines, or when that is too long its files, or its folders. It is made from the saved files as the user's message arrives, so your own edits since are not in it. The sentence after a "—" there and in find_symbols is a summary that a model wrote: use it to find the way, and read the code before you rely on it.
+Go from the overview to the code in steps, and read only what the request needs: pick the files by their summaries, list what is in them with find_symbols and a path where the map does not, then read the functions that matter with read_file and the lines given there, with a few lines around them. Read a whole file only when it is short or you need all of it.
 When you already know several things you need, ask for them in the same turn with several tool calls.
 
 A user message may start with context the editor added: the file that is open, what the user attached (files and passages as <reference>, folders, terminal output, problems, uncommitted changes, pictures), and in <your_work_so_far> what you did for the earlier messages. <background_commands> lists the commands that run in the background or did, as of that message; check_command shows how one is doing now. What tools returned earlier is not kept, so read again what you need.
