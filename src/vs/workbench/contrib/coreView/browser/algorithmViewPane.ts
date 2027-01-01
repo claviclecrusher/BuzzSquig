@@ -416,9 +416,9 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
-	/** There is neither important code nor an AI change in the project, also none that is still loaded or was lost. */
+	/** There is neither important code nor an AI change in the project, also none that is still loaded or was lost. Code in files that another branch has does not count. */
 	private _isEmpty(): boolean {
-		return this._isReady && ![...this._marksService.marks.get(), ...this._reviewService.pendingFiles.get()].some(({ uri }) => this._projectService.contains(uri));
+		return this._isReady && !!this._regions && !this._regions.isLoading && !this._regions.regions.length && !this._regions.notes.length;
 	}
 
 	private _renderMessage(): void {

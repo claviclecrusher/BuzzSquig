@@ -8,7 +8,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
+import { isEqual, isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { LineRange } from '../../../../editor/common/core/ranges/lineRange.js';
@@ -18,9 +18,11 @@ import { ITextModel, TrackedRangeStickiness } from '../../../../editor/common/mo
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { IEditorWorkerService } from '../../../../editor/common/services/editorWorker.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
 import { IAiReviewFile, IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { IQuickDiffService } from '../../scm/common/quickDiff.js';
 import { ISCMRepository, ISCMResource, ISCMService } from '../../scm/common/scm.js';
@@ -139,6 +141,11 @@ export class CoreRegions extends Disposable {
 		}));
 	}
 
+	/** Whether there may be more code than `regions` has so far. */
+	get isLoading(): boolean {
+		return this._updateFiles.isScheduled() || this._updateRegions.isScheduled() || [...this._files.values()].some(file => file.isLoading);
+	}
+
 	/** Lets `region` stay until `release`. */
 	hold(region: ICoreRegion): void {
 		if (this._held.value?.region.id === region.id || region.model.isDisposed()) {
@@ -228,7 +235,10 @@ export class CoreRegions extends Disposable {
 		for (const [key, file] of this._files) {
 			if (file.model && !file.model.isDisposed()) {
 				const review = this._reviewService.getFile(file.uri);
-				regions.push(...this._regionsOf(file, file.model, marks.filter(mark => !mark.isLost && mark.uri.toString() === key), review?.pending.get() ? review : undefined));
+				const pending = review?.pending.get() ? review : undefined;
+				if (pending || !file.isGone) {
+					regions.push(...this._regionsOf(file, file.model, marks.filter(mark => !mark.isLost && mark.uri.toString() === key), pending));
+				}
 			}
 		}
 		for (const lost of marks.filter(mark => mark.isLost && this._projectService.contains(mark.uri))) {
@@ -346,6 +356,8 @@ class CoreFile extends Disposable {
 
 	private _changes: readonly DetailedLineRangeMapping[] = [];
 	private _isUncommitted = false;
+	/** The file could not be loaded. */
+	private _isMissing = false;
 	private _symbols: SymbolPlaces | undefined;
 	private readonly _committedReference = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _delayer = this._register(new ThrottledDelayer<void>(150));
@@ -358,18 +370,44 @@ class CoreFile extends Disposable {
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
 		@ICoreAcceptedService private readonly _acceptedService: ICoreAcceptedService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
+		@ITextFileService private readonly _textFileService: ITextFileService,
+		@IFileService fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._load();
+		this._register(fileService.onDidFilesChange(event => {
+			// It is there again, as after going back to another branch.
+			if (this._isMissing && event.contains(this.uri)) {
+				this._load();
+			}
+		}));
+		this._register(_textFileService.files.onDidChangeOrphaned(({ resource }) => {
+			if (isEqual(resource, this.uri)) {
+				this._didChange();
+			}
+		}));
+	}
+
+	get isLoading(): boolean {
+		return !this.model && !this._isMissing;
+	}
+
+	/** Whether the file was deleted while its text is still loaded. Unsaved edits in it are still shown. */
+	get isGone(): boolean {
+		const file = this._textFileService.files.get(this.uri);
+		return !!file?.hasState(TextFileEditorModelState.ORPHAN) && !file.isDirty();
 	}
 
 	private async _load(): Promise<void> {
+		this._isMissing = false;
 		let reference: IReference<IResolvedTextEditorModel>;
 		try {
 			reference = await this._textModelService.createModelReference(this.uri);
 		} catch (error) {
 			// Deleted, or not text.
+			this._isMissing = true;
+			this._didChange();
 			this._logService.debug(`[coreView] ${this.uri} is not shown`, error);
 			return;
 		}
