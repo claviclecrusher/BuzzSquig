@@ -295,6 +295,7 @@ export class RemoteMerge {
 			blobs[Number(stage)] = { mode, oid };
 			stages.set(file, blobs);
 		}
+		const markerSizes = await this.markerSizes([...stages.keys()]);
 		const entries = await inParallel([...stages], async ([file, blobs]): Promise<Entry> => {
 			const [mine, remote] = isSwapped ? [blobs[3], blobs[2]] : [blobs[2], blobs[3]];
 			const entry: Entry = { path: file, removes: [], mine, remote };
@@ -302,7 +303,7 @@ export class RemoteMerge {
 				return entry;
 			}
 			const text = await fs.readFile(path.join(this.root, file)).then(textOf, () => undefined);
-			const parts = text === undefined ? undefined : parseConflicts(text, 7);
+			const parts = text === undefined ? undefined : parseConflicts(text, markerSizes.get(file) ?? 7);
 			return parts ? { ...entry, parts: isSwapped ? swapSides(parts) : parts, mode: mine.mode } : entry;
 		});
 		const theirs = kind === 'merge' ? await this.commit('MERGE_HEAD') : head;
@@ -314,6 +315,15 @@ export class RemoteMerge {
 			session: { id: crypto.randomUUID(), root: this.root, kind, branch, upstream, ahead, behind, hasUncommitted: false, ...describe(entries) },
 			entries, head, theirs, base, withRenames: false, mine, preview: await this.previewOf(mine, []),
 		};
+	}
+
+	/** How long the conflict markers are that git wrote into the files for which the attributes say that. */
+	private async markerSizes(files: readonly string[]): Promise<ReadonlyMap<string, number>> {
+		const fields = (await this.git(['check-attr', '-z', '--stdin', 'conflict-marker-size'], { input: files.map(file => `${file}\0`).join('') })).toString('utf8').split('\0');
+		return new Map(files.flatMap((file, index): [string, number][] => {
+			const size = parseInt(fields[3 * index + 2], 10);
+			return size > 0 ? [[file, size]] : [];
+		}));
 	}
 
 	/**

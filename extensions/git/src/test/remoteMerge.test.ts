@@ -218,6 +218,14 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([read('a.py'), status(), fs.existsSync(path.join(here, '.git/MERGE_HEAD'))], [byHand, before, true]);
 	});
 
+	test('conflict markers that are as long as the attributes say', async () => {
+		prepare({ 'a.py': '1\n2\n3\n', '.gitattributes': '*.py conflict-marker-size=10\n' }, { 'a.py': '1\nremote\n3\n' });
+		commit(here, { 'a.py': '1\nmine\n3\n' });
+		assert.throws(() => git(here, 'merge', 'origin/main'));
+		const session = (await merge().start())!;
+		assert.deepStrictEqual(session.files[0].parts, [{ text: '1\n' }, { mine: 'mine\n', base: undefined, remote: 'remote\n' }, { text: '3\n' }]);
+	});
+
 	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
 		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
 		write(here, { 'a.py': 'mine\n' });
