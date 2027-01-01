@@ -6,7 +6,7 @@
 // Places the blocks of the diagram so that they fill the window: in the order of the calls, each where little space
 // stays empty, so that a call mostly goes to the right or down. Blocks stay where they were as far as that is possible.
 
-import { horizontalGap, ILayout, ILayoutEdge, ILayoutNode, IPlacedNode, layoutBlocks, liftEdges } from './coreViewLayout.js';
+import { horizontalGap, ILayout, ILayoutEdge, ILayoutNode, IPlacedNode, IRoute, layoutBlocks, liftEdges } from './coreViewLayout.js';
 
 /** Between the blocks. The lines go here. */
 export const flowGap = { x: 56, y: 44 };
@@ -46,8 +46,19 @@ interface IShape {
 	readonly backward: number;
 }
 
+/** What was found for each open block the last time, or for the whole diagram. It is taken again while nothing in the block is different. */
+export class FlowCache {
+	readonly shapes = new Map<string | undefined, { readonly key: string; readonly version: number; readonly shapes: readonly IShape[] }>();
+	readonly routes = new Map<string | undefined, { readonly key: string; readonly x: number; readonly y: number; readonly routes: readonly IRoute[] }>();
+
+	clear(): void {
+		this.shapes.clear();
+		this.routes.clear();
+	}
+}
+
 /** Places blocks that can have blocks in them, like `layoutNested`. Those that are in `before` stay in their places if there is not too much empty space then. */
-export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], window: IFlowWindow, before?: ReadonlyMap<string, IPlacedNode>): ILayout {
+export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, sizeOf: (id: string) => { width: number; height: number }, edges: readonly ILayoutEdge[], window: IFlowWindow, before?: ReadonlyMap<string, IPlacedNode>, cache?: FlowCache): ILayout {
 	const edgesIn = liftEdges(tops, childrenOf, edges);
 
 	const nodesWith = (ids: readonly string[], inner: ReadonlyMap<string, IShape>): ILayoutNode[] => ids.map(id => {
@@ -55,24 +66,29 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 		const own = sizeOf(id);
 		return shape ? { id, width: Math.max(own.width, shape.width + 2 * flowInset.side), height: shape.height + flowInset.top + flowInset.bottom } : { id, ...own };
 	});
-	const known = new Map<string | undefined, IShape[]>();
+	const known = new Map<string | undefined, readonly IShape[]>();
 	/** `space` is the width inside of `around`. */
-	const shapesOf = (ids: readonly string[], around: string | undefined, space: number): IShape[] => {
+	const shapesOf = (ids: readonly string[], around: string | undefined, space: number): readonly IShape[] => {
 		let shapes = known.get(around);
 		if (!shapes) {
 			known.set(around, shapes = findShapes(ids, around, space));
 		}
 		return shapes;
 	};
-	const findShapes = (ids: readonly string[], around: string | undefined, space: number): IShape[] => {
+	const findShapes = (ids: readonly string[], around: string | undefined, space: number): readonly IShape[] => {
 		const innerSpace = space - 2 * flowInset.side;
 		const lines = edgesIn.get(around) ?? [];
-		const open = new Map<string, IShape[]>();
+		const open = new Map<string, readonly IShape[]>();
 		for (const id of ids) {
 			const children = childrenOf(id);
 			if (children?.length) {
 				open.set(id, shapesOf(children, id, innerSpace));
 			}
+		}
+		const last = cache?.shapes.get(around);
+		const key = cache ? JSON.stringify([space, ids.map(id => [id, sizeOf(id).width, sizeOf(id).height, open.has(id) ? cache.shapes.get(id)!.version : 0]), lines.map(({ from, to }) => [from, to])]) : '';
+		if (last?.key === key) {
+			return last.shapes;
 		}
 		const layeredInner = new Map([...open].map(([id, shapes]) => [id, shapes.find(shape => shape.isLayered)!]));
 		const layered = layoutBlocks(nodesWith(ids, layeredInner), lines, 0, 'right');
@@ -101,7 +117,9 @@ export function layoutFlow(tops: readonly string[], childrenOf: (id: string) => 
 				found.push({ ...fill(nodes, callers, width), inner, isLayered: false });
 			}
 		}
-		return around === undefined ? found : withoutWorse(found);
+		const shapes = around === undefined ? found : withoutWorse(found);
+		cache?.shapes.set(around, { key, version: (last?.version ?? 0) + 1, shapes });
+		return shapes;
 	};
 
 	const shapes = tops.length ? shapesOf(tops, undefined, window.width) : [];

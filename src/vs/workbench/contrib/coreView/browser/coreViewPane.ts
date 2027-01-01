@@ -31,7 +31,7 @@ import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { compareMarks, neighbourMark } from '../common/coreMarks.js';
 import { CoreProject, inProject } from '../common/coreProject.js';
 import { coreViewEditorId, ICoreProjectService, ICoreSymbolMapService, SymbolMapState } from '../common/coreView.js';
-import { flowGap, IFlowWindow, layoutFlow } from '../common/coreViewFlow.js';
+import { FlowCache, flowGap, IFlowWindow, layoutFlow } from '../common/coreViewFlow.js';
 import { ILayout, IPlacedNode, layoutNested, Point, routeAcross, routeLines, routeRows } from '../common/coreViewLayout.js';
 import { areaAround, findWays, IWayEnd, routeFlow } from '../common/coreViewWays.js';
 import { callLines, containerOf, groupByShown, Structure } from '../common/structure.js';
@@ -101,6 +101,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _flow: { readonly blocks: string; readonly window: string; readonly layout: ILayout; readonly fit: () => number } | undefined;
 	/** Where the same blocks were first, so that they are there again after opening and closing one, or after changing the window. */
 	private readonly _flowPlaces = new LRUCache<string, ILayout['nodes']>(50);
+	private readonly _flowCache = new FlowCache();
 	private readonly _allMembers = new Set<string>();
 
 	private _blocks = new Map<string, IBlock>();
@@ -454,7 +455,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		// What changes is over the rest.
 		const calls = callLines(rest, structure, shownFor).sort((a, b) => Number(!!a.change) - Number(!!b.change));
 		const routes = arrangement === 'flow'
-			? [...routeFlow(calls, this._layout.nodes, structure.tops, childrenOf), ...routeLines(relations, this._layout.nodes)]
+			? [...routeFlow(calls, this._layout.nodes, structure.tops, childrenOf, this._flowCache), ...routeLines(relations, this._layout.nodes)]
 			: routeLines([...calls, ...relations], this._layout.nodes, arrangement);
 		this._lines = [
 			...calls.map(({ from, count, change }, index): ILine => ({ kind: 'call', route: routes[index], label: `${change === 'added' ? '+' : change === 'removed' ? '\u2212' : ''}${count}`, change, depth: structure.depthOf(from) })),
@@ -478,7 +479,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 			return last.layout;
 		}
 		const places = this._flowPlaces.get(blocks);
-		const layout = layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size, places ?? (this._isArriving ? undefined : last?.layout.nodes));
+		const layout = layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size, places ?? (this._isArriving ? undefined : last?.layout.nodes), this._flowCache);
 		if (layout.nodes.size) {
 			this._flow = { blocks, window, layout, fit: () => this._fitFlow(size => layoutFlow(this._structure.tops, childrenOf, id => sizes.get(id)!, calls, size)) };
 			if (!places) {
@@ -761,6 +762,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 	private _forgetFlow(): void {
 		this._flow = undefined;
 		this._flowPlaces.clear();
+		this._flowCache.clear();
 	}
 
 	private _fit(): void {

@@ -6,7 +6,7 @@
 // Finds ways for the lines of a diagram whose blocks are not in layers: around the blocks, through the gaps between
 // them. Lines in the same gap are put next to each other.
 
-import { flowGap, flowInset } from './coreViewFlow.js';
+import { FlowCache, flowGap, flowInset } from './coreViewFlow.js';
 import { ILayoutEdge, IPlacedNode, IRoute, liftEdges, Point } from './coreViewLayout.js';
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -47,25 +47,33 @@ const pointOf = (end: IWayEnd, away = 0): Point => {
 };
 
 /** The ways of the lines between blocks. Each line connects two blocks in the same open block. */
-export function routeFlow(lines: readonly ILayoutEdge[], places: ReadonlyMap<string, IPlacedNode>, tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined): IRoute[] {
+export function routeFlow(lines: readonly ILayoutEdge[], places: ReadonlyMap<string, IPlacedNode>, tops: readonly string[], childrenOf: (id: string) => readonly string[] | undefined, cache?: FlowCache): IRoute[] {
 	const routes = new Map<ILayoutEdge, IRoute>();
 	const byEnds = new Map<string, ILayoutEdge[]>();
 	for (const line of lines) {
 		const key = `${line.from}\n${line.to}`;
 		byEnds.set(key, [...byEnds.get(key) ?? [], line]);
 	}
+	const findRoutes = (own: readonly ILayoutEdge[], siblings: readonly IPlacedNode[], box: IPlacedNode | undefined): IRoute[] => {
+		const area = box ? { left: box.x + flowInset.side / 2, top: box.y + flowInset.top - 8, right: box.x + box.width - flowInset.side / 2, bottom: box.y + box.height - flowInset.bottom / 2 } : areaAround(siblings, 16);
+		const ends = spreadEnds(own.map(({ from, to }) => [places.get(from)!, places.get(to)!]));
+		return findWays(ends, siblings, area, undefined, true).map((points, index) => {
+			const [x, y] = points[points.length - 1];
+			const { side } = ends[index][1];
+			const away = outwards(side) * 18;
+			return { points, label: isUpright(side) ? [x + away, y] : [x, y + away] };
+		});
+	};
 	const route = (ids: readonly string[], around: string | undefined) => {
 		const own = [...new Set((inside.get(around) ?? []).map(({ from, to }) => `${from}\n${to}`))].flatMap(key => byEnds.get(key) ?? []);
 		const box = around === undefined ? undefined : places.get(around)!;
 		const siblings = ids.map(id => places.get(id)!);
-		const area = box ? { left: box.x + flowInset.side / 2, top: box.y + flowInset.top - 8, right: box.x + box.width - flowInset.side / 2, bottom: box.y + box.height - flowInset.bottom / 2 } : areaAround(siblings, 16);
-		const ends = spreadEnds(own.map(({ from, to }) => [places.get(from)!, places.get(to)!]));
-		findWays(ends, siblings, area, undefined, true).forEach((points, index) => {
-			const [x, y] = points[points.length - 1];
-			const { side } = ends[index][1];
-			const away = outwards(side) * 18;
-			routes.set(own[index], { points, label: isUpright(side) ? [x + away, y] : [x, y + away] });
-		});
+		const [left, top] = [box?.x ?? 0, box?.y ?? 0];
+		const key = cache ? JSON.stringify([left % 1, top % 1, box?.width, box?.height, siblings.map(({ id, x, y, width, height }) => [id, x - left, y - top, width, height]), own.map(({ from, to }) => [from, to])]) : '';
+		const last = cache?.routes.get(around);
+		const found = last?.key === key ? moved(last.routes, left - last.x, top - last.y) : findRoutes(own, siblings, box);
+		cache?.routes.set(around, { key, x: left, y: top, routes: found });
+		found.forEach((route, index) => routes.set(own[index], route));
 		ids.forEach(id => {
 			const children = childrenOf(id);
 			if (children?.length) {
@@ -76,6 +84,11 @@ export function routeFlow(lines: readonly ILayoutEdge[], places: ReadonlyMap<str
 	const inside = liftEdges(tops, childrenOf, lines);
 	route(tops, undefined);
 	return lines.map(line => routes.get(line)!);
+}
+
+function moved(routes: readonly IRoute[], x: number, y: number): readonly IRoute[] {
+	const move = (point: Point): Point => [point[0] + x, point[1] + y];
+	return x || y ? routes.map(({ points, label }) => ({ points: points.map(move), label: move(label) })) : routes;
 }
 
 export function areaAround(places: readonly IPlacedNode[], space: number): IArea {
