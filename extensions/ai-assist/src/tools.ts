@@ -158,7 +158,7 @@ export class WorkspaceTools {
 		}
 		if (path.posix.isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)) {
 			// On the side of a remote connection where the files are not, they have an address of another kind.
-			const uri = folders[0].uri.with({ path: vscode.Uri.file(raw).path });
+			const uri = folders[0].uri.with({ path: vscode.Uri.file(path.posix.normalize(raw)).path });
 			if (!vscode.workspace.getWorkspaceFolder(uri)) {
 				throw new Error('The path is outside the workspace.');
 			}

@@ -194,6 +194,7 @@ async function lookingAround() {
 		'src/app.js:1: function greet(name) {',
 		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', '.vscode/settings.json', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
 		'Tool failed: The path is outside the workspace.',
+		'Tool failed: The path is outside the workspace.',
 	]);
 }
 
