@@ -403,6 +403,16 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'edit in a block'() {
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
 		await region.locator('.view-line').last().click();
+		const before = read('model.py')!;
+		await page.keyboard.press('Control+KeyA');
+		await page.keyboard.press('Control+Slash');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('all of a block is the code it shows', async () => read('model.py') !== before, soon);
+		check([...read('model.py')!.matchAll(/^ *# /gm)].length, 2, 'lines in a comment');
+		await page.keyboard.press('Control+Slash');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('as before', async () => read('model.py') === before, soon);
+		await region.locator('.view-line').last().click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('att = att + 1');
