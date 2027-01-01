@@ -50,7 +50,7 @@ export interface RawFile {
 	readonly symbols: readonly RawSymbol[];
 	/** What an imported name stands for. Python: a module path (`nn`: `torch.nn`). JavaScript: the module and the name in it (`./layers#Block`). Go: the path of the package. */
 	readonly imports?: Readonly<Record<string, string>>;
-	/** JavaScript: the names that it exports from other modules, and `*` for all of one. */
+	/** JavaScript: the names that it exports from other modules, and `*` for all of one. Python: the modules of which it imports everything. */
 	readonly passesOn?: readonly string[];
 	/** C++: the namespaces that it adds something to, each by its own name. */
 	readonly namespaces?: readonly string[];
@@ -199,6 +199,9 @@ function isInside(node: SyntaxNode, other: SyntaxNode): boolean {
 function pythonImports(root: SyntaxNode, out: Collector): void {
 	for (const statement of descendants(root, 'import_statement', 'import_from_statement')) {
 		const module = statement.childForFieldName('module_name');
+		if (module && children(statement).some(child => child.type === 'wildcard_import')) {
+			out.passesOn.push(module.text);
+		}
 		for (const child of children(statement)) {
 			if (child.startIndex === module?.startIndex || (child.type !== 'dotted_name' && child.type !== 'aliased_import')) {
 				continue;

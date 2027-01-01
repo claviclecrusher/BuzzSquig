@@ -484,6 +484,24 @@ int main() { }
 	assert.deepStrictEqual([await found(code), await found(code.replace(/\n/g, '\r\n'))], [expected, expected]);
 });
 
+test('Classes with the same name: the imported one, also through a module that only passes it on', async () => {
+	const model = await mapOf({
+		'lib/__init__.py': 'from .utils import Mixin\nfrom .layers import *\n',
+		'lib/utils.py': 'class Mixin: pass\n',
+		'lib/layers.py': 'class Block: pass\n',
+		'lib/dummies.py': 'class Mixin: pass\nclass Block: pass\n',
+		'lib/models/gpt.py': 'from ...lib import Mixin, Block as Part\nclass GPT(Mixin, Part): pass\n',
+		'web/line.ts': 'export class Line { }\nexport class Event { }\n',
+		'web/gpu/line.ts': 'export class Line { }\n',
+		'web/thick.ts': `import { Line } from './line';\nimport { Event } from '../../base/event';\nimport { Line as Other } from './gpu/line.js';\nclass Thick extends Line { event: Event; other: Other; }\n`,
+	});
+	const targets = (path: string) => model.files.get(path).flatMap((symbol: MapSymbol) => [...symbol.bases ?? [], ...symbol.has ?? []].map(({ name, target }) => `${name}: ${target}`));
+	assert.deepStrictEqual([targets('lib/models/gpt.py'), targets('web/thick.ts')], [
+		['Mixin: lib/utils.py#Mixin', 'Part: lib/layers.py#Block'],
+		['Line: web/line.ts#Line', 'Event: undefined', 'Other: web/gpu/line.ts#Line'],
+	]);
+});
+
 test('TypeScript: no call of something else with the same name', async () => {
 	assert.deepStrictEqual(await callsOf({
 		'path.ts': 'export const normalize = make();\n',
