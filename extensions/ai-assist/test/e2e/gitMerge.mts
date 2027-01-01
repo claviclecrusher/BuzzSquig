@@ -137,6 +137,8 @@ try {
 		await editor.connected();
 	}
 	console.log('A pull that is not possible');
+	// Over SSH it takes a while. Before that there is nothing to pull.
+	await editor.until('git found the repository', async () => /^\s*main\*/m.test(await page.locator('.part.statusbar').innerText()));
 	await runCommand(page, 'Git: Pull');
 	const dialog = page.locator('.monaco-dialog-box');
 	await dialog.waitFor({ timeout: 60_000 });
@@ -197,6 +199,8 @@ try {
 	await bar.locator('.git-merge-status.problem').waitFor();
 	check(here.read('metrics.py'), metrics('evaluate'), 'nothing is merged when a file changed after the comparison');
 	here.write('train.py', lines.mine);
+	// In a small window the hover of the last button is over this one.
+	await page.mouse.move(0, 0);
 	await button(bar, 'Compare Again').click();
 	await proposed();
 	await button(bar, 'Accept All').click();
