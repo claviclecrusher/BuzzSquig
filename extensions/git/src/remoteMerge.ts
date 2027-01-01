@@ -111,6 +111,14 @@ interface State {
 	readonly preview: string;
 }
 
+/** A file as it was on disk, without an object when there was none. */
+interface RawFile {
+	readonly path: string;
+	readonly oid?: string;
+	readonly isLink?: boolean;
+	readonly permissions?: number;
+}
+
 interface Undo {
 	readonly before: string;
 	readonly after: string;
@@ -121,7 +129,7 @@ interface Undo {
 	/** The entries that the index had for `paths`. */
 	readonly index: string;
 	/** Files as they were in the middle of a merge, where markers are in them, as blobs of their bytes, or of the target of a link. */
-	readonly raw?: readonly { readonly path: string; readonly oid?: string; readonly isLink?: boolean; readonly permissions?: number }[];
+	readonly raw?: readonly RawFile[];
 	/** Files with which git remembers the merge. */
 	readonly mergeState?: readonly { readonly name: string; readonly text: string }[];
 }
@@ -535,10 +543,10 @@ export class RemoteMerge {
 			await this.checkout(result, fileChanges);
 			await this.git(['update-ref', '-m', `merge ${session.upstream}`, 'HEAD', commit, head]);
 		} catch (error) {
-			await this.checkout(mine, await this.changes(result, mine, false)).catch(() => undefined);
+			const isBack = await this.changes(result, mine, false).then(changes => this.checkout(mine, changes)).then(() => true, () => false);
 			await this.setIndex(paths, undo.index).catch(() => undefined);
 			await this.dropUndo();
-			throw error;
+			throw isBack ? error : notPutBack(error, mine);
 		}
 		await this.git(['update-ref', 'ORIG_HEAD', head]).catch(() => undefined);
 		await this.refreshIndex();
@@ -623,28 +631,46 @@ export class RemoteMerge {
 		// Of the other files only those without uncommitted edits go into the commit.
 		const added = (await inParallel(paths, async file => entries.some(entry => entry.path === file)
 			|| index.includes(`\t${file}\0`) && (await this.git(['diff', '--name-only', '--', `:(literal)${file}`])).length === 0 ? [`:(literal)${file}`] : [])).flat();
-		for (const content of contents) {
-			const file = path.join(this.root, content.file);
-			if (!content.isSide) {
-				if (content.after && !content.before?.equals(content.after)) {
-					await fs.writeFile(file, content.after);
+		const changed = new Set<string>();
+		try {
+			for (const content of contents) {
+				const file = path.join(this.root, content.file);
+				if (!content.isSide) {
+					if (content.after && !content.before?.equals(content.after)) {
+						changed.add(content.file);
+						await fs.writeFile(file, content.after);
+					}
+					continue;
 				}
-			} else if (content.blob) {
-				await this.setIndex([content.file], `${content.blob.mode} ${content.blob.oid} 0\t${content.file}\0`);
-				await this.git(['checkout-index', '-f', '-z', '--stdin'], { input: `${content.file}\0` });
-			} else {
-				await fs.rm(file, { force: true });
+				changed.add(content.file);
+				if (content.blob) {
+					await this.setIndex([content.file], `${content.blob.mode} ${content.blob.oid} 0\t${content.file}\0`);
+					await this.git(['checkout-index', '-f', '-z', '--stdin'], { input: `${content.file}\0` });
+				} else {
+					await fs.rm(file, { force: true });
+				}
 			}
+			await this.git(['add', '-A', '--', ...added]);
+			if (session.kind === 'stash') {
+				// The edits were not committed before either.
+				await this.git(['reset', '-q', '--', ...added], { codes: [0, 1] });
+			}
+		} catch (error) {
+			// Most often the disk is full, and a file can be cut off. What is larger now makes room for the others.
+			let left: readonly RawFile[] = raw.filter(({ path: file }) => changed.has(file));
+			for (let round = 0; round < 2 && left.length; round++) {
+				left = (await inParallel(left, file => this.putBack(file).then(() => [], () => [file]))).flat();
+			}
+			await this.setIndex(paths, index).catch(() => undefined);
+			await this.dropUndo();
+			throw left.length ? notPutBack(error, mine) : error;
 		}
-		await this.git(['add', '-A', '--', ...added]);
 		let commitError: string | undefined;
-		if (session.kind === 'stash') {
-			// The edits were not committed before either.
-			await this.git(['reset', '-q', '--', ...added], { codes: [0, 1] });
-		} else if (session.kind === 'merge') {
+		if (session.kind === 'merge') {
 			await this.git(['commit', '--no-edit', '-q'], { env: { GIT_EDITOR: 'true' } }).catch(error => commitError = error.stderr || error.message);
 		}
-		await saveUndo();
+		// The files are merged, also if there is no room left to remember how to undo it.
+		await saveUndo().catch(() => this.dropUndo());
 		const after = await this.commit('HEAD');
 		return { commit: after === head ? undefined : after, included: [], commitError };
 	}
@@ -683,6 +709,26 @@ export class RemoteMerge {
 		}
 	}
 
+	private async putBack({ path: relative, oid, isLink, permissions }: RawFile): Promise<void> {
+		const file = path.join(this.root, relative);
+		// What is written to a link goes into the file to which it leads.
+		if (!oid || isLink || await fs.lstat(file).then(stat => stat.isSymbolicLink(), () => false)) {
+			await fs.rm(file, { force: true });
+		}
+		if (!oid) {
+			return;
+		}
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		if (isLink) {
+			await fs.symlink((await this.blob(oid)).toString('utf8'), file);
+			return;
+		}
+		await fs.writeFile(file, await this.blob(oid));
+		if (permissions !== undefined) {
+			await fs.chmod(file, permissions);
+		}
+	}
+
 	/** Makes the branch and the files what they were before the last merge. Later edits in other files stay. */
 	async undo(): Promise<void> {
 		const undo = await this.readUndo();
@@ -698,28 +744,21 @@ export class RemoteMerge {
 			}
 		}
 		if (undo.raw) {
-			for (const { path: relative, oid, isLink, permissions } of undo.raw) {
-				const file = path.join(this.root, relative);
-				// What is written to a link goes into the file to which it leads.
-				if (!oid || isLink || await fs.lstat(file).then(stat => stat.isSymbolicLink(), () => false)) {
-					await fs.rm(file, { force: true });
+			try {
+				for (const file of undo.raw) {
+					await this.putBack(file);
 				}
-				if (oid) {
-					await fs.mkdir(path.dirname(file), { recursive: true });
-					if (isLink) {
-						await fs.symlink((await this.blob(oid)).toString('utf8'), file);
-					} else {
-						await fs.writeFile(file, await this.blob(oid));
-						if (permissions !== undefined) {
-							await fs.chmod(file, permissions);
-						}
-					}
-				}
+			} catch (error) {
+				throw notPutBack(error, undo.mine);
 			}
 		} else {
 			const changes = await this.changes(undo.result, undo.mine, false);
 			await this.checkPlaces(new Map(changes.map(({ to, after }) => [to, after])));
-			await this.checkout(undo.mine, changes);
+			try {
+				await this.checkout(undo.mine, changes);
+			} catch (error) {
+				throw notPutBack(error, undo.mine);
+			}
 		}
 		await this.git(['update-ref', '-m', 'undo merge', 'HEAD', undo.before, undo.after]);
 		await this.setIndex(undo.paths, undo.index);
@@ -969,6 +1008,11 @@ export class RemoteMerge {
 			});
 		}
 	}
+}
+
+/** For files that stay changed after a merge that failed. `tree` has them as they were. */
+function notPutBack(error: Error, tree: string): Error {
+	return new Error(`${error.message.trim()}\nSome files could not be put back. Their text is not lost: once there is room on the disk, run "git restore --source=${tree} -- ." in the repository.`);
 }
 
 /** `text` with Windows line ends when `like` has only those. */

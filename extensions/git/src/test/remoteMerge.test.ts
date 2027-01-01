@@ -279,6 +279,19 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', 'M  a.py\n']);
 	});
 
+	test('a stash with conflicts: the files are as before when the merge fails halfway', async () => {
+		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
+		write(here, { 'a.py': 'mine\n' });
+		git(here, 'stash', '-q');
+		git(here, 'merge', '-q', 'origin/main');
+		assert.throws(() => git(here, 'stash', 'pop'));
+		const before = [read('a.py'), status(), git(here, 'ls-files', '-s')];
+		const merging = new RemoteMerge(here, path.join(here, '.git'), (args, options) => args[0] === 'add' && args[1] === '-A' ? Promise.reject(new Error('No space left on device')) : run(args, options));
+		const session = (await merging.start())!;
+		await assert.rejects(merging.apply(session.id, resolve(session.files, both)), { message: 'No space left on device' });
+		assert.deepStrictEqual([read('a.py'), status(), git(here, 'ls-files', '-s')], before);
+	});
+
 	test('undo brings back a file that the other side of a stash or a rebase deleted', async () => {
 		prepare({ 'a.sh': 'a\n', 'b.py': 'b\n' }, { 'a.sh': undefined });
 		const isExecutable = () => process.platform === 'win32' || !!(fs.statSync(path.join(here, 'a.sh')).mode & 0o100);
