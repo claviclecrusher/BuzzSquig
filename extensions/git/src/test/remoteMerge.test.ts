@@ -341,6 +341,34 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([read('folder/x.py'), read('link/x.py'), status()], ['x\n', 'new\n', '']);
 	});
 
+	test('a submodule of which the remote has other commits twice, and undo', async () => {
+		const library = path.join(folder, 'library');
+		git(folder, 'init', '-q', '-b', 'main', library);
+		config(library);
+		const commits = ['1', '2', '3'].map(text => {
+			commit(library, { 'a.py': text });
+			return git(library, 'rev-parse', 'HEAD').trim();
+		});
+		const use = (index: number) => git(path.join(other, 'library'), 'checkout', '-q', commits[index]);
+		git(other, 'submodule', 'add', '-q', library, 'library');
+		use(0);
+		prepare({ 'a.py': 'a\n' }, { 'a.py': 'b\n' });
+		git(here, 'submodule', 'update', '--init', '-q');
+		const found: unknown[] = [];
+		for (const index of [1, 2]) {
+			use(index);
+			commit(other, {});
+			git(other, 'push', '-q', 'origin', 'HEAD:main');
+			git(here, 'fetch', '-q');
+			const merging = merge();
+			const session = (await merging.start())!;
+			await merging.apply(session.id, []);
+			found.push([session.files, git(here, 'rev-parse', 'HEAD:library').trim()]);
+		}
+		await merge().undo();
+		assert.deepStrictEqual([found, git(here, 'rev-parse', ':library').trim(), status()], [[[[], commits[1]], [[], commits[2]]], commits[1], ' M library\n']);
+	});
+
 	test('a file renamed by the remote to the name of a new file here', async () => {
 		const long = Array.from({ length: 30 }, (_, index) => `line ${index}\n`).join('');
 		prepare({ 'a.py': long }, { 'a.py': undefined, 'b.py': `${long}remote\n` });

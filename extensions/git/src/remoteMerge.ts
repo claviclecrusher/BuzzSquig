@@ -858,7 +858,12 @@ export class RemoteMerge {
 				await this.git(['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: overlooked.map(({ file }) => `${file}\0`).join('') });
 				await this.git(['update-index', '--no-skip-worktree', '-z', '--stdin'], { env, input: overlooked.map(({ file }) => `${file}\0`).join('') });
 			}
+			// The commit that a submodule is at here counts only once it is staged, as for git: it stays there when the remote has another one.
+			const submodules = splitZero(await this.git(['ls-files', '-s', '-z'], { env })).filter(line => /^160000 \w+ 0\t/.test(line));
 			await this.git(['add', '-u'], { env });
+			if (submodules.length) {
+				await this.git(['update-index', '-z', '--index-info'], { env, input: submodules.map(line => `${line}\0`).join('') });
+			}
 			const extra = (await inParallel(others, async other => {
 				const stat = await this.stat(other);
 				return stat?.isFile() || stat?.isSymbolicLink() ? [other] : [];
