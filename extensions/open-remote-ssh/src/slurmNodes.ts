@@ -7,7 +7,7 @@ import { ILogger } from './common/logger';
 import { NODE_SCHEME, NodeFiles } from './nodeFiles';
 import type SSHConnection from './ssh/sshConnection';
 import type SSHDestination from './ssh/sshDestination';
-import { findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, NodeLogin, readNodeLogins, SlurmNode, startFolders } from './ssh/slurm';
+import { accountProblem, findMount, hasSlurm, isDataDisk, isNetworkMount, listSlurmNodes, Mount, parseMounts, quote, NodeLogin, readNodeLogins, SlurmNode, startFolders } from './ssh/slurm';
 
 /** A file or folder of a node. The address is one of the host when the host has the same file. */
 interface NodeEntry {
@@ -47,8 +47,34 @@ export class KnownNodes {
     }
 }
 
+/** The users that were chosen for nodes, by host and name of the node. Nodes without one follow the SSH configuration of the host. */
+class NodeAccounts {
+    private static readonly KEY = 'slurmNodeAccounts';
+
+    constructor(private readonly context: vscode.ExtensionContext) {
+    }
+
+    private all(): Record<string, Record<string, string>> {
+        return this.context.globalState.get(NodeAccounts.KEY, {});
+    }
+
+    get(host: string): Readonly<Record<string, string>> {
+        return this.all()[host] ?? {};
+    }
+
+    async set(host: string, node: string, user: string | undefined): Promise<void> {
+        const { [node]: _previous, ...others } = this.get(host);
+        await this.context.globalState.update(NodeAccounts.KEY, { ...this.all(), [host]: user ? { ...others, [node]: user } : others });
+    }
+}
+
+const CHANGE_ACCOUNT = 'Change Account...';
+
 /** A node, and what `ssh` on the host is given to reach it. */
 type NodeAddress = Pick<SlurmNode, 'name' | 'address'>;
+
+/** Where terminals and commands run, when that is not the host. */
+type RunLocation = NodeAddress & Pick<NodeLogin, 'user'>;
 
 type Item = SlurmNode | NodeEntry;
 
@@ -96,10 +122,10 @@ function describeUse({ gpus, cpus }: SlurmNode): string {
 }
 
 /** A terminal on the node: `ssh` on the host, so that it goes on without the connection of the editor, like the other terminals. */
-export function nodeTerminal({ name, address }: NodeAddress): { readonly name: string; readonly shellPath: string; readonly shellArgs: string[] } {
+export function nodeTerminal({ name, address, user }: RunLocation): { readonly name: string; readonly shellPath: string; readonly shellArgs: string[] } {
     const remote = 'cd "$1" || echo "This folder is not on this node."; exec "${SHELL:-/bin/bash}" -l';
     return {
-        name,
+        name: user ? `${user}@${name}` : name,
         shellPath: '/bin/bash',
         // Quoted on the host: once for bash on the node, and once more for the shell that the node starts for the user
         shellArgs: ['-c', `printf -v folder %q "$PWD"; exec ssh -t -- "$0" "bash -c "${quote(quote(remote))}" bash $folder"`, address],
@@ -118,11 +144,16 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     private host = '';
     private destination: SSHDestination | undefined;
     private nodes: Promise<SlurmNode[]> | undefined;
+    /** How the host logs in to the nodes, as the view shows it. */
+    private logins: Promise<NodeLogin[]> | undefined;
+    /** The users of `logins`, by the name of the node. */
+    private users: ReadonlyMap<string, string | undefined> = new Map();
+    private readonly accounts: NodeAccounts;
     private readonly connections = new Map<string, Promise<NodeConnection>>();
     private readonly folders = new Map<string, Promise<NodeFolders>>();
     private readonly ready: Promise<void>;
 
-    private runLocation: NodeAddress | undefined;
+    private runLocation: RunLocation | undefined;
     private readonly status = this._register(vscode.window.createStatusBarItem('openremotessh.runLocation', vscode.StatusBarAlignment.Left, 9_000));
     private readonly view: vscode.TreeView<Item>;
 
@@ -133,6 +164,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         private readonly knownNodes: KnownNodes,
     ) {
         super();
+        this.accounts = new NodeAccounts(context);
 
         this.ready = new Promise(resolve => this._register(resolver.onDidConnect(async destination => {
             try {
@@ -167,6 +199,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         command('openTerminal', item => this.openTerminal(item));
         command('openWindow', async item => this.resolver.openNodeWindow(this.destination!, await this.login(item), false));
         command('runHere', async item => this.setRunLocation(nodeOf(item).isHost ? undefined : await this.login(item)));
+        command('changeAccount', item => this.changeAccount(nodeOf(item)));
         command('chooseRunLocation', () => this.chooseRunLocation());
         // For AI Assist, which can start before or after this
         this._register(vscode.commands.registerCommand('_openremotessh.getRunLocation', () => this.host ? { host: this.host, node: this.runLocation } : undefined));
@@ -175,7 +208,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
 
     private start(): void {
         void vscode.commands.executeCommand('setContext', HAS_NODES_CONTEXT, true);
-        void this.setRunLocation(this.context.workspaceState.get<NodeAddress>(RUN_LOCATION_KEY), false);
+        void this.setRunLocation(this.context.workspaceState.get<RunLocation>(RUN_LOCATION_KEY), false);
         this._onDidChangeTreeData.fire();
         void this.remember();
     }
@@ -186,8 +219,13 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     private async remember(): Promise<void> {
         try {
             const nodes = await this.list();
-            const logins = await readNodeLogins(this.resolver.host, nodes);
+            const logins = await this.listLogins();
             await this.knownNodes.set(this.destination!.toString(), nodes.map(({ gpus, cpus, isHost }, index) => ({ login: logins[index], gpus: gpus.total, cpus: cpus.total, isHost })));
+            // The account can have been changed in another window since this one was open
+            const location = logins.find(({ name }) => name === this.runLocation?.name);
+            if (location && (location.address !== this.runLocation?.address || location.user !== this.runLocation.user)) {
+                await this.setRunLocation(location, false);
+            }
         } catch (e) {
             this.logger.error(`Couldn't remember the nodes of ${this.host}`, e);
         }
@@ -204,6 +242,24 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         return nodes;
     }
 
+    private listLogins(): Promise<NodeLogin[]> {
+        const logins = this.logins ??= this.list().then(nodes => this.readLogins(nodes));
+        logins.then(all => {
+            if (this.logins === logins) {
+                this.users = new Map(all.map(({ name, user }) => [name, user]));
+            }
+        }, () => {
+            if (this.logins === logins) {
+                this.logins = undefined;
+            }
+        });
+        return logins;
+    }
+
+    private readLogins(nodes: readonly NodeAddress[]): Promise<NodeLogin[]> {
+        return readNodeLogins(this.resolver.host, nodes, this.accounts.get(this.destination!.toString()));
+    }
+
     private async find(name: string): Promise<SlurmNode> {
         const node = (await this.list()).find(node => node.name.toLowerCase() === name.toLowerCase());
         if (!node) {
@@ -214,7 +270,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
 
     /** Asked each time, because the user can change the SSH configuration of the host meanwhile. */
     private async login(item: Item): Promise<NodeLogin> {
-        return (await readNodeLogins(this.resolver.host, [nodeOf(item)]))[0];
+        return (await this.readLogins([nodeOf(item)]))[0];
     }
 
     private async connect(node: SlurmNode): Promise<NodeConnection> {
@@ -238,9 +294,36 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
 
     private refresh(): void {
         this.nodes = undefined;
+        this.logins = undefined;
         this.folders.clear();
         this._onDidChangeTreeData.fire();
         void this.remember();
+    }
+
+    /** Asks for the user to log in to the node with. Files, windows, terminals and commands of AI Assist all use it from then on. */
+    private async changeAccount(node: SlurmNode): Promise<void> {
+        const host = this.destination!.toString();
+        const user = await vscode.window.showInputBox({
+            title: `Account on ${node.name}`,
+            prompt: `The user that Nazar logs in to ${node.name} with. Leave it empty to follow the SSH configuration of ${this.host}.`,
+            value: this.accounts.get(host)[node.name] ?? (await this.login(node)).user,
+            validateInput: text => accountProblem(text.trim()),
+            ignoreFocusOut: true,
+        });
+        if (user === undefined) {
+            return;
+        }
+        await this.accounts.set(host, node.name, user.trim() || undefined);
+        this.logins = undefined;
+        this.folders.delete(node.name);
+        const connection = this.connections.get(node.name);
+        this.connections.delete(node.name);
+        connection?.then(({ ssh }) => ssh.close()).catch(() => { });
+        // Each refresh of the view reads the open folders again, and can ask for a password, so there is only one
+        const login = this.runLocation?.name === node.name ? await this.login(node) : undefined;
+        const done = login ? this.setRunLocation(login) : this._onDidChangeTreeData.fire();
+        void this.remember();
+        await done;
     }
 
     // #endregion
@@ -265,9 +348,11 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         const treeItem = new vscode.TreeItem(item.name, vscode.TreeItemCollapsibleState.Collapsed);
         treeItem.id = item.name;
         const runsHere = item.isHost ? !this.runLocation : item.name === this.runLocation?.name;
-        treeItem.description = [describeUse(item), ...(item.isHost ? ['this server'] : []), ...(runsHere ? ['runs here'] : [])].join(', ');
+        const user = this.users.get(item.name);
+        treeItem.description = [...(user ? [`account: ${user}`] : []), describeUse(item), ...(item.isHost ? ['this server'] : []), ...(runsHere ? ['runs here'] : [])].join(', ');
         treeItem.tooltip = [
             `${item.name}: ${label}`,
+            ...(user ? [`Account: ${user}`] : []),
             ...(item.gpus.total ? [`GPU: ${item.gpus.used} of ${item.gpus.total} in use`] : []),
             `CPU: ${item.cpus.used} of ${item.cpus.total} in use`,
             `Memory: ${gigabytes(item.memory.used)} of ${gigabytes(item.memory.total)} GB in use`,
@@ -286,6 +371,8 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
             try {
                 const nodes = await this.list();
                 this.view.message = nodes.length ? undefined : 'Slurm shows no nodes to you.';
+                // Without the accounts the nodes are still of use
+                await this.listLogins().catch(e => this.logger.error(`Couldn't read the accounts of the nodes`, e));
                 return nodes;
             } catch (e) {
                 this.logger.error(`Couldn't list the nodes`, e);
@@ -296,9 +383,9 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         try {
             return isEntry(item) ? await this.readFolder(item) : await this.readStart(item);
         } catch (e) {
-            const node = nodeOf(item).name;
-            this.logger.error(`Couldn't read the files of ${node}`, e);
-            void vscode.window.showErrorMessage(`The files of ${node} cannot be read. ${e instanceof Error ? e.message : e}`);
+            const node = nodeOf(item);
+            this.logger.error(`Couldn't read the files of ${node.name}`, e);
+            void vscode.window.showErrorMessage(`The files of ${node.name} cannot be read. ${e instanceof Error ? e.message : e}`, ...(node.isHost ? [] : [CHANGE_ACCOUNT])).then(answer => answer ? this.changeAccount(node) : undefined);
             return [];
         }
     }
@@ -372,9 +459,9 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         terminal.show();
     }
 
-    private async setRunLocation(node: NodeAddress | undefined, isChosen = true): Promise<void> {
-        const location = this.runLocation = node && { name: node.name, address: node.address };
-        this.status.text = `$(server-process) Runs on: ${location?.name ?? this.host}`;
+    private async setRunLocation(node: RunLocation | undefined, isChosen = true): Promise<void> {
+        const location = this.runLocation = node && { name: node.name, address: node.address, user: node.user };
+        this.status.text = `$(server-process) Runs on: ${location?.user ? `${location.user}@` : ''}${location?.name ?? this.host}`;
         this.status.tooltip = `New terminals and the commands of AI Assist run on ${location?.name ?? this.host}. Click to change that.`;
         this.status.show();
         this._onDidChangeTreeData.fire();
@@ -392,15 +479,17 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
     }
 
     /** The host logs in to the node for terminals and commands. Without a password only when that is set up. */
-    private async checkLogin({ name, address }: NodeAddress): Promise<void> {
+    private async checkLogin({ name, address, user }: RunLocation): Promise<void> {
         const { stdout, stderr } = await this.resolver.host.exec(`ssh -o BatchMode=yes -o ConnectTimeout=10 -- ${quote(address)} echo nazar-ok`);
         if (!stdout.includes('nazar-ok') && this.runLocation?.name === name) {
             const openTerminal = 'Open Terminal';
             const reason = stderr.trim().split('\n').at(-1);
-            const answer = await vscode.window.showWarningMessage(`${this.host} cannot log in to ${name} without asking you. Terminals ask for what is missing, but the commands of AI Assist will fail.${reason ? ` ssh says: ${reason}` : ''}`, openTerminal);
+            const answer = await vscode.window.showWarningMessage(`${this.host} cannot log in to ${name}${user ? ` as ${user}` : ''} without asking you. Terminals ask for what is missing, but the commands of AI Assist will fail.${reason ? ` ssh says: ${reason}` : ''}`, openTerminal, CHANGE_ACCOUNT);
+            if (answer === CHANGE_ACCOUNT) {
+                await this.changeAccount(await this.find(name));
+            }
             if (answer === openTerminal) {
-                const { shellPath, shellArgs } = nodeTerminal({ name, address });
-                vscode.window.createTerminal({ name, shellPath, shellArgs }).show();
+                vscode.window.createTerminal(nodeTerminal({ name, address, user })).show();
             }
         }
     }
@@ -409,7 +498,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         const current = (name: string | undefined) => this.runLocation?.name === name ? 'current' : '';
         const items = this.list().then(nodes => [
             { label: this.host, description: ['host', ...nodes.filter(node => node.isHost).map(describeUse), current(undefined)].filter(text => text).join(', '), node: undefined },
-            ...nodes.filter(node => !node.isHost).map(node => ({ label: node.name, description: [describeState(node).label, describeUse(node), current(node.name)].filter(text => text).join(', '), node })),
+            ...nodes.filter(node => !node.isHost).map(node => ({ label: node.name, description: [this.users.get(node.name), describeState(node).label, describeUse(node), current(node.name)].filter(text => text).join(', '), node })),
         ]);
         try {
             const picked = await vscode.window.showQuickPick(items, { title: 'Where New Terminals and Commands of AI Assist Run', matchOnDescription: true });

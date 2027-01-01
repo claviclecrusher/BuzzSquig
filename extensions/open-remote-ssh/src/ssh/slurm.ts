@@ -74,20 +74,41 @@ export interface NodeLogin {
     readonly port: number;
 }
 
-/** Asks `ssh` on the host for the user, address and port of nodes. An entry in its configuration can be for the name or for the address that Slurm uses. */
-export async function readNodeLogins(conn: Pick<SSHClient, 'exec'>, nodes: readonly Pick<SlurmNode, 'name' | 'address'>[]): Promise<NodeLogin[]> {
-    const { stdout } = await conn.exec(`bash -c 'for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done' bash ${nodes.map(({ name, address }) => `${quote(name)} ${quote(address)}`).join(' ')}`);
-    const answers = stdout.split(/^nazar==node\r?$/m).slice(1).map(settings => {
+/**
+ * Asks `ssh` on the host for the user, address and port of nodes. An entry in its configuration can be for the name or for the address that Slurm uses,
+ * or have another name and lead to the node.
+ * @param accounts The users that were chosen for nodes, by the name of the node. They win over the configuration.
+ */
+export async function readNodeLogins(conn: Pick<SSHClient, 'exec'>, nodes: readonly (Pick<SlurmNode, 'name' | 'address'> & Partial<Pick<SlurmNode, 'isHost'>>)[], accounts: Readonly<Record<string, string>> = {}): Promise<NodeLogin[]> {
+    const { stdout } = await conn.exec(`bash -c 'echo "nazar==user $(id -un)"; for node; do echo "nazar==node"; ssh -G -- "$node" 2>/dev/null; done; set -f; tr -d "\\"\\r" < ~/.ssh/config 2>/dev/null | while read -r key hosts || [ -n "$key" ]; do [ "\${key,,}" = host ] || continue; for host in $hosts; do case "$host" in *[*?!]*) continue;; esac; echo "nazar==entry $host"; ssh -G -- "$host" 2>/dev/null </dev/null; done; done' bash ${nodes.map(({ name, address }) => `${quote(name)} ${quote(address)}`).join(' ')}`);
+    const ownUser = /^nazar==user (?<user>.+?)\r?$/m.exec(stdout)?.groups?.user;
+    const answers = stdout.split(/^nazar==(?=node\r?$|entry )/m).slice(1).map(settings => {
         const setting = (key: string) => new RegExp(`^${key} (?<value>.+?)\\r?$`, 'm').exec(settings)?.groups?.value;
-        return { hostname: setting('hostname'), user: setting('user'), port: Number(setting('port')) || 22 };
+        return { entry: setting('entry'), hostname: setting('hostname'), user: setting('user'), port: Number(setting('port')) || 22 };
     });
-    return nodes.map(({ name, address }, index) => {
-        const [byName, byAddress] = answers.slice(2 * index);
-        // Without an entry the name stays as it is, and may mean nothing to the host
-        const isKnownByName = !!byName?.hostname && byName.hostname !== name.toLowerCase();
-        const login = isKnownByName ? byName : byAddress;
-        return { name, address: isKnownByName ? name : address, hostname: login?.hostname ?? address, user: login?.user, port: login?.port ?? 22 };
+    const entries = answers.filter(({ entry }) => entry);
+    /** Whether the configuration says more about it than where it is. */
+    const isSet = (login: typeof answers[number] | undefined) => !!login && (!!ownUser && login.user !== ownUser || login.port !== 22);
+    return nodes.map(({ name, address, isHost }, index) => {
+        if (isHost) {
+            return { name, address, hostname: address, user: ownUser, port: 22 };
+        }
+        const [byName, byAddress] = answers.slice(2 * index, 2 * index + 2);
+        // Without an entry the name stays as it is, and may mean nothing to the host. An entry can also set only the user or the port.
+        const isKnownByName = !!byName?.hostname && (byName.hostname !== name.toLowerCase()
+            || isSet(byName) && (byName.user !== byAddress?.user || byName.port !== byAddress?.port));
+        const isNode = (hostname: string | undefined) => hostname?.toLowerCase() === address.toLowerCase() || hostname?.toLowerCase() === name.toLowerCase();
+        const other = isKnownByName || isSet(byAddress) ? undefined : entries.find(login => isNode(login.hostname) && isSet(login));
+        const login = isKnownByName ? byName : other ?? byAddress;
+        const target = isKnownByName ? name : other?.entry ?? address;
+        const account = Object.hasOwn(accounts, name) ? accounts[name] : undefined;
+        return { name, address: account ? `${account}@${target}` : target, hostname: login?.hostname ?? address, user: account ?? login?.user, port: login?.port ?? 22 };
     });
+}
+
+/** What is wrong with the name of a user, or undefined when `ssh` takes it. */
+export function accountProblem(user: string): string | undefined {
+    return /^-|[\s'"`;&<>|(){}$\\]/.test(user) ? 'This cannot be the name of a user.' : undefined;
 }
 
 // In a login shell, because many clusters only add Slurm to the PATH there
