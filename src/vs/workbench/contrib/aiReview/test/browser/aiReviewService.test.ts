@@ -475,6 +475,31 @@ suite('AiReviewService', () => {
 		});
 	});
 
+	test('changes wait again in a file that is back after it was deleted, but not after it was rejected', async () => {
+		const { instantiationService, inWindow, write } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const counts: number[] = [];
+		await inWindow(async service => {
+			const waiting = () => service.pendingFiles.get().reduce((count, file) => count + file.hunks.get().length, 0);
+			await write(text);
+			await edit(service, 2, 'two', 'TWO');
+			await instantiationService.get(IWorkingCopyFileService).delete([{ resource: uri }], CancellationToken.None);
+			counts.push(waiting());
+			await write(text.replace('two', 'TWO'));
+			await waitForState(service.pendingFiles, files => files.length > 0);
+			counts.push(waiting());
+			await service.rejectFile(uri);
+
+			const created = uri.with({ path: '/new.txt' });
+			await service.createFile(created, 'new\n', 'AI');
+			await service.rejectFile(created);
+			await fileService.writeFile(created, VSBuffer.fromString('new\n'));
+			await timeout(50);
+			counts.push(waiting());
+		});
+		assert.deepStrictEqual(counts, [0, 1, 0]);
+	});
+
 	test('changes that could not be opened at the start still wait when the AI changes the file again', async () => {
 		const { write, files, storage, inWindow } = setup();
 		await write(text);

@@ -607,6 +607,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		if (event.operation === FileOperation.DELETE) {
 			for (const { target } of event.files) {
 				for (const { file } of this._tracked.get().filter(tracked => isEqualOrParent(tracked.file.uri, target))) {
+					// The user can undo it in the Explorer. What the review deletes itself is decided.
+					if (file.pending.get() && !this._busy.has(file.uri)) {
+						this._remember(this._stored(file));
+					}
 					this._untrack(file.uri);
 				}
 			}
