@@ -38,7 +38,7 @@ import { IEditorGroupsService } from '../../../services/editor/common/editorGrou
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AiReviewCommandId, ctxAiReviewPending, ctxInAiChat } from '../../aiReview/common/aiReview.js';
 import { ILines, neighbourMark } from '../common/coreMarks.js';
-import { autoCheckSetting, CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreComparisonService, ICoreMarksService, ICoreSymbolMapService, ISymbolMapProgress, SymbolMapState } from '../common/coreView.js';
+import { autoCheckSetting, CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ctxOnCoreMark, ICoreAcceptedService, ICoreComparisonService, ICoreMarksService, ICoreProjectService, ICoreSymbolMapService, ISymbolMapProgress, SymbolMapState } from '../common/coreView.js';
 import { ISymbolFile } from '../common/symbolMap.js';
 import { AiViewPane } from './aiViewPane.js';
 import { AlgorithmViewPane } from './algorithmViewPane.js';
@@ -47,6 +47,7 @@ import { CoreAcceptedService } from './coreAcceptedService.js';
 import { CoreComparisonService, IFoundBlock } from './coreComparisonService.js';
 import { CoreMarkController, orderedMarks, selectedLines } from './coreMarkController.js';
 import { CoreMarksService } from './coreMarksService.js';
+import { CoreProjectService, ICurrentProject } from './coreProjectService.js';
 import { CoreSymbolMapService } from './coreSymbolMapService.js';
 import { AiViewInput, AlgorithmViewInput, ComparisonViewInput, CoreViewInput } from './coreViewInput.js';
 import { CoreViewPane } from './coreViewPane.js';
@@ -54,6 +55,7 @@ import { CoreViewSwitch, showView, shownView, View, viewOrder } from './viewSwit
 
 registerSingleton(ICoreSymbolMapService, CoreSymbolMapService, InstantiationType.Delayed);
 registerSingleton(ICoreMarksService, CoreMarksService, InstantiationType.Delayed);
+registerSingleton(ICoreProjectService, CoreProjectService, InstantiationType.Delayed);
 registerSingleton(ICoreAcceptedService, CoreAcceptedService, InstantiationType.Delayed);
 registerSingleton(ICoreComparisonService, CoreComparisonService, InstantiationType.Delayed);
 
@@ -111,6 +113,22 @@ CommandsRegistry.registerCommand('_coreView.symbolMapProgress', (accessor, progr
 CommandsRegistry.registerCommand('_coreView.symbolMapChanged', (accessor, files: ISymbolFile[]) => (accessor.get(ICoreSymbolMapService) as CoreSymbolMapService).update(files));
 CommandsRegistry.registerCommand('_coreView.addMark', (accessor, uri: UriComponents, startLine: number, endLine: number, note?: string) => accessor.get(ICoreMarksService).add(URI.revive(uri), startLine, endLine, note));
 CommandsRegistry.registerCommand('_coreView.ruleChecked', (accessor, id: string, blocks: readonly IFoundBlock[]) => (accessor.get(ICoreComparisonService) as CoreComparisonService).take(id, blocks));
+
+CommandsRegistry.registerCommand('_coreView.repositoriesChanged', (accessor, repositories: readonly UriComponents[]) => (accessor.get(ICoreProjectService) as CoreProjectService).setRepositories(repositories));
+CommandsRegistry.registerCommand('_coreView.project', async (accessor): Promise<ICurrentProject> => {
+	const projects = accessor.get(ICoreProjectService) as CoreProjectService;
+	await projects.load();
+	return projects.forAssistant();
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: CoreViewCommandId.ChooseProject, title: localize2('chooseProject', "Choose the Project for the Views and AI Assist"), f1: true });
+	}
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(ICoreProjectService).choose();
+	}
+});
 
 // --- switching between the views
 

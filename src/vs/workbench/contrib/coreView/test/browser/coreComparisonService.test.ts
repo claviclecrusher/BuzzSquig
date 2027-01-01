@@ -6,6 +6,7 @@ import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { IReference } from '../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
@@ -21,7 +22,9 @@ import { TextModelResolverService } from '../../../../services/textmodelResolver
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { checkRulesCommand, CoreComparisonService, IFoundBlock } from '../../browser/coreComparisonService.js';
+import { checkRulesCommand, CoreComparisonService, IFoundBlock, rulesInProject } from '../../browser/coreComparisonService.js';
+import { CoreProject } from '../../common/coreProject.js';
+import { ICoreProjectService } from '../../common/coreView.js';
 
 suite('CoreComparisonService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -39,6 +42,8 @@ suite('CoreComparisonService', () => {
 		const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, store);
 		instantiationService.stub(IWorkspaceContextService, new TestContextService(new Workspace('test', [{ uri: root, name: 'project', index: 0, toResource: at } as never])));
 		instantiationService.stub(ITextModelService, store.add(instantiationService.createInstance(TextModelResolverService)));
+		const project = observableValue('project', new CoreProject(undefined, 'project', new Set()));
+		instantiationService.stub(ICoreProjectService, { current: project, load: async () => { } } as Partial<ICoreProjectService> as ICoreProjectService);
 		const requests: { readonly rule: string; readonly isPartial: boolean; readonly blocks: readonly { readonly title: string; readonly isChanged: boolean }[]; readonly excluded: readonly unknown[] }[] = [];
 		store.add(CommandsRegistry.registerCommand(checkRulesCommand, () => { }));
 		instantiationService.stub(ICommandService, {
@@ -62,7 +67,7 @@ suite('CoreComparisonService', () => {
 		await service.whenReady();
 		let reference: IReference<IResolvedTextEditorModel> | undefined;
 		return {
-			service, write, requests, fileService,
+			service, write, requests, fileService, project,
 			shown: async () => {
 				await settled();
 				return service.rules.get().map(({ text, isChecked, blocks }) => `${text}${isChecked ? '' : ' (new)'}: ${blocks.map(({ title, state, places }) => `${title} ${state} ${places.map(({ startLine, endLine, isLost }) => isLost ? 'lost' : `${startLine}-${endLine}`).join(' ')}`).join(', ')}`);
@@ -233,6 +238,25 @@ suite('CoreComparisonService', () => {
 		};
 		await service.check();
 		assert.deepStrictEqual([await linked, await shown(), (await saved()).length], [false, ['One: One kept 3-4', 'Two: Two kept 3-4'], 2]);
+	});
+
+	test('a check of one project keeps what was found in the others', async () => {
+		let answer = [found('in a', 3, 4), { ...found('in b', 3, 4), places: [{ uri: at('b/b.py'), startLine: 3, endLine: 4 }] }];
+		const { service, write, shown, requests, project } = await setup('- One', () => answer);
+		await write('b/b.py', code);
+		await service.check();
+		const both = await shown();
+		const repositories = new Set([root.toString(), at('b').toString()]);
+		project.set(new CoreProject(at('b').toString(), 'b', repositories), undefined);
+		answer = [{ ...found('new in b', 6, 7), places: [{ uri: at('b/b.py'), startLine: 6, endLine: 7 }] }];
+		await service.check();
+		const inProject = rulesInProject(service.rules.get(), project.get()).flatMap(({ blocks }) => blocks.map(({ title }) => title));
+		assert.deepStrictEqual({ both, after: await shown(), inProject, asked: requests.map(({ blocks }) => blocks.map(({ title }) => title)) }, {
+			both: ['One: in a kept 3-4, in b kept 3-4'],
+			after: ['One: in a kept 3-4, new in b kept 6-7'],
+			inProject: ['new in b'],
+			asked: [[], ['in b']],
+		});
 	});
 
 	test('a damaged file is not overwritten', async () => {

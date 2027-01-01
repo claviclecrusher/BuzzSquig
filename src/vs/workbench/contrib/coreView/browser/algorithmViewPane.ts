@@ -24,12 +24,12 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
-import { algorithmViewEditorId, ICoreMarksService, ICoreSymbolMapService } from '../common/coreView.js';
+import { algorithmViewEditorId, ICoreMarksService, ICoreProjectService, ICoreSymbolMapService } from '../common/coreView.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
 import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
+import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewToolbar.js';
 
 /** Registered by the AI Assist extension. */
 const recommendCommand = '_aiAssist.recommendImportantCode';
@@ -92,6 +92,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
@@ -144,6 +145,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		}
 		// For the names of the methods.
 		this._symbolMapService.load();
+		this._projectService.load(options?.from?.uri);
 		this._from = options?.from && { file: options.from.uri.toString(), line: options.from.line };
 		this._schedule();
 	}
@@ -154,6 +156,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		this._regions = store.add(this._instantiationService.createInstance(CoreRegions, true, undefined));
 		store.add(this._regions.onDidChange(() => this._schedule()));
 		store.add(autorun(reader => {
+			this._projectService.current.read(reader);
 			this._marksService.marks.read(reader);
 			this._reviewService.pendingFiles.read(reader);
 			this._schedule();
@@ -214,7 +217,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		this._schedule();
 		try {
 			await this._marksService.whenReady();
-			const known = this._marksService.marks.get().filter(({ isLost }) => !isLost).map(({ uri, startLine, endLine, note }) => ({ uri, startLine, endLine, note }));
+			const known = this._marksService.marks.get().filter(({ uri, isLost }) => !isLost && this._projectService.contains(uri)).map(({ uri, startLine, endLine, note }) => ({ uri, startLine, endLine, note }));
 			await this._commandService.executeCommand(recommendCommand, known);
 		} catch (error) {
 			this._notificationService.error(error);
@@ -400,6 +403,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 	}
 
 	private _fillAlgorithmToolbar(regions: readonly ICoreRegion[], store: DisposableStore): void {
+		store.add(this._instantiationService.createInstance(ProjectButton, this._toolbar));
 		const marks = regions.reduce((sum, region) => sum + region.marks.length, 0);
 		append(this._toolbar, $('span.core-view-hint.marks')).textContent = marks === 1 ? localize('oneMark', "1 piece of important code") : localize('marks', "{0} pieces of important code", marks);
 		if (regions.some(region => region.marks.some(({ order }) => order !== undefined))) {
@@ -409,12 +413,12 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 			this._addRecommendButton(this._toolbar, 'text', localize('recommend', "Recommend"), store);
 		}
 		append(this._toolbar, $('.core-view-space'));
-		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._commandService, store, this._hoverService);
+		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
-	/** There is neither important code nor an AI change, also none that is still loaded or was lost. */
+	/** There is neither important code nor an AI change in the project, also none that is still loaded or was lost. */
 	private _isEmpty(): boolean {
-		return this._isReady && !this._marksService.marks.get().length && !this._reviewService.pendingFiles.get().length;
+		return this._isReady && ![...this._marksService.marks.get(), ...this._reviewService.pendingFiles.get()].some(({ uri }) => this._projectService.contains(uri));
 	}
 
 	private _renderMessage(): void {

@@ -31,12 +31,13 @@ import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
-import { autoCheckSetting, comparisonViewEditorId, IComparedBlock, IComparedPlace, IComparedRule, ICoreComparisonService, ICoreSymbolMapService, RuleState, SymbolMapState } from '../common/coreView.js';
+import { autoCheckSetting, comparisonViewEditorId, IComparedBlock, IComparedPlace, IComparedRule, ICoreComparisonService, ICoreProjectService, ICoreSymbolMapService, RuleState, SymbolMapState } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
+import { rulesInProject } from './coreComparisonService.js';
 import { ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, iconButton, IRegionHost, maxEditorHeight, regionHeaderHeight, RegionView } from './coreViewBlocks.js';
 import { ComparisonViewInput, ICoreViewOptions } from './coreViewInput.js';
-import { codeLineHeight } from './coreViewToolbar.js';
+import { codeLineHeight, ProjectButton } from './coreViewToolbar.js';
 import { loadMath, renderMathText } from './mathText.js';
 import { ProjectViewPane } from './projectViewPane.js';
 
@@ -90,6 +91,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreComparisonService private readonly _comparisonService: ICoreComparisonService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IAiReviewService private readonly _reviewService: IAiReviewService,
 		@IModelService private readonly _modelService: IModelService,
 		@IHoverService private readonly _hoverService: IHoverService,
@@ -133,6 +135,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		await super.setInput(input, options, context, token);
 		// For the names of the functions.
 		this._symbolMapService.load();
+		this._projectService.load(options?.from?.uri);
 		if (this._data.value) {
 			this._comparisonService.refresh();
 		} else {
@@ -140,6 +143,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 			store.add(this._comparisonService.follow());
 			const isAutomatic = observableConfigValue(autoCheckSetting, false, this._configurationService);
 			store.add(autorun(reader => {
+				this._projectService.current.read(reader);
 				this._comparisonService.rules.read(reader);
 				this._comparisonService.progress.read(reader);
 				this._symbolMapService.files.read(reader);
@@ -168,7 +172,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 	// --- from the data to the blocks
 
 	protected _update(): void {
-		const rules = this._comparisonService.rules.get();
+		const rules = rulesInProject(this._comparisonService.rules.get(), this._projectService.current.get());
 		const progress = this._comparisonService.progress.get();
 		this._fillToolbar(store => this._fillComparisonToolbar(rules, store));
 		this._message.textContent = this._isReady && !rules.length ? localize('nothing', "No rules yet. Write down what the code of this project has to keep to with Edit Rules.") : '';
@@ -345,7 +349,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 			return [...this._symbolMapService.files.get()].flatMap(([key, symbols]) => {
 				const uri = URI.parse(key);
 				const path = this._labelService.getUriLabel(uri, { relative: true });
-				return folder && isEqualOrParent(uri, folder.uri) ? symbols.map((symbol): IQuickPickItem & { readonly uri: URI; readonly symbol: ISymbolEntry } => ({ label: symbol.name, description: `${path}:${symbol.startLine}`, uri, symbol })) : [];
+				return folder && isEqualOrParent(uri, folder.uri) && this._projectService.contains(uri) ? symbols.map((symbol): IQuickPickItem & { readonly uri: URI; readonly symbol: ISymbolEntry } => ({ label: symbol.name, description: `${path}:${symbol.startLine}`, uri, symbol })) : [];
 			});
 		})();
 		const picked = await this._quickInputService.pick(items, { placeHolder: localize('pickCode', "The function or class that belongs to the rule"), matchOnDescription: true });
@@ -358,6 +362,7 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 
 	private _fillComparisonToolbar(rules: readonly IComparedRule[], store: DisposableStore): void {
 		const progress = this._comparisonService.progress.get();
+		store.add(this._instantiationService.createInstance(ProjectButton, this._toolbar));
 		append(this._toolbar, $('span.core-view-hint')).textContent = rules.length === 1 ? localize('oneRule', "1 rule") : localize('ruleCount', "{0} rules", rules.length);
 		// A rule without blocks is one thing to check itself, unless it was found to have no code.
 		const found = rules.flatMap((rule): RuleState[] => rule.blocks.length || isWithoutCode(rule) ? rule.blocks.map(({ state }) => state) : ['check']);

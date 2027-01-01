@@ -5,12 +5,14 @@
 import { Throttler } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { aiLogFolder, ILogPlace, ILogRequest, parseAiLog } from '../common/aiLog.js';
+import { aiLogFolder, ILogPlace, ILogRequest, parseAiLog, placesOf } from '../common/aiLog.js';
+import { ICoreProjectService } from '../common/coreView.js';
 
 /** How many requests are read at first, and with each step back. */
 const pageSize = 30;
@@ -34,6 +36,7 @@ export class AiLogReader extends Disposable {
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
+		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -43,7 +46,17 @@ export class AiLogReader extends Disposable {
 				this.refresh();
 			}
 		}));
-		this.refresh();
+		this._register(autorun(reader => {
+			this._projectService.current.read(reader);
+			this._wanted = pageSize;
+			this.refresh();
+		}));
+	}
+
+	/** What names no file, such as an answer about commands, belongs to every project. */
+	private _isShown(request: ILogRequest): boolean {
+		const uris = placesOf(request).map(place => this.resolve(place)).filter(uri => uri !== undefined);
+		return !uris.length || uris.some(uri => this._projectService.contains(uri));
 	}
 
 	readEarlier(): void {
@@ -91,11 +104,11 @@ export class AiLogReader extends Disposable {
 		let read = 0;
 		if (this._readsAll) {
 			// Over SSH, one after the other would take a round trip each.
-			requests.push(...(await Promise.all(files.map(file => this._readDay(file)))).flat());
+			requests.push(...(await Promise.all(files.map(file => this._readDay(file)))).flat().filter(request => this._isShown(request)));
 			read = files.length;
 		}
 		for (; read < files.length && (requests.length < this._wanted || files[read].name === files[read - 1].name); read++) {
-			requests.push(...await this._readDay(files[read]));
+			requests.push(...(await this._readDay(files[read])).filter(request => this._isShown(request)));
 		}
 		if (this._store.isDisposed) {
 			return;

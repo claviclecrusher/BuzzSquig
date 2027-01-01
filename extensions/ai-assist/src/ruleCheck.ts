@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { agentLoop, friendly, isCancellation, ToolInput, ToolOutcome } from './model';
+import { Projects, Scope } from './projects';
 import { ruleCheckMessage, ruleCheckPrompt } from './prompts';
 import { ReadFiles, withoutChat } from './readFiles';
 import { ModelPick, Settings } from './settings';
@@ -67,6 +68,7 @@ export class RuleChecker implements vscode.Disposable {
 		private readonly settings: Settings,
 		private readonly tools: WorkspaceTools,
 		private readonly symbols: SymbolMap,
+		private readonly projects: Projects,
 		/** Whether the assistant is at work in the chat, where it may be changing the code. */
 		private readonly isBusy: () => boolean,
 	) { }
@@ -81,7 +83,8 @@ export class RuleChecker implements vscode.Disposable {
 		try {
 			await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: vscode.l10n.t("Checking the rules") }, async () => {
 				const pick = await this.settings.resolve('chat');
-				const [workspace, symbolMap] = await Promise.all([this.tools.describe(), this.symbols.forMessage()]);
+				const scope = await this.projects.scope();
+				const [workspace, symbolMap] = await Promise.all([this.tools.describe(scope), this.symbols.forMessage(scope)]);
 				const context = [workspace, ...(symbolMap ? [symbolMap] : [])].join('\n\n');
 				const groups: RuleRequest[][] = [];
 				for (let start = 0; start < rules.length; start += rulesPerRequest) {
@@ -97,7 +100,7 @@ export class RuleChecker implements vscode.Disposable {
 							return;
 						}
 						try {
-							await this.check(pick, context, group, id => reported.add(id), source.token);
+							await this.check(pick, context, scope, group, id => reported.add(id), source.token);
 						} catch (error) {
 							failure ??= { error };
 						}
@@ -127,9 +130,9 @@ export class RuleChecker implements vscode.Disposable {
 		this.stop();
 	}
 
-	private async check(pick: ModelPick, workspace: string, rules: readonly RuleRequest[], onReport: (id: string) => void, token: vscode.CancellationToken): Promise<void> {
+	private async check(pick: ModelPick, workspace: string, scope: Scope, rules: readonly RuleRequest[], onReport: (id: string) => void, token: vscode.CancellationToken): Promise<void> {
 		const placeOf = ({ uri, startLine, endLine }: Lines) => `${this.tools.display(vscode.Uri.from(uri))}:${startLine}-${endLine}`;
-		const files = new ReadFiles(this.tools, token);
+		const files = new ReadFiles(this.tools, token, scope);
 		await agentLoop({
 			pick,
 			system: ruleCheckPrompt,

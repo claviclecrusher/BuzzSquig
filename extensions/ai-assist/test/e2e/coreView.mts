@@ -656,7 +656,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Alt+KeyQ');
 		await page.keyboard.press('Alt+KeyQ');
 		await page.keyboard.press('Alt+KeyQ');
-		await editor.until('nothing yet', async () => (await ai.locator('.core-view-message').innerText()).startsWith('No decisions yet'), soon);
+		await editor.until('nothing yet', async () => (await ai.locator('.core-view-message').innerText()).startsWith('No decisions about this project yet'), soon);
 		await send('Find the cause');
 		const blocks = (kind: string) => ai.locator(`.ai-view-block.${kind} .ai-view-text`).allInnerTexts();
 		await editor.until('what was done for it', async () => await ai.locator('.decision .ai-view-link').allInnerTexts().then(String) === 'train.py:5', 2 * soon);
@@ -788,6 +788,92 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('it stays closed', async () => await tabs.count() > 0 && await page.locator('.part.activitybar').isVisible() && !await page.locator('.part.sidebar').isVisible(), soon);
 		await page.keyboard.press('Control+KeyB');
 		await editor.until('open again', isEditorView, soon);
+	},
+	async 'one project at a time'() {
+		// A repository that was cloned into the folder
+		const cloned = projectFolder(`${root}/nanotron`, isRemote ? ssh : undefined);
+		write('nanotron/net.py', 'class Net:\n    def forward(self, x):\n        return x\n');
+		cloned.git('init', '-q');
+		cloned.git('add', '.');
+		cloned.git('commit', '-q', '-m', 'Start');
+		await goTo('structure');
+		const files = async () => {
+			await fit();
+			return (await core.locator('.core-container-header .name').allInnerTexts()).filter(name => name !== 'scratch.py').sort().join();
+		};
+		const own = 'data.py,model.py,train.py,utils/text';
+		const project = (view: Locator) => view.locator('.core-view-project .project');
+		const choose = async (view: Locator, name: RegExp) => {
+			await project(view).click();
+			await page.locator('.quick-input-list .monaco-list-row').filter({ has: page.locator('.label-name', { hasText: name }) }).click();
+		};
+		check(await project(core).innerText(), 'mini gpt', 'the project of the folder');
+		await button('Fold All').click();
+		await sleep(2000);
+		check(await files(), own, 'without the repository inside of it');
+		await project(core).click();
+		await page.locator('.quick-input-list .monaco-list-row', { hasText: 'nanotron' }).waitFor();
+		await picture('14-projects');
+		await page.keyboard.press('Escape');
+		await choose(core, /^nanotron$/);
+		await editor.until('only the other project', async () => await files() === 'net.py' && await project(core).innerText() === 'nanotron', soon);
+		await picture('15-other-project');
+		for (const [name, view] of [['algorithm', algorithms], ['AI', ai], ['comparison', comparison]] as const) {
+			await goTo(name);
+			await project(view).waitFor();
+			check(await project(view).innerText(), 'nanotron', `also in the ${name} view`);
+			check(await view.locator('.core-region').count(), 0, 'without code of the first');
+		}
+		await goTo('algorithm');
+		cloned.write('README.md', 'Its net is the identity');
+		scripts['Recommend the important code'] = [
+			[{ tool: 'read_file', input: { path: 'model.py' } }, { tool: 'read_file', input: { path: 'nanotron/net.py' } }],
+			[{ tool: 'recommend_code', input: { places: [{ place: 'nanotron/net.py:2-3', title: 'Identity', reason: 'It is the net' }] } }],
+			[{ text: 'Done' }],
+		];
+		await algorithms.locator('.core-view-message').getByRole('button', { name: 'Have the AI read the documents' }).click();
+		await page.locator('.quick-input-list .monaco-list-row', { hasText: 'It is the net' }).waitFor();
+		const asked = (await (await fetch(`${mock.url}/log/claude`)).json()).filter((request: object) => JSON.stringify(request).includes('Recommend the important code')).slice(-2).map((request: object) => JSON.stringify(request));
+		check([asked[0].includes('Its net is the identity'), asked[0].includes('Its method is the scaled attention'), asked[0].includes('CausalSelfAttention'), asked[1].includes('model.py is not in the current project')], [true, false, false, true], 'the recommendation is about it alone');
+		await page.keyboard.press('Escape');
+		await goTo('comparison');
+		await choose(comparison, /^mini gpt \(Everything\)$/);
+		await comparison.locator('.core-region').first().waitFor();
+		await goTo('structure');
+		await editor.until('everything', async () => /data\.py,model\.py,nanotron.*,train\.py/.test(await files()), soon);
+		await choose(core, /^mini gpt$/);
+		await editor.until('the first project again', async () => !(await files()).includes('nanotron') && (await files()).includes('model.py'), soon);
+	},
+	async 'AI Assist reads the project and what the user names'() {
+		const look = [{ tool: 'read_file', input: { path: 'nanotron/net.py' } }, { tool: 'search', input: { query: 'class' } }, { tool: 'list_files', input: {} }, { tool: 'find_symbols', input: { query: 'Net' } }];
+		scripts['Look around'] = [look, [{ tool: 'run_command', input: { command: 'cat nanotron/net.py' } }], [{ text: 'Seen.' }]];
+		scripts['Do it like'] = [look, [{ text: 'Seen it all.' }]];
+		const chat = await chatOf(page);
+		const project = chat.locator('.project');
+		/** Which results of the last answer have code or files of the other project, and the description of the workspace. */
+		const seen = async () => {
+			const { messages } = (await (await fetch(`${mock.url}/log/claude`)).json()).at(-1);
+			return messages.slice(-2 - 2 * look.length).flatMap(({ content }: { content: string | { type: string; content: unknown }[] }) => Array.isArray(content) ? content : [])
+				.filter(({ type }: { type: string }) => type === 'tool_result').slice(0, look.length).map(({ content }: { content: unknown }) => /net\.py[:\n"\\]|class Net|Net .*net\.py/.test(JSON.stringify(content).replace('nanotron/net.py is not in', '')));
+		};
+		await runCommand(page, 'AI Assist: New Chat');
+		await editor.until('the project is there', async () => await project.innerText() === 'Project: mini gpt', soon);
+		await chat.locator('.select.mode select').selectOption('auto');
+		await send('Look around');
+		await chat.locator('.step.waiting', { hasText: 'It names another project: nanotron' }).waitFor();
+		check(await seen(), [false, false, false, false], 'nothing of the other project');
+		await picture('16-command-asks');
+		await chat.locator('.question').getByRole('button', { name: 'Skip' }).click();
+		await chat.getByText('Seen.', { exact: true }).waitFor();
+		await send('Do it like nanotron');
+		await chat.getByText('Seen it all.').waitFor();
+		check(await seen(), [true, true, true, true], 'all of it once it is named');
+		check((await project.innerText()).replace(/\s+/g, ' ').trim(), 'Project: mini gpt+ nanotron', 'which the panel says');
+		await picture('17-named');
+		await runCommand(page, 'AI Assist: New Chat');
+		await editor.until('until the chat ends', async () => await project.innerText() === 'Project: mini gpt', soon);
+		await chat.locator('.select.mode select').selectOption('edit');
+		await goTo('editor');
 	},
 	async 'open blocks stay open over a restart'() {
 		await page.keyboard.press('Alt+KeyQ');

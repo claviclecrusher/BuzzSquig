@@ -75,6 +75,11 @@ interface WorkspaceFiles {
 	display(uri: vscode.Uri): string;
 }
 
+/** The files that count. */
+interface Within {
+	contains(uri: vscode.Uri): boolean;
+}
+
 /** A file as the structure view gets it. Without `symbols` it is gone. */
 interface FileEntry {
 	readonly uri: vscode.Uri;
@@ -182,6 +187,9 @@ export class SymbolMap implements vscode.Disposable {
 	private revision = 0;
 	private withSimilar = false;
 	private readonly changedFiles = new vscode.EventEmitter<readonly string[]>();
+	private readonly listed = new vscode.EventEmitter<readonly vscode.Uri[]>();
+	/** Tells which files with code there are, each time that was looked for. */
+	readonly onDidList = this.listed.event;
 	/** Tells the paths of files that were read anew. */
 	readonly onDidChange = this.changedFiles.event;
 
@@ -191,7 +199,7 @@ export class SymbolMap implements vscode.Disposable {
 	constructor(private readonly context: vscode.ExtensionContext, private readonly workspace: WorkspaceFiles) { }
 
 	/** The map for a message: whole or an overview. Undefined when there is no source code. */
-	async forMessage(): Promise<string | undefined> {
+	async forMessage(scope: Within): Promise<string | undefined> {
 		this.isWritten = true;
 		const ready = this.ready().then(() => {
 			this.write();
@@ -203,13 +211,18 @@ export class SymbolMap implements vscode.Disposable {
 		let timer: NodeJS.Timeout | undefined;
 		const isReady = await Promise.race([ready, new Promise<false>(resolve => timer = setTimeout(() => resolve(false), maxWait))]);
 		clearTimeout(timer);
-		return isReady ? promptText(this.describedFiles(), maxPromptLength)
+		return isReady ? promptText(this.filesIn(scope), maxPromptLength)
 			: isReady === false ? '<symbol_map>\nThe map of the classes and functions is still being made. find_symbols waits for it.\n</symbol_map>' : undefined;
 	}
 
-	async find(query: string, within: string | undefined): Promise<string> {
+	async find(query: string, within: string | undefined, scope: Within): Promise<string> {
 		await this.ready();
-		return findText(this.describedFiles(), query, within, maxAnswerLength);
+		return findText(this.filesIn(scope), query, within, maxAnswerLength);
+	}
+
+	/** The files of `scope` with what is in them. */
+	private filesIn(scope: Within): ReadonlyMap<string, readonly MapSymbol[]> {
+		return new Map([...this.describedFiles()].filter(([name]) => scope.contains(this.uris.get(name)!)));
 	}
 
 	/** Everything, for the structure view, which hears of changes from then on. */
@@ -272,9 +285,24 @@ export class SymbolMap implements vscode.Disposable {
 		await this.writeCache();
 	}
 
-	private async list(): Promise<vscode.Uri[]> {
+	private async codeFiles(): Promise<vscode.Uri[]> {
 		const found = await this.workspace.files([`**/*.{${sourceExtensions.join(',')}}`], maxFiles);
 		return found.filter(uri => languageOf(uri.path) && !skipped.test(this.workspace.display(uri)));
+	}
+
+	/** The files with code, looked for anew. The map takes over those it did not hear of: of a new folder only the folder is told. */
+	async currentFiles(): Promise<vscode.Uri[]> {
+		const found = await this.codeFiles();
+		if (this.built && found.some(uri => !this.uris.has(this.workspace.display(uri)))) {
+			this.listAgain();
+		}
+		return found;
+	}
+
+	private async list(): Promise<vscode.Uri[]> {
+		const found = await this.codeFiles();
+		this.listed.fire(found);
+		return found;
 	}
 
 	/** Parses `uris`, which are all files when `cache` is given. */
@@ -388,11 +416,11 @@ export class SymbolMap implements vscode.Disposable {
 		}));
 	}
 
-	/** The symbols without a summary in the files `names`, or in all. The code is read again: the map only keeps its hash. */
-	async unsummarized(names?: Iterable<string>, token?: vscode.CancellationToken): Promise<Unsummarized[]> {
+	/** The symbols without a summary in the files `names` of `scope`, or in all of it. The code is read again: the map only keeps its hash. */
+	async unsummarized(scope: Within, names?: Iterable<string>, token?: vscode.CancellationToken): Promise<Unsummarized[]> {
 		await this.ready();
 		const found = new Map<string, Unsummarized[]>();
-		const wanted = [...names ?? this.model.rawFiles.keys()].sort();
+		const wanted = [...names ?? this.model.rawFiles.keys()].filter(name => this.uris.has(name) && scope.contains(this.uris.get(name)!)).sort();
 		const queue = wanted[Symbol.iterator]();
 		await Promise.all(Array.from({ length: parallel }, async () => {
 			for (const name of queue) {

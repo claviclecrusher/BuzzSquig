@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { ToolInput, ToolOutcome } from './model';
+import { Scope } from './projects';
 import { WorkspaceTools } from './tools';
 
 /** What `agentLoop` tells and asks outside of the chat, where nobody writes in between: nothing. */
@@ -23,11 +24,11 @@ export class ReadFiles {
 
 	private readonly texts = new Map<string, string>();
 
-	constructor(private readonly tools: WorkspaceTools, private readonly token: vscode.CancellationToken) { }
+	constructor(private readonly tools: WorkspaceTools, private readonly token: vscode.CancellationToken, private readonly scope: Scope) { }
 
 	/** Runs one of the tools that only look. */
 	async inspect(name: string, input: ToolInput): Promise<ToolOutcome> {
-		const outcome = await this.tools.inspect(name, input, this.token);
+		const outcome = await this.tools.inspect(name, input, this.token, this.scope);
 		if (name === 'read_file' && outcome?.ok) {
 			const uri = this.tools.resolve(String(input.path));
 			this.texts.set(uri.toString(), (await vscode.workspace.openTextDocument(uri)).getText());

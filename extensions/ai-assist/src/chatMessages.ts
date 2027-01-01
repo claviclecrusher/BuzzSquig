@@ -29,7 +29,7 @@ export interface Step {
 	command?: string;
 	/** What the user is asked. Missing: to run the command and wait for it. */
 	kind?: Approval['kind'];
-	/** Why the user is asked about a change to a file, or what the important code does. */
+	/** Why the user is asked about a change to a file or about a command in any mode, or what the important code does. */
 	reason?: string;
 	/** The new text of that change or the code to mark, while the user is asked. */
 	text?: string;

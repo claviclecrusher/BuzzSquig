@@ -24,6 +24,7 @@ import { RuleChecker, RuleRequest } from './ruleCheck';
 import { openProjectRules } from './rules';
 import { Settings } from './settings';
 import { Summarizer } from './summarizer';
+import { Projects } from './projects';
 import { SymbolMap } from './symbolMap';
 import { WorkspaceTools } from './tools';
 
@@ -51,21 +52,22 @@ function start(context: vscode.ExtensionContext): void {
 	const pending = new PendingEdits();
 	const marks = new Marks();
 	const background = new BackgroundCommands(context);
-	const symbols = new SymbolMap(context, {
+	const symbols: SymbolMap = new SymbolMap(context, {
 		files: (patterns, max, token) => tools.files(patterns, max, token),
 		display: uri => tools.display(uri),
 	});
-	const tools = new WorkspaceTools(pending, marks, background, (query, within) => symbols.find(query, within));
-	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols);
+	const projects = new Projects(() => symbols.currentFiles());
+	const tools: WorkspaceTools = new WorkspaceTools(pending, marks, background, (query, within, scope) => symbols.find(query, within, scope), projects);
+	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols, projects);
 
-	const summarizer = new Summarizer(settings, symbols);
+	const summarizer = new Summarizer(settings, symbols, projects);
 	const completion = new Completion(settings);
-	const ruleChecker = new RuleChecker(settings, tools, symbols, () => chat.isBusy);
-	const recommender = new Recommender(settings, tools, symbols);
+	const ruleChecker = new RuleChecker(settings, tools, symbols, projects, () => chat.isBusy);
+	const recommender = new Recommender(settings, tools, symbols, projects);
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, symbols, summarizer, chat, completion, ruleChecker, keys,
+		pending, marks, background, projects, symbols, summarizer, chat, completion, ruleChecker, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),
@@ -80,6 +82,8 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.runWaitingCommand', () => chat.answerCommand('run')),
 		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
+		symbols.onDidList(files => projects.take(files)),
+		vscode.commands.registerCommand('_aiAssist.projects', () => projects.find()),
 		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
 		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
 		vscode.commands.registerCommand('_aiAssist.checkRules', (rules: readonly RuleRequest[], isAutomatic: boolean) => ruleChecker.run(rules, isAutomatic)),

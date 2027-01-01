@@ -23,7 +23,7 @@ interface IProjectViewPart extends IDisposable {
 	redraw(): void;
 }
 
-/** What the views of the whole project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
+/** What the views of the project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
 export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectViewPart> extends EditorPane {
 
 	protected _root!: HTMLElement;

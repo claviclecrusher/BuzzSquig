@@ -55,6 +55,11 @@ export interface ILogRequest {
 	readonly reasons: readonly ILogReason[];
 }
 
+/** The files that a request names, in its reasons and in what was done. */
+export function placesOf({ decisions, reasons }: ILogRequest): ILogPlace[] {
+	return [...reasons, ...decisions.flatMap(({ actions }) => actions)].flatMap(({ place }) => place ?? []);
+}
+
 /** The places of `query` in `text`, in any case. */
 export function findInText(text: string, query: string): { readonly start: number; readonly end: number }[] {
 	return query ? [...text.matchAll(new RegExp(escapeRegExpCharacters(query), 'giu'))].map(({ index, 0: found }) => ({ start: index, end: index + found.length })) : [];

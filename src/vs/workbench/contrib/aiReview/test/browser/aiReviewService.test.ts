@@ -119,6 +119,25 @@ suite('AiReviewService', () => {
 		assert.deepStrictEqual({ refused: refused.ok, kept, applied: applied.ok, text: (await read()).toString() }, { refused: false, kept: [...bytes], applied: true, text: 'PLAIN \ufffd' });
 	});
 
+	test('all changes of some files are accepted or rejected', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const files = ['/a/x.txt', '/b/x.txt', '/c/x.txt'].map(path => uri.with({ path }));
+		await Promise.all(files.map(file => fileService.writeFile(file, VSBuffer.fromString(text))));
+		await inWindow(async service => {
+			const waiting = () => service.pendingFiles.get().map(file => file.uri.path).sort();
+			for (const file of files) {
+				await service.applyEdit(file, { range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 4 }, oldText: 'two', newText: 'TWO', by: 'AI' });
+			}
+			await service.acceptAll(file => file.path.startsWith('/a/'));
+			const accepted = waiting();
+			await service.rejectAll(file => file.path.startsWith('/b/'));
+			const contents = await Promise.all(files.map(async file => (await fileService.readFile(file)).value.toString().split('\n')[1]));
+			assert.deepStrictEqual({ accepted, rejected: waiting(), contents }, { accepted: ['/b/x.txt', '/c/x.txt'], rejected: ['/c/x.txt'], contents: ['TWO', 'two', 'TWO'] });
+			await service.acceptAll();
+		});
+	});
+
 	test('a new file gets the encoding of the settings', async () => {
 		const { read, inWindow } = setup({ encoding: 'euckr' });
 		await inWindow(service => service.createFile(uri, '\uc548\ub155', 'AI'));

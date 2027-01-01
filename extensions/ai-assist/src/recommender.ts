@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { selectModel } from './inlineEdit';
 import { agentLoop, friendly, isCancellation, ToolInput } from './model';
 import { isNotebook } from './notebooks';
+import { Projects, Scope } from './projects';
 import { recommendMessage, recommendPrompt } from './prompts';
 import { ReadFiles, withoutChat } from './readFiles';
 import { parsePlaces } from './ruleCheck';
@@ -50,7 +51,7 @@ export class Recommender {
 
 	private isRunning = false;
 
-	constructor(private readonly settings: Settings, private readonly tools: WorkspaceTools, private readonly symbols: SymbolMap) { }
+	constructor(private readonly settings: Settings, private readonly tools: WorkspaceTools, private readonly symbols: SymbolMap, private readonly projects: Projects) { }
 
 	/** Has the model recommend code besides `known`, and marks what the user chooses of it. */
 	async run(known: readonly KnownCode[]): Promise<void> {
@@ -91,9 +92,10 @@ export class Recommender {
 
 	private async find(known: readonly KnownCode[], onProgress: (message: string) => void, token: vscode.CancellationToken): Promise<readonly Recommended[]> {
 		const pick = await this.settings.resolveSummaryModel();
-		const [workspace, symbolMap, documents] = await Promise.all([this.tools.describe(), this.symbols.forMessage(), this.documents(token)]);
+		const scope = await this.projects.scope();
+		const [workspace, symbolMap, documents] = await Promise.all([this.tools.describe(scope), this.symbols.forMessage(scope), this.documents(scope, token)]);
 		const marked = known.map(({ uri, ...rest }) => ({ ...rest, uri: vscode.Uri.from(uri) }));
-		const files = new ReadFiles(this.tools, token);
+		const files = new ReadFiles(this.tools, token, scope);
 		let found: readonly Recommended[] | undefined;
 		await agentLoop({
 			pick,
@@ -131,10 +133,11 @@ export class Recommender {
 	}
 
 	/** What the project says about itself. */
-	private async documents(token: vscode.CancellationToken): Promise<{ readonly readmes: { readonly path: string; readonly text: string }[]; readonly documents: string[] }> {
+	private async documents(scope: Scope, token: vscode.CancellationToken): Promise<{ readonly readmes: { readonly path: string; readonly text: string }[]; readonly documents: string[] }> {
 		const depth = (uri: vscode.Uri) => uri.path.split('/').length;
-		const uris = (await this.tools.files(documentPatterns, 1000, token)).sort((a, b) => depth(a) - depth(b) || a.path.localeCompare(b.path));
-		const isMain = (uri: vscode.Uri) => readmeName.test(uri.path) && vscode.workspace.workspaceFolders?.some(folder => vscode.Uri.joinPath(uri, '..').toString() === vscode.Uri.joinPath(folder.uri, '.').toString());
+		const uris = (await this.tools.files(documentPatterns, 1000, token, scope)).sort((a, b) => depth(a) - depth(b) || a.path.localeCompare(b.path));
+		const roots = scope.current ? [scope.current] : (vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri);
+		const isMain = (uri: vscode.Uri) => readmeName.test(uri.path) && roots.some(root => vscode.Uri.joinPath(uri, '..').toString() === vscode.Uri.joinPath(root, '.').toString());
 		return {
 			readmes: await Promise.all(uris.filter(isMain).map(async uri => ({ path: this.tools.display(uri), text: await this.tools.fileText(uri, maxReadmeLength) }))),
 			documents: uris.filter(uri => !isMain(uri)).slice(0, maxDocuments).map(uri => this.tools.display(uri)),
