@@ -15,7 +15,7 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { ICoreProjectService } from '../common/coreView.js';
-import { CoreRegions, ICoreRegion } from './coreRegions.js';
+import { changesIn, CoreRegions, ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, IRegionHost, maxEditorHeight, regionHeaderHeight, RegionView } from './coreViewBlocks.js';
 import { codeLineHeight, renderReviewGroup } from './coreViewToolbar.js';
 
@@ -103,8 +103,8 @@ export class WaitingSection extends Disposable {
 
 	/** Makes the places for the changes of now. */
 	update(): void {
-		const regions = this._regions.regions.filter(({ hunks, isWholeFile }) => hunks.length || isWholeFile);
-		const changes = regions.reduce((sum, { hunks }) => sum + Math.max(1, hunks.length), 0);
+		const regions = this._regions.regions.filter(region => changesIn(region));
+		const changes = regions.reduce((sum, region) => sum + changesIn(region), 0);
 		const shown = JSON.stringify([this._isFolded, changes, regions.map(({ id, uri }) => [id, uri.toString()])]);
 		if (shown === this._shown) {
 			for (const region of regions) {

@@ -64,6 +64,11 @@ export interface ICoreRegion {
 	readonly isWholeFile?: boolean;
 }
 
+/** How many AI changes wait in `region`. An empty file that is new or deleted is one. */
+export function changesIn({ hunks, isWholeFile }: ICoreRegion): number {
+	return isWholeFile ? 1 : hunks.length;
+}
+
 /** A mark whose code is not there any more. */
 export interface ICoreNote {
 	readonly uri: URI;

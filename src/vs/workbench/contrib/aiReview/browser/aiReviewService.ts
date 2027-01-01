@@ -47,6 +47,8 @@ interface IPendingState {
 	readonly original: string;
 	readonly isNew: boolean;
 	readonly isEdited?: boolean;
+	/** The user wrote something inside of the changes. */
+	readonly hasOwnText?: boolean;
 	/** Turns the original into the changed text, to see what changed in the file while no window followed it. */
 	readonly edit?: ISerializedStringEdit;
 	readonly reasons?: readonly IAiReviewReason[];
@@ -467,7 +469,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	}
 
 	async rejectFile(uri: URI): Promise<void> {
-		if (await this._confirmDeletion([uri])) {
+		if (await this._confirmDeletion([uri]) && await this._confirmOwnText([uri])) {
 			await this._rejectFile(uri);
 		}
 	}
@@ -494,6 +496,26 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				? canUndo ? localize('deleteEditedFileToTrash', "Rejecting deletes the file with your changes. You can restore it from the trash.") : localize('deleteEditedFileForGood', "Rejecting deletes the file with your changes, and this cannot be undone.")
 				: `${getFileNamesMessage(edited)}\n${detail}`,
 			primaryButton: localize({ key: 'deleteButton', comment: ['&& denotes a mnemonic'] }, "&&Delete"),
+		});
+		return confirmed;
+	}
+
+	/** Asks before all changes of files are rejected that the user wrote something into. Nobody has to look at them for that, unlike for a single change. */
+	private async _confirmOwnText(uris: readonly URI[]): Promise<boolean> {
+		const edited = uris.filter(uri => {
+			const file = this.getFile(uri);
+			return file?.hasOwnText && !file.isNew.get();
+		});
+		if (!edited.length) {
+			return true;
+		}
+		const { confirmed } = await this._dialogService.confirm({
+			type: 'warning',
+			message: edited.length === 1
+				? localize('rejectOwnText', "You wrote something inside of the AI changes in {0}. Reject them with it?", basename(edited[0]))
+				: localize('rejectOwnTexts', "You wrote something inside of the AI changes in these {0} files. Reject them with it?", edited.length),
+			detail: edited.length === 1 ? localize('rejectOwnTextDetail', "To keep what you wrote, go through the changes one by one.") : `${getFileNamesMessage(edited)}\n${localize('rejectOwnTextDetail', "To keep what you wrote, go through the changes one by one.")}`,
+			primaryButton: localize({ key: 'rejectButton', comment: ['&& denotes a mnemonic'] }, "&&Reject"),
 		});
 		return confirmed;
 	}
@@ -535,7 +557,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 
 	async rejectAll(isMeant: (uri: URI) => boolean = () => true): Promise<void> {
 		const uris = this.pendingFiles.get().map(({ uri }) => uri).filter(isMeant);
-		if (await this._confirmDeletion(uris)) {
+		if (await this._confirmDeletion(uris) && await this._confirmOwnText(uris)) {
 			await Promise.all(uris.map(uri => this._rejectFile(uri)));
 		}
 	}
@@ -632,6 +654,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, from?.isNew ?? false, by, undefined);
 		if (from?.isEdited) {
 			file.markEdited();
+		}
+		if (from?.hasOwnText) {
+			file.markOwnText();
 		}
 		const listener = file.onDidLose(({ reviewed, reasons }) => {
 			this._remember({ uri: uri.toJSON(), original: reviewed.original, edit: reviewed.edit.toJson(), isNew: reviewed.isNew, by: file.by, reasons });
@@ -865,7 +890,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	// --- between sessions
 
 	private _stored(file: AiReviewFile): IStoredFile {
-		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, by: file.by, reasons: file.getReasons(), ...(file.isDeleted ? { isDeleted: true } : { edit: file.edit.toJson() }) };
+		return { uri: file.uri.toJSON(), original: file.original.getValue(), isNew: file.isNew.get(), isEdited: file.isEdited, ...(file.hasOwnText ? { hasOwnText: true } : {}), by: file.by, reasons: file.getReasons(), ...(file.isDeleted ? { isDeleted: true } : { edit: file.edit.toJson() }) };
 	}
 
 	/** Follows what `_stored` returned. Until its changes are known the file would count as decided, and be let go. */

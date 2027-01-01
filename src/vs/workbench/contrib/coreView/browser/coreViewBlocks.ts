@@ -670,7 +670,7 @@ export class RegionView extends Disposable {
 		const note = this._host.noteOf?.(region) ?? region.marks.map(mark => mark.note).filter(note => note).join(' · ');
 		append(this._header, $('span.note')).textContent = note;
 		if (region.isDeletedFile) {
-			append(this._header, $('span.tag.ai')).textContent = localize('deletedFile', "Deleted file");
+			append(this._header, $('span.tag.ai.deleted')).textContent = localize('deletedFile', "Deleted file");
 		} else if (region.hunks.length) {
 			append(this._header, $('span.tag.ai')).textContent = localize('aiChange', "AI change");
 		}

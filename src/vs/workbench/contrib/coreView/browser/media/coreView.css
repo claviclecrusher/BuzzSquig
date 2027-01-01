@@ -674,6 +674,10 @@
 	color: var(--vscode-gitDecoration-addedResourceForeground);
 }
 
+.core-region-header .tag.ai.deleted {
+	color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
 .core-region-header .tag.own {
 	color: var(--vscode-gitDecoration-modifiedResourceForeground);
 }

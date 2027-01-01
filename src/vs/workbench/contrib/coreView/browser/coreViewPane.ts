@@ -43,7 +43,7 @@ import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewTool
 import { CoreChanges } from './coreChanges.js';
 import { blockLayer, CoreViewLines, IBox, ILine, ISelectedLine, relationDepth } from './coreViewLines.js';
 import { ProjectViewPane } from './projectViewPane.js';
-import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
+import { changesIn, CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
 /** The buttons and the wheel stop here, unless the diagram only fits into the window when it is smaller. */
@@ -415,7 +415,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 					added: changesOf.get(id)?.added ?? 0,
 					removed: changesOf.get(id)?.removed ?? 0,
 					important: inside.filter(region => region.marks.length).length,
-					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0),
+					aiChanges: inside.reduce((sum, region) => sum + changesIn(region), 0),
 					uncommitted: inside.filter(region => region.own.length).length,
 				});
 			} else {
@@ -851,7 +851,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		if (this._regions?.notShown) {
 			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
-		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
+		const changes = this._regions?.regions.reduce((sum, region) => sum + changesIn(region), 0) ?? 0;
 		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 

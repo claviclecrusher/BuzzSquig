@@ -584,6 +584,53 @@ suite('AiReviewService', () => {
 		]);
 	});
 
+	test('what the user wrote inside of the changes is rejected only after a question', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		await fileService.writeFile(uri, VSBuffer.fromString(text));
+		let questions = 0;
+		let answer = false;
+		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
+			override async confirm() {
+				questions++;
+				return { confirmed: answer };
+			}
+		});
+		const outcome: object[] = [];
+		const write = (service: AiReviewService, line: number, own: string) => {
+			service.getFile(uri)!.modified.pushEditOperations(null, [{ range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 }, text: own }], () => null);
+			return instantiationService.get(ITextFileService).save(uri);
+		};
+		const note = (service: AiReviewService) => outcome.push({ questions, waiting: service.getFile(uri)?.hunks.get().length ?? 0 });
+		await inWindow(async service => {
+			// Text outside of the changes stays, so there is nothing to ask.
+			await edit(service, 2, 'two', 'TWO');
+			await write(service, 1, 'outside ');
+			await service.rejectFile(uri);
+			note(service);
+
+			await edit(service, 2, 'two', 'TWO');
+			await write(service, 2, 'mine ');
+			await edit(service, 4, 'four', 'FOUR');
+			await service.rejectFile(uri);
+			note(service);
+		});
+		// Also after a restart.
+		await inWindow(async service => {
+			await service.rejectAll();
+			note(service);
+			answer = true;
+			await service.rejectAll();
+			note(service);
+		});
+		assert.deepStrictEqual(outcome, [
+			{ questions: 0, waiting: 0 },
+			{ questions: 1, waiting: 2 },
+			{ questions: 2, waiting: 2 },
+			{ questions: 3, waiting: 0 },
+		]);
+	});
+
 	test('what a command changed, created and deleted waits for review', async () => {
 		const { inWindow, instantiationService, files } = setup();
 		const fileService = instantiationService.get(IFileService);

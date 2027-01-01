@@ -811,6 +811,7 @@ const steps: Record<string, () => Promise<void>> = {
 		check(await ai.locator('.ai-view-graph g').count(), 5, 'an arrow from each reason to each of its decisions');
 		await ai.locator('.ai-view-block.decision').last().locator('.ai-view-text').click();
 		check([await ai.locator('g.is-related').count(), await ai.locator('.reason.is-related').count()], [2, 2], 'its reasons stand out');
+		await editor.until('with the change it made', async () => (await ai.locator('.waiting-section .count').innerText()) === '1 AI change' && (await code(ai.locator('.waiting-section .core-region'))).includes('warmup = 50'), soon);
 		await picture('10-ai-view');
 		check(git('status', '--porcelain', '-uall').includes('view/ai'), false, 'not offered to git');
 		await ai.locator('.ai-view-request-head').click();
@@ -846,7 +847,7 @@ const steps: Record<string, () => Promise<void>> = {
 		const blocks = comparison.locator('.comparison-block');
 		const states = async () => (await blocks.locator('.state').allInnerTexts()).map(text => text.trim()).join();
 		await editor.until('each block with its state', async () => await states() === 'Kept,Kept,Broken' && await comparison.getByRole('button', { name: 'Have the AI find the code' }).isEnabled(), 2 * soon);
-		await editor.until('the code of each', async () => await comparison.locator('.core-region').count() === 4, soon);
+		await editor.until('the code of each', async () => await comparison.locator('.comparison-slot .core-region').count() === 4, soon);
 		check(await code(blocks.nth(2)), [read('train.py')!.split('\n')[warmup - 1].trim()], 'only the lines that matter');
 		check([await cards.count(), await comparison.locator('.comparison-row .text').innerText()], [2, 'Answer in Korean'], 'a rule without code is at the end');
 		check(JSON.parse(read('.nazar/view/comparison.json')!).rules.length, 3, 'kept in the project');
@@ -860,7 +861,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('and none when it is as before', async () => await states() === 'Kept,Kept,Broken', soon);
 
 		await blocks.nth(1).getByRole('button', { name: 'Take this code out' }).last().click();
-		await editor.until('one piece of code less', async () => await comparison.locator('.core-region').count() === 3, soon);
+		await editor.until('one piece of code less', async () => await comparison.locator('.comparison-slot .core-region').count() === 3, soon);
 		await comparison.locator('.comparison-row').getByRole('button', { name: 'Link code to this rule' }).click();
 		await page.locator('.quick-input-widget input[type=text]').fill('get_lr');
 		await page.locator('.quick-input-list .monaco-list-row', { hasText: 'get_lr' }).first().waitFor();
@@ -888,6 +889,62 @@ const steps: Record<string, () => Promise<void>> = {
 		await comparison.getByRole('button', { name: 'Check rules and blocks again by itself' }).click();
 		await goTo('editor');
 		await page.locator('.part.editor .monaco-editor').first().waitFor();
+	},
+	async 'what a command does waits in all views'() {
+		write('utils/__init__.py', '');
+		write('change.py', `import os
+for name, old, new in [('data.py', 'return 0', 'return 1'), ('train.py', 'return model', 'return None')]:
+    text = open(name).read()
+    open(name, 'w').write(text.replace(old, new))
+os.remove('utils/text/clean.py')
+os.remove('utils/__init__.py')
+open('sampler.py', 'w').write('class Sampler:\\n    def draw(self):\\n        return 1\\n')
+`);
+		await goTo('editor');
+		const chat = await chatOf(page);
+		await chat.locator('.select.mode select').selectOption('auto');
+		scripts['Run the change'] = [[{ tool: 'run_command', input: { command: `${process.platform === 'win32' ? 'python' : 'python3'} change.py` } }], [{ text: 'Ran.' }]];
+		await send('Run the change');
+		const listed = async () => (await chat.locator('.command-changes .pending-file').allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim()).sort();
+		await editor.until('the files below the command', async () => (await listed()).length === 5, 2 * soon);
+		check(await listed(), ['data.py', 'sampler.py new', 'train.py', 'utils/__init__.py deleted', 'utils/text/clean.py deleted'], 'each with what happened');
+		await chat.locator('.select.mode select').selectOption('edit');
+		await picture('14-command');
+
+		await chat.locator('.command-changes .pending-file', { hasText: 'clean.py' }).click();
+		await page.locator('.tab.active', { hasText: 'clean.py (Deleted)' }).waitFor();
+		const removed = page.locator('.part.editor .ai-review-removed-lines');
+		await editor.until('the editor shows what was in it', async () => (await removed.innerText()).includes('strip'), soon);
+		await picture('15-deleted-editor');
+
+		/** What the blocks of a view say about files that are new or deleted. */
+		const kinds = async (view: Locator) => (await view.locator('.core-region:has(.tag.ai), .core-region:has(.tag.own)').evaluateAll(regions => regions.map(region => `${region.querySelector('.place')!.textContent!.split(' ')[0]}: ${region.querySelector('.tag.ai, .tag.own')!.textContent}`))).filter(text => /clean|__init__|sampler|data/.test(text)).sort();
+		const expected = ['__init__.py: Deleted file', 'clean.py: Deleted file', 'data.py: AI change', 'sampler.py: AI change'];
+		for (const [name, view] of [['structure', core], ['algorithm', algorithms], ['AI', ai], ['comparison', comparison]] as const) {
+			await goTo(name);
+			await view.waitFor();
+			if (name === 'structure') {
+				await button('Unfold All').click();
+				await fit();
+			}
+			await editor.until(`all in the ${name} view`, async () => JSON.stringify(await kinds(view)) === JSON.stringify(expected), 2 * soon).catch(async error => {
+				console.error(await kinds(view));
+				throw error;
+			});
+			await picture(`16-${name}`);
+		}
+
+		const empty = comparison.locator('.waiting-section .core-region', { hasText: '__init__.py' });
+		await empty.getByRole('button', { name: 'Accept' }).click();
+		await editor.until('an empty file is decided about, too', async () => await empty.count() === 0, soon);
+		check(read('utils/__init__.py'), undefined, 'and stays deleted');
+		const clean = comparison.locator('.waiting-section .core-region', { hasText: 'clean.py' });
+		await clean.locator('.ai-review-hunk-buttons button', { hasText: 'Reject' }).click();
+		await editor.until('the deleted file is back', async () => read('utils/text/clean.py') === files['utils/text/clean.py'] && await clean.count() === 0, soon);
+		await comparison.locator('.waiting-section').getByRole('button', { name: 'Reject All' }).click();
+		await editor.until('nothing waits', async () => !await comparison.locator('.waiting-section').isVisible(), soon);
+		check([read('sampler.py'), read('data.py')!.includes('return 1'), read('train.py')!.includes('return None')], [undefined, false, false], 'all as before');
+		await goTo('editor');
 	},
 	async 'takes the place of all editor groups'() {
 		await page.keyboard.press('Control+Backslash');
@@ -985,7 +1042,7 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Escape');
 		await goTo('comparison');
 		await choose(comparison, /^mini gpt \(Everything\)$/);
-		await comparison.locator('.core-region').first().waitFor();
+		await comparison.locator('.comparison-slot .core-region').first().waitFor();
 		await goTo('structure');
 		await editor.until('everything', async () => /data\.py,model\.py,nanotron.*,train\.py/.test(await files()), soon);
 		await choose(core, /^mini gpt$/);
