@@ -238,6 +238,7 @@ const fit = async () => {
 	await button('Fit Into the Window').click();
 	await sleep(300);
 };
+const inView = async () => (await core.locator('.core-container-header .name, .core-block-header .name').allInnerTexts()).join(', ');
 const picture = (name: string) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
 const shows = (expected: string[]) => editor.until(`blocks: ${expected.join(', ')}`, async () => {
@@ -504,27 +505,43 @@ const steps: Record<string, () => Promise<void>> = {
 	async 'a new file is shown once git has it'() {
 		write('scratch.py', 'class Scratch:\n    pass\n');
 		await goTo('editor');
+		console.log('   in view 1:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await editor.until('git lists it', async () => await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'scratch.py' }).locator('.monaco-icon-label-container, .monaco-icon-label').first().evaluate(node => getComputedStyle(node.closest('.monaco-list-row')!.querySelector('.monaco-icon-label')!, '::after').content).then(content => content.includes('U')), 2 * soon);
+		console.log('   in view 2:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await goTo('structure');
+		console.log('   in view 3:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await fit();
+		console.log('   in view 4:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await button('Unfold scratch.py').click();
+		console.log('   in view 5:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await fit();
+		console.log('   in view 6:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await block('Scratch').waitFor();
 		await sleep(1500);
 		check(await core.locator('.tag.own').count(), 0, 'its code is not shown');
 		git('add', 'scratch.py');
 		await editor.until('its code is shown', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'New file', 2 * soon);
+		console.log('   in view 7:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		git('commit', '-q', '-m', 'Scratch');
 		await editor.until('committed', async () => await core.locator('.tag.own').count() === 0, 2 * soon);
+		console.log('   in view 8:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		git('mv', 'scratch.py', 'renamed.py');
+		console.log('   in view 9:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		write('renamed.py', 'class Scratch:\n    size = 1\n');
 		await container('renamed.py').waitFor();
+		console.log('   in view 10:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await fit();
+		console.log('   in view 11:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await button('Unfold renamed.py').click();
+		console.log('   in view 12:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await editor.until('of a renamed file only what changed since', async () => (await block('Scratch').locator('.tag.own').innerText()) === 'Uncommitted', 2 * soon);
+		console.log('   in view 13:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		git('reset', '-q', '--hard');
+		console.log('   in view 14:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await editor.until('the old name is back', async () => await container('scratch.py').count() === 1 && await core.locator('.tag.own').count() === 0, 2 * soon);
+		console.log('   in view 15:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 		await fit();
+		console.log('   in view 16:', await inView(), '| tab', await page.locator('.tab.active').allInnerTexts());
 	},
 	// On Linux what is in a new folder has to be looked for: there are no events for what was made before the folder was watched
 	async 'folders in the folders of another branch'() {
@@ -1015,7 +1032,9 @@ for (const [name, step] of Object.entries(steps)) {
 		await step();
 	} catch (error) {
 		console.error(error);
-		console.error('In view:', (await core.locator('.core-container-header .name, .core-block-header .name').allInnerTexts()).join(', '));
+		console.error('In view:', await inView());
+		const image = (await page.screenshot({ type: 'jpeg', quality: 35, scale: 'css' })).toString('base64');
+		console.error(`Picture as base64:\n${image.match(/.{1,4000}/g)!.join('\n')}\nEnd of the picture`);
 		await picture('failed');
 		failed = true;
 		break;
