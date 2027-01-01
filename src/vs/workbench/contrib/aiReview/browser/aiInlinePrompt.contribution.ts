@@ -13,6 +13,7 @@ import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getCodeEditor, ICodeEditor, IOverlayWidget } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
+import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { IEditorContribution, IEditorDecorationsCollection, ScrollType } from '../../../../editor/common/editorCommon.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
@@ -115,11 +116,12 @@ class AiInlinePrompt extends Disposable {
 		};
 		this._editor.addOverlayWidget(this._widget);
 		this._register(toDisposable(() => this._editor.removeOverlayWidget(this._widget)));
-		this._register(toDisposable(() => this._removeZone()));
 		this._register(this._editor.onDidLayoutChange(() => this._layout()));
 		this._register(this._editor.onDidChangeModel(() => this.cancel()));
 		this._register(addDisposableListener(this._input, EventType.INPUT, () => this._layout()));
 		this._register(addDisposableListener(this._domNode, EventType.KEY_DOWN, event => this._onKeyDown(event)));
+		// After the listeners: an editor that is as high as its content has another layout without it.
+		this._register(toDisposable(() => this._removeZone()));
 		this._layout();
 		this._editor.revealLineInCenterIfOutsideViewport(startLineNumber, ScrollType.Smooth);
 		this._input.focus();
@@ -188,8 +190,10 @@ class AiInlinePrompt extends Disposable {
 		} else if (key.equals(KeyCode.Enter) && event.target === this._input) {
 			this._accept();
 		} else {
-			// Keys typed here are not for the editor.
-			event.stopPropagation();
+			// What is typed here is not for the editor. Shortcuts such as the one for going to a file work from here, too.
+			if (!key.ctrlKey && !key.metaKey && !key.altKey) {
+				event.stopPropagation();
+			}
 			return;
 		}
 		event.preventDefault();
@@ -219,9 +223,12 @@ class AiInlinePrompt extends Disposable {
 		this._input.style.height = `${Math.min(120, this._input.scrollHeight)}px`;
 		const height = this._domNode.offsetHeight + 8;
 		if (height !== this._zoneHeight || this._zoneId === undefined) {
-			this._removeZone();
 			this._zoneHeight = height;
+			// At once: an editor that is as high as its content calls this again in between.
 			this._editor.changeViewZones(accessor => {
+				if (this._zoneId !== undefined) {
+					accessor.removeZone(this._zoneId);
+				}
 				this._zoneId = accessor.addZone({
 					// The user can have added lines above since.
 					afterLineNumber: (this._target.getRange(0) ?? this._options.range).startLineNumber - 1,
@@ -298,7 +305,8 @@ let current: AiInlinePromptController | undefined;
 
 /** Asks the user what to change in the active editor. Resolves with undefined when they close the box. */
 CommandsRegistry.registerCommand('_aiInlinePrompt.open', (accessor, options: IAiInlinePromptOptions) => {
-	const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl);
+	// The structure view and the algorithm view have code editors of their own.
+	const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl) ?? accessor.get(ICodeEditorService).getFocusedCodeEditor();
 	const controller = editor && AiInlinePromptController.get(editor);
 	if (current !== controller) {
 		current?.close();

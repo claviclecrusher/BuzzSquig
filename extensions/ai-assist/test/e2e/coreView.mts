@@ -200,7 +200,7 @@ const scripts: Record<string, object[][]> = {
 		[{ text: 'Marked.' }],
 	],
 };
-const mock = await startMockServer({ claude: scripts });
+const mock = await startMockServer({ claude: scripts, inlineEdit: '        y = att @ v * 2\n' });
 
 let folder = pathToFileURL(root).toString();
 const env: Record<string, string> = { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'mock-key' };
@@ -414,6 +414,25 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks[0].endLine === attention + 2, soon);
 		await editor.until('it counts as uncommitted', async () => await region.locator('.tag.own').count() === 1, 2 * soon);
 		await picture('4-edited');
+	},
+	async 'edit with the AI in a block'() {
+		const region = block('CausalSelfAttention').locator('.core-region.is-important');
+		const height = async () => (await region.boundingBox())!.height;
+		const before = { height: await height(), text: read('model.py') };
+		const box = region.locator('.ai-inline-prompt textarea');
+		await region.locator('.view-line', { hasText: 'att + 1' }).click();
+		await page.keyboard.press('Control+KeyI');
+		await box.waitFor();
+		await page.keyboard.press('Escape');
+		await editor.until('no room is left for the box', async () => await box.count() === 0 && await height() === before.height, soon);
+		await page.keyboard.press('Control+KeyI');
+		await box.fill('Twice as much');
+		await box.press('Enter');
+		await editor.until('the change is in the block', async () => (await code(region)).includes('y = att @ v * 2'), 2 * soon);
+		await box.waitFor({ state: 'detached' });
+		await picture('4-edited-with-ai');
+		await region.locator('.ai-review-hunk-buttons button', { hasText: 'Reject' }).click();
+		await editor.until('it is as before', async () => read('model.py') === before.text && await height() === before.height, 2 * soon);
 	},
 	async 'review AI changes'() {
 		await page.keyboard.press('Control+Alt+KeyI');
