@@ -45,11 +45,12 @@ export function sameLinesAtStart(before: string, after: string): number {
 	return different < 0 ? 0 : different;
 }
 
-/** Removes one enclosing code fence and leading or trailing blank lines from a model answer. */
-export function cleanOutput(value: string): string {
+/** Removes one enclosing code fence and leading or trailing blank lines from a model answer. A fence that `original` has as well stays. */
+export function cleanOutput(value: string, original = ''): string {
 	let text = value;
-	const fence = text.match(/^\s*```[\w+#.-]*\n(?<body>[\s\S]*?)\n?```\s*$/);
-	if (fence?.groups) {
+	const fenced = /^\s*```[\w+#.-]*\n(?<body>[\s\S]*?)\n?```\s*$/;
+	const fence = text.match(fenced);
+	if (fence?.groups && (!fenced.test(original.replace(/\r\n/g, '\n')) || fenced.test(fence.groups.body))) {
 		text = fence.groups.body;
 	}
 	return text.replace(/^\n+|\n+$/g, '');

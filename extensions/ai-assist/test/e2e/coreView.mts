@@ -850,6 +850,17 @@ const steps: Record<string, () => Promise<void>> = {
 		await choose(core, /^mini gpt$/);
 		await editor.until('the first project again', async () => !(await files()).includes('nanotron') && (await files()).includes('model.py'), soon);
 	},
+	async 'a message that waits comes back when the user leaves the conversation'() {
+		scripts['Think for long'] = [[{ text: 'Thinking.' }, { wait: 5000 }]];
+		const chat = await chatOf(page);
+		await send('Think for long');
+		await chat.getByText('Thinking.').waitFor();
+		await send('And then this');
+		await editor.until('it waits', async () => await chat.locator('.composer textarea').inputValue() === '' && (await chat.locator('#app').innerText()).includes('And then this'), soon);
+		await runCommand(page, 'AI Assist: New Chat');
+		await editor.until('it is in the input', async () => await chat.locator('.composer textarea').inputValue() === 'And then this', soon);
+		await chat.locator('.composer textarea').fill('');
+	},
 	async 'AI Assist reads the project and what the user names'() {
 		const look = [{ tool: 'read_file', input: { path: 'nanotron/net.py' } }, { tool: 'search', input: { query: 'class' } }, { tool: 'list_files', input: {} }, { tool: 'find_symbols', input: { query: 'Net' } }];
 		scripts['Look around'] = [look, [{ tool: 'run_command', input: { command: 'cat nanotron/net.py' } }], [{ text: 'Seen.' }]];

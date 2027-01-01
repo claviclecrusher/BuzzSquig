@@ -1,3 +1,5 @@
+import * as net from 'net';
+
 export default class SSHDestination {
     constructor(
         public readonly hostname: string,
@@ -25,17 +27,21 @@ export default class SSHDestination {
             user = dest.substring(0, atPos);
         }
 
-        let port: number | undefined;
-        const colonPos = dest.lastIndexOf(':');
-        if (colonPos !== -1) {
-            port = parseInt(dest.substring(colonPos + 1), 10);
+        const address = dest.substring(atPos + 1);
+        // An IPv6 address has colons of its own. With a port, it is in brackets.
+        const ipv6 = /^\[(?<hostname>[^\]]*)\](?::(?<port>.*))?$/.exec(address)?.groups;
+        if (ipv6) {
+            return new SSHDestination(ipv6.hostname, user, ipv6.port === undefined ? undefined : parseInt(ipv6.port, 10));
+        }
+        if (net.isIPv6(address)) {
+            return new SSHDestination(address, user);
         }
 
-        const start = atPos !== -1 ? atPos + 1 : 0;
-        const end = colonPos !== -1 ? colonPos : dest.length;
-        const hostname = dest.substring(start, end);
-
-        return new SSHDestination(hostname, user, port);
+        const colonPos = address.lastIndexOf(':');
+        if (colonPos === -1) {
+            return new SSHDestination(address, user);
+        }
+        return new SSHDestination(address.substring(0, colonPos), user, parseInt(address.substring(colonPos + 1), 10));
     }
 
     /** What is wrong with an address the user typed, or undefined when it can be used. */
@@ -57,7 +63,7 @@ export default class SSHDestination {
     }
 
     toString(): string {
-        let result = this.hostname;
+        let result = this.port && this.hostname.includes(':') ? `[${this.hostname}]` : this.hostname;
         if (this.user) {
             result = `${this.user}@` + result;
         }

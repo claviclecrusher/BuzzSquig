@@ -200,6 +200,13 @@ test('Rust: a trait implemented in another file', async () => {
 	assert.deepStrictEqual({ relations: relations(model), parent: model.files.get('b.rs')[1].parent }, { relations: ['a.rs#A T b.rs#T'], parent: 'a.rs#A' });
 });
 
+test('Rust: a trait that is gone, implemented in a third file', async () => {
+	const model = await mapOf({ 'a.rs': 'struct A;', 'b.rs': 'trait T {}', 'c.rs': 'impl T for A { fn f(&self) {} }' });
+	const before = relations(model);
+	model.update(new Map([['b.rs', undefined]]));
+	assert.deepStrictEqual({ before, after: relations(model) }, { before: ['a.rs#A T b.rs#T'], after: ['a.rs#A T -'] });
+});
+
 test('The files of .nazar/symbols', async () => {
 	const files = mapFiles((await mapOf(project)).files);
 	assert.deepStrictEqual([...files.keys()].sort(), ['_overview.md', '_root.md', 'pkg.md']);

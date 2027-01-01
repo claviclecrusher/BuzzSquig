@@ -14,7 +14,7 @@ import { Disposable, MutableDisposable, toDisposable } from '../../../../base/co
 import { getCodeEditor, ICodeEditor, IOverlayWidget } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
-import { IEditorContribution, ScrollType } from '../../../../editor/common/editorCommon.js';
+import { IEditorContribution, IEditorDecorationsCollection, ScrollType } from '../../../../editor/common/editorCommon.js';
 import { ModelDecorationOptions } from '../../../../editor/common/model/textModel.js';
 import { localize } from '../../../../nls.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -74,6 +74,7 @@ class AiInlinePrompt extends Disposable {
 	private _zoneHeight = 0;
 	private _zoneTop = 0;
 	private readonly _widget: IOverlayWidget;
+	private readonly _target: IEditorDecorationsCollection;
 
 	constructor(
 		private readonly _editor: ICodeEditor,
@@ -103,7 +104,7 @@ class AiInlinePrompt extends Disposable {
 		this._setMessage(_options.error, !!_options.error);
 
 		const { startLineNumber, endLineNumber } = _options.range;
-		const target = this._editor.createDecorationsCollection([{ range: new Range(startLineNumber, 1, endLineNumber, 1), options: targetDecoration }]);
+		const target = this._target = this._editor.createDecorationsCollection([{ range: new Range(startLineNumber, 1, endLineNumber, 1), options: targetDecoration }]);
 		this._register(toDisposable(() => target.clear()));
 
 		const id = `aiInlinePrompt.${++AiInlinePrompt._lastId}`;
@@ -222,7 +223,8 @@ class AiInlinePrompt extends Disposable {
 			this._zoneHeight = height;
 			this._editor.changeViewZones(accessor => {
 				this._zoneId = accessor.addZone({
-					afterLineNumber: this._options.range.startLineNumber - 1,
+					// The user can have added lines above since.
+					afterLineNumber: (this._target.getRange(0) ?? this._options.range).startLineNumber - 1,
 					heightInPx: height,
 					domNode: $('div'),
 					// Next to the lines, below anything else that is shown above them.

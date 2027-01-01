@@ -104,12 +104,22 @@ function normalizeSSHConfig(config: SSHConfig) {
 }
 
 async function resolveInclude(line: Section, userConfig: boolean): Promise<SSHConfig[]> {
-    const values = (line.value as string).split(',').map(s => s.trim());
+    // Several files on one line come as an array
+    const values = Array.isArray(line.value) ? line.value.map(({ val }) => val) : line.value.split(',').map(s => s.trim());
     const configs: SSHConfig[] = [];
     for (const value of values) {
         const cwd = path.dirname(userConfig ? defaultSSHConfigPath : systemSSHConfig);
+        const files: string[] = [];
         for await (const p of fs.promises.glob(normalizeToSlash(untildify(value)), { cwd })) {
-            configs.push(await parseSSHConfigFromFile(path.resolve(cwd, p), userConfig));
+            const file = path.resolve(cwd, p);
+            // A pattern such as `config.d/*` can also match a folder
+            if (!(await fs.promises.stat(file).catch(() => undefined))?.isDirectory()) {
+                files.push(file);
+            }
+        }
+        // The first value of a setting counts, so the order matters. Like OpenSSH, by name.
+        for (const file of files.sort()) {
+            configs.push(await parseSSHConfigFromFile(file, userConfig));
         }
     }
     return configs;
@@ -218,6 +228,15 @@ export default class SSHConfiguration {
     }
 
     getHostConfiguration(host: string): HostConfiguration {
-        return this.sshConfig.compute(host) as HostConfiguration;
+        const config = this.sshConfig.compute(host) as HostConfiguration;
+        // Like OpenSSH: the first one of the two counts, and `none` turns off what follows, such as a jump host for all hosts
+        const [proxy, ...ignored] = Object.keys(config).filter(key => key === 'ProxyJump' || key === 'ProxyCommand');
+        if (proxy && String(config[proxy]).toLowerCase() === 'none') {
+            ignored.push(proxy);
+        }
+        for (const key of ignored) {
+            delete config[key];
+        }
+        return config;
     }
 }

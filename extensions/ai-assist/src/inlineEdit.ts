@@ -39,8 +39,10 @@ class Place implements vscode.Disposable {
 			if (rangeOffset + rangeLength < this.start || (rangeOffset + rangeLength === this.start && text.endsWith('\n'))) {
 				this.start += text.length - rangeLength;
 				this.end += text.length - rangeLength;
-			} else if (rangeOffset <= this.end) {
+			} else if (rangeOffset < this.end || (rangeOffset === this.end && !/^\r?\n/.test(text))) {
 				this.isTouched = true;
+				this.start = Math.min(this.start, rangeOffset);
+				this.end = Math.max(this.end, rangeOffset + rangeLength) + text.length - rangeLength;
 			}
 		}
 	});
@@ -56,6 +58,21 @@ class Place implements vscode.Disposable {
 
 	get length(): number {
 		return this.end - this.start;
+	}
+
+	/** The lines as they are now. */
+	get range(): vscode.Range {
+		const last = this.document.positionAt(this.end).line;
+		return new vscode.Range(this.document.positionAt(this.start).line, 0, last, this.document.lineAt(last).text.length);
+	}
+
+	/** Looks out for changes from now on, in the lines as they are now. */
+	watch(): vscode.Range {
+		const { range } = this;
+		this.start = this.document.offsetAt(range.start);
+		this.end = this.document.offsetAt(range.end);
+		this.isTouched = false;
+		return range;
 	}
 
 	dispose(): void {
@@ -82,7 +99,16 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 		return;
 	}
 	const isFollowUp = editor.selection.isEmpty && last?.document === document && last.version === document.version && last.range.contains(editor.selection.active);
-	const range = isFollowUp ? last!.range : selectedLines(editor);
+	// From now on: the user can go on in the file while the box is there, and after a failure it comes back.
+	const place = new Place(document, isFollowUp ? last!.range : selectedLines(editor));
+	try {
+		await editPlace(settings, pending, document, place, given);
+	} finally {
+		place.dispose();
+	}
+}
+
+async function editPlace(settings: Settings, pending: PendingEdits, document: vscode.TextDocument, place: Place, given: string | undefined): Promise<void> {
 	let pick: ModelPick;
 	try {
 		pick = await settings.resolve('edit');
@@ -92,7 +118,7 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 	}
 	if (typeof given === 'string') {
 		try {
-			await rewrite(pending, pick, document, range, given.trim(), new vscode.CancellationTokenSource().token);
+			await rewrite(pending, pick, document, place, given.trim(), new vscode.CancellationTokenSource().token);
 		} catch (err) {
 			vscode.window.showErrorMessage(friendly(err));
 		}
@@ -102,6 +128,7 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 	let value: string | undefined;
 	let error: string | undefined;
 	for (; ;) {
+		const { range } = place;
 		const answer: { value: string; model: string } | undefined = await vscode.commands.executeCommand('_aiInlinePrompt.open', {
 			range: { startLineNumber: range.start.line + 1, startColumn: 1, endLineNumber: range.end.line + 1, endColumn: 1 },
 			model: { id: pick.id, label: pick.label },
@@ -117,7 +144,7 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 		vscode.commands.executeCommand('_aiInlinePrompt.cancelled').then(() => source.cancel());
 		try {
 			pick = await settings.resolve('edit', answer.model);
-			await rewrite(pending, pick, document, range, value, source.token);
+			await rewrite(pending, pick, document, place, value, source.token);
 			await vscode.commands.executeCommand('_aiInlinePrompt.close');
 			return;
 		} catch (err) {
@@ -135,41 +162,38 @@ export async function inlineEdit(settings: Settings, pending: PendingEdits, give
 	}
 }
 
-async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.TextDocument, range: vscode.Range, instruction: string, token: vscode.CancellationToken): Promise<void> {
+async function rewrite(pending: PendingEdits, pick: ModelPick, document: vscode.TextDocument, place: Place, instruction: string, token: vscode.CancellationToken): Promise<void> {
 	if (!instruction) {
 		return;
 	}
+	const range = place.watch();
 	const beforeStart = Math.max(0, range.start.line - contextLines);
 	const afterEnd = Math.min(document.lineCount - 1, range.end.line + contextLines);
+	const selection = document.getText(range);
 	const message = editMessage({
 		fileName: vscode.workspace.asRelativePath(document.uri),
 		languageId: document.languageId,
 		before: document.getText(new vscode.Range(beforeStart, 0, range.start.line, 0)).replace(/\r?\n$/, ''),
-		selection: document.getText(range),
+		selection,
 		after: range.end.line < afterEnd ? document.getText(new vscode.Range(range.end.line + 1, 0, afterEnd, document.lineAt(afterEnd).text.length)) : '',
 		instruction,
 	});
-	const place = new Place(document, range);
-	try {
-		const text = cleanOutput(await complete(pick, editPrompt, message, token));
-		if (!text.trim()) {
-			throw new Error(vscode.l10n.t("The model returned an empty answer."));
-		}
-		if (token.isCancellationRequested) {
-			return;
-		}
-		if (place.isTouched || document.isClosed) {
-			throw new Error(vscode.l10n.t("The lines changed while the AI was writing. Nothing was applied; try again."));
-		}
-		const result = await pending.propose(document, place.offset, place.length, text, `AI (${pick.model})`);
-		if (!result.ok) {
-			throw new Error(result.message);
-		}
-		await pending.reveal(document.uri, false);
-		last = { document, version: document.version, range: new vscode.Range(result.startLine - 1, 0, result.endLine - 1, document.lineAt(result.endLine - 1).text.length) };
-	} finally {
-		place.dispose();
+	const text = cleanOutput(await complete(pick, editPrompt, message, token), selection);
+	if (!text.trim()) {
+		throw new Error(vscode.l10n.t("The model returned an empty answer."));
 	}
+	if (token.isCancellationRequested) {
+		return;
+	}
+	if (place.isTouched || document.isClosed) {
+		throw new Error(vscode.l10n.t("The lines changed while the AI was writing. Nothing was applied; try again."));
+	}
+	const result = await pending.propose(document, place.offset, place.length, text, `AI (${pick.model})`);
+	if (!result.ok) {
+		throw new Error(result.message);
+	}
+	await pending.reveal(document.uri, false);
+	last = { document, version: document.version, range: new vscode.Range(result.startLine - 1, 0, result.endLine - 1, document.lineAt(result.endLine - 1).text.length) };
 }
 
 /** By the names that the makers give their small models. */
