@@ -100,9 +100,21 @@ checksum() {
 }
 
 await_local_download() {
-  local deadline=$((SECONDS + 900))
+  local deadline=$((SECONDS + 900)) stalled= size= last=
   while (( SECONDS < deadline )); do
     [[ -f $DOWNLOAD_MARKER ]] && return 0
+    # Ends this script when the connection is gone: it would keep the lock, and the next one would wait for it
+    echo || exit 1
+    # The connection can also be gone without a word. Then what was copied so far does not grow any more
+    if [[ -f vscode-server.tar.gz ]]; then
+      size="$(wc -c < vscode-server.tar.gz)"
+      if [[ $size != "$last" ]]; then
+        last="$size"
+        stalled=$((SECONDS + 60))
+      elif (( SECONDS > stalled )); then
+        return 1
+      fi
+    fi
     sleep 0.5 || sleep 1
   done
   return 1
