@@ -28,6 +28,8 @@ interface IServer {
 
 interface INode {
 	readonly name: string;
+	/** Who logs in there. Missing for the server itself. */
+	readonly user?: string;
 	readonly gpus: number;
 	readonly cpus: number;
 	/** Whether the server is this node itself. */
@@ -114,9 +116,10 @@ export class GettingStartedServers extends Disposable {
 		return [tile, button];
 	}
 
-	private renderNode(server: string, { name, gpus, cpus, isHost }: INode): HTMLElement {
+	private renderNode(server: string, { name, user, gpus, cpus, isHost }: INode): HTMLElement {
 		const size = gpus ? localize('gpus', "GPU {0}", gpus) : localize('cpus', "CPU {0}", cpus);
-		return this.renderTile(Codicon.server, name, isHost ? localize('thisServer', "{0}, this server", size) : size, '_openremotessh.connectToNode', server, name);
+		const description = isHost ? localize('thisServer', "{0}, this server", size) : user ? localize('nodeAccount', "{0}, {1}", user, size) : size;
+		return this.renderTile(Codicon.server, name, description, '_openremotessh.connectToNode', server, name);
 	}
 
 	/** A tile that runs `command` with `args` and whether to use a new window. */

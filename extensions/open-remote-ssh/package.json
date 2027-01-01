@@ -244,6 +244,11 @@
         "title": "Run Terminals and AI Commands Here"
       },
       {
+        "command": "openremotessh.nodes.changeAccount",
+        "title": "Change Account...",
+        "icon": "$(account)"
+      },
+      {
         "command": "openremotessh.openEmptyWindow",
         "title": "Connect to Server in New Window...",
         "category": "Remote-SSH"
@@ -391,6 +396,10 @@
           "when": "false"
         },
         {
+          "command": "openremotessh.nodes.changeAccount",
+          "when": "false"
+        },
+        {
           "command": "openremotessh.explorer.refresh",
           "when": "false"
         },
@@ -446,6 +455,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "openremotessh.nodes.changeAccount",
+          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "group": "inline@0"
+        },
+        {
+          "command": "openremotessh.nodes.changeAccount",
+          "when": "view == slurmNodes && viewItem == openremotessh.nodes.node",
+          "group": "navigation@4"
+        },
         {
           "command": "openremotessh.nodes.openTerminal",
           "when": "view == slurmNodes && viewItem =~ /^openremotessh\\.nodes\\.(node|host)$/",
