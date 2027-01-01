@@ -47,6 +47,7 @@ const ssh2 = require('ssh2');
 const { default: SSHConfiguration, isSSHConfigFile } = require('../out/ssh/sshConfig.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 const { RemoteSSHResolver } = require('../out/authResolver.js');
+const { default: SSHConnection } = require('../out/ssh/sshConnection.js');
 
 test('Include takes several files and patterns that also match folders', async () => {
 	write('one', 'Host one\n');
@@ -153,4 +154,32 @@ test('a file for the key of each host is found', { timeout: 20_000 }, async () =
 	const seen = await attempts(port => `Host lab\n  HostName 127.0.0.1\n  Port ${port}\n  HostKeyAlias box\n  UserKnownHostsFile ~/.ssh/known/%k\n`, () => 'lab');
 	// The server has another key than the recorded one, so nothing is sent to it.
 	assert.deepStrictEqual({ seen, files: fs.readdirSync(path.join(home, '.ssh', 'known')) }, { seen: [], files: ['box'] });
+});
+
+test('a character that the server sends in two pieces arrives as one', { timeout: 20_000 }, async () => {
+	const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync('ed25519').private] }, (client: import('ssh2').Connection) => {
+		client.on('error', () => { });
+		client.on('authentication', context => context.accept());
+		client.on('session', accept => accept().on('exec', acceptExec => {
+			const channel = acceptExec();
+			const text = Buffer.from('/home/가');
+			channel.write(text.subarray(0, -1));
+			channel.stderr.write(text.subarray(0, -1));
+			setTimeout(() => {
+				channel.stderr.write(text.subarray(-1));
+				channel.write(text.subarray(-1));
+				channel.exit(0);
+				channel.end();
+			}, 50);
+		}));
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	const connection = new SSHConnection({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, username: 'me' });
+	try {
+		const expected = { stdout: '/home/가', stderr: '/home/가' };
+		assert.deepStrictEqual([await connection.exec('pwd'), await connection.execPartial('pwd', () => false)], [expected, expected]);
+	} finally {
+		await connection.close();
+		server.close();
+	}
 });
