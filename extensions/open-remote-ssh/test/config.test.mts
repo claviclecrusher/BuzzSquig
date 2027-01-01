@@ -84,33 +84,54 @@ test('addresses, also of IPv6', () => {
 	]);
 });
 
-test('the user and port of the address go before the configuration, and keys are tried in its order', { timeout: 20_000 }, async () => {
-	const names = new Map<string, string>();
-	for (const name of ['first', 'second']) {
-		const key = ssh2.utils.generateKeyPairSync('ed25519');
-		write(name, key.private);
-		names.set(ssh2.utils.parseKey(key.public).getPublicSSH().toString('base64'), name);
-		if (name === 'second') {
-			// A key with this file is read faster
-			write('second.pub', key.public);
-		}
+const keys = new Map<string, string>();
+
+/** Makes a key in the `.ssh` folder. With `hasPublicFile` it is read faster. */
+function makeKey(name: string, hasPublicFile = false): void {
+	const key = ssh2.utils.generateKeyPairSync('ed25519');
+	write(name, key.private);
+	if (hasPublicFile) {
+		write(`${name}.pub`, key.public);
 	}
+	keys.set(ssh2.utils.parseKey(key.public).getPublicSSH().toString('base64'), name);
+}
+
+/** Connects to `address` with the configuration that `config` makes for the port of a server, which refuses everything. Returns what was tried there. */
+async function attempts(config: (port: number) => string, address: (port: number) => string): Promise<string[]> {
 	const seen: string[] = [];
 	const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync('ed25519').private] }, (client: import('ssh2').Connection) => {
 		client.on('error', () => { });
 		client.on('authentication', context => {
-			seen.push(context.method === 'publickey' ? names.get(context.key.data.toString('base64'))! : `${context.method} ${context.username}`);
-			context.reject(['publickey']);
+			seen.push(context.method === 'publickey' ? keys.get(context.key.data.toString('base64'))! : `${context.method} ${context.username}`);
+			context.reject(['publickey', 'password']);
 		});
 	});
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 	try {
-		write('config', 'Host lab\n  HostName 127.0.0.1\n  Port 1\n  User song\n  IdentityFile ~/.ssh/first\n  IdentityFile ~/.ssh/second\n');
+		const { port } = server.address() as AddressInfo;
+		write('config', config(port));
 		const resolver = new RemoteSSHResolver({ secrets: { get: async () => undefined, delete: async () => { } } }, { trace() { }, info() { }, error() { } }, {});
-		const destination = SSHDestination.parse(`root@lab:${(server.address() as AddressInfo).port}`);
-		await assert.rejects(resolver.resolve(`ssh-remote+${destination.toEncodedString()}`, { resolveAttempt: 1 }));
-		assert.deepStrictEqual(seen, ['none root', 'first', 'second']);
+		await assert.rejects(resolver.resolve(`ssh-remote+${SSHDestination.parse(address(port)).toEncodedString()}`, { resolveAttempt: 1 }));
+		return seen;
 	} finally {
 		server.close();
 	}
+}
+
+test('the user and port of the address go before the configuration, and keys are tried in its order', { timeout: 20_000 }, async () => {
+	makeKey('first');
+	makeKey('second', true);
+	const seen = await attempts(() => 'Host lab\n  HostName 127.0.0.1\n  Port 1\n  User song\n  IdentityFile ~/.ssh/first\n  IdentityFile ~/.ssh/second\n', port => `root@lab:${port}`);
+	assert.deepStrictEqual(seen, ['none root', 'first', 'second']);
+});
+
+test('a jump host has its own keys and ways to log in', { timeout: 20_000 }, async () => {
+	makeKey('jump-me');
+	makeKey('lab-root');
+	const seen = await attempts(port => [
+		'Host jump', '  HostName 127.0.0.1', `  Port ${port}`, '  User me', '  PreferredAuthentications publickey',
+		'Host lab', '  HostName 10.0.0.1', '  User root', '  ProxyJump jump', '  PreferredAuthentications password',
+		'Host *', '  IdentityFile ~/.ssh/%n-%r',
+	].join('\n'), () => 'lab');
+	assert.deepStrictEqual(seen, ['none me', 'jump-me']);
 });
