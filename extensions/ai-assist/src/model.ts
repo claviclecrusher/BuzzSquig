@@ -481,6 +481,15 @@ async function claudeLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 	}
 }
 
+function isJson(text: string): boolean {
+	try {
+		JSON.parse(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<void> {
 	const client = openaiClient(request.pick);
 	const tools = (): OpenAI.Chat.Completions.ChatCompletionTool[] => request.tools().map(tool => ({
@@ -545,7 +554,8 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			role: 'assistant',
 			// The Connector goes on with a session only when it gets its answer back as it keeps it.
 			content: request.pick.provider === 'connector' ? content.trim() : content,
-			...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
+			// Local servers such as the one of llama.cpp refuse the whole conversation when the input of a call in it is not JSON.
+			...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: isJson(call.arguments) ? call.arguments : '{}' } })) } : {}),
 		});
 		if (!calls.length || finish === 'length') {
 			if (finish === 'length') {
