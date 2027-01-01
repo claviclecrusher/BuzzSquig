@@ -135,3 +135,11 @@ test('a jump host has its own keys and ways to log in', { timeout: 20_000 }, asy
 	].join('\n'), () => 'lab');
 	assert.deepStrictEqual(seen, ['none me', 'jump-me']);
 });
+
+test('a file for the key of each host is found', { timeout: 20_000 }, async () => {
+	const { public: recorded } = ssh2.utils.generateKeyPairSync('ed25519');
+	write('known/box', `box ${recorded.split(' ').slice(0, 2).join(' ')}\n`);
+	const seen = await attempts(port => `Host lab\n  HostName 127.0.0.1\n  Port ${port}\n  HostKeyAlias box\n  UserKnownHostsFile ~/.ssh/known/%k\n`, () => 'lab');
+	// The server has another key than the recorded one, so nothing is sent to it.
+	assert.deepStrictEqual({ seen, files: fs.readdirSync(path.join(home, '.ssh', 'known')) }, { seen: [], files: ['box'] });
+});

@@ -335,6 +335,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 hostLogin = { user, password: passwordKey(user, hostname, port), interpolate };
             }
             const agent = agentToForward(config, agentSocket);
+            const knownHostsConfig: KnownHostsFilesConfig = {
+                ...config,
+                UserKnownHostsFile: config['UserKnownHostsFile'] && [config['UserKnownHostsFile']].flat().map(interpolatorFor(name, { hostname, port, user }, config)),
+            };
             return new SSHConnection({
                 host: !sock ? hostname : undefined,
                 port: !sock ? port : undefined,
@@ -346,7 +350,7 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 strictVendor: false,
                 agentForward: !!agent,
                 agent,
-                hostVerifier: this.createHostVerifier(name, hostname, port, config, verifyUnknownHosts, verifyKnownHosts),
+                hostVerifier: this.createHostVerifier(name, hostname, port, knownHostsConfig, verifyUnknownHosts, verifyKnownHosts),
                 authHandler: (methodsLeft, partialSuccess, callback) => (authHandler(methodsLeft, partialSuccess, callback), undefined)
             });
         };
