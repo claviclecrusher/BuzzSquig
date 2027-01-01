@@ -119,14 +119,71 @@ export function keepEnds(text: string, max: number): string {
 	return `${text.slice(0, start)}\n[… ${text.length - max} characters left out …]\n${text.slice(-end)}`;
 }
 
+const escapes = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+/** What goes back to earlier lines, or moves in a line. Several progress bars below each other do that. */
+const moves = /\x1b\[\d*[A-GJ]|\x08/;
+
 /** The text a terminal would show for `output`: without colours and with overwritten lines (progress bars) in their last state. */
 export function plainOutput(output: string): string {
+	if (moves.test(output)) {
+		return movedOutput(output);
+	}
 	return output
-		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
+		.replace(escapes, '')
 		.replace(/\r+\n/g, '\n')
 		// A line that returns to its start shows until something is written over it.
 		.replace(/\r+$/, '')
 		.replace(/^.*\r(?!\n)/gm, '');
+}
+
+/** `plainOutput` for an output that moves the cursor. */
+function movedOutput(output: string): string {
+	const lines = [''];
+	let row = 0;
+	let column = 0;
+	/** After a return to the start: what is written next takes the place of the whole line. */
+	let isReturned = false;
+	const moveTo = (toRow: number, toColumn: number) => {
+		row = Math.max(0, toRow);
+		column = Math.max(0, toColumn);
+		isReturned = false;
+		while (lines.length <= row) {
+			lines.push('');
+		}
+	};
+	for (const { 0: part, groups } of output.matchAll(/\x1b\[(?<count>\d*)(?<move>[A-GJK])|(?<escape>\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])|[\r\n\x08]|[^\r\n\x08\x1b]+|\x1b/g)) {
+		// No screen is larger.
+		const count = Math.min(1000, Number(groups!.count) || 1);
+		switch (groups!.move ?? part) {
+			case '\n': moveTo(row + 1, 0); break;
+			case '\r': column = 0; isReturned = true; break;
+			case '\x08':
+			case 'D': moveTo(row, column - (groups!.move ? count : 1)); break;
+			case 'A': moveTo(row - count, column); break;
+			case 'B': moveTo(row + count, column); break;
+			case 'C': moveTo(row, column + count); break;
+			case 'E': moveTo(row + count, 0); break;
+			case 'F': moveTo(row - count, 0); break;
+			case 'G': moveTo(row, count - 1); break;
+			case 'J':
+				// Not the whole screen: what came before is still a part of the output.
+				if (!Number(groups!.count)) {
+					lines.length = row + 1;
+					lines[row] = lines[row].slice(0, column);
+				}
+				break;
+			case 'K':
+				lines[row] = groups!.count === '1' ? ' '.repeat(column) + lines[row].slice(column) : groups!.count === '2' ? '' : lines[row].slice(0, column);
+				break;
+			default:
+				if (!groups!.escape && part !== '\x1b') {
+					lines[row] = isReturned ? part : lines[row].slice(0, column).padEnd(column) + part + lines[row].slice(column + part.length);
+					column += part.length;
+					isReturned = false;
+				}
+		}
+	}
+	return lines.join('\n');
 }
 
 /**

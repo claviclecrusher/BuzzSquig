@@ -62,11 +62,13 @@ test('command output: colours, progress bars and long text', () => {
 	assert.deepStrictEqual({
 		plain: plainOutput('\x1b[31mred\x1b[0m\r\n10%\r50%\r100%\ndone\x1b]0;title\x07'),
 		unfinished: plainOutput('start\n10%\r50%\r'),
+		nested: plainOutput('\repoch 0\n\rbatch 1\x1b[A\n\rbatch 2\x1b[A\n\r       \x1b[A\repoch 1\n\rbatch 1\x1b[A\n\x1b[2Kdone\n'),
 		short: keepEnds('abc', 10),
 		long: keepEnds('a'.repeat(10) + 'b'.repeat(30), 20),
 	}, {
 		plain: 'red\n100%\ndone',
 		unfinished: 'start\n50%',
+		nested: 'epoch 1\ndone\n',
 		short: 'abc',
 		long: `aaaaa\n[… 20 characters left out …]\n${'b'.repeat(15)}`,
 	});
