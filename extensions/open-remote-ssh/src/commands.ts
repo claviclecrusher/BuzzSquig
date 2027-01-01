@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getRemoteAuthority } from './authResolver';
-import SSHConfiguration, { getSSHConfigPath } from './ssh/sshConfig';
+import SSHConfiguration, { getSSHConfigPath, isSSHConfigFile } from './ssh/sshConfig';
 import { exists as fileExists } from './common/files';
 import type { NodeLogin } from './ssh/slurm';
 import SSHDestination from './ssh/sshDestination';
@@ -138,7 +138,7 @@ export async function addNewHost() {
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(sshConfigPath), { preview: false });
 
     const textEditor = vscode.window.activeTextEditor;
-    if (textEditor?.document.uri.fsPath !== sshConfigPath) {
+    if (!textEditor || !isSSHConfigFile(textEditor.document.uri)) {
         return;
     }
 

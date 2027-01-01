@@ -41,6 +41,11 @@ export function getSSHConfigPath() {
     return sshConfigPath ? untildify(sshConfigPath) : defaultSSHConfigPath;
 }
 
+/** Whether `uri` is the SSH configuration. On Windows its path has the letter of the drive in lower case, unlike the one of the home folder. */
+export function isSSHConfigFile(uri: vscode.Uri): boolean {
+    return uri.fsPath === vscode.Uri.file(getSSHConfigPath()).fsPath;
+}
+
 function isDirective(line: Line): line is Directive {
     return line.type === SSHConfig.DIRECTIVE;
 }

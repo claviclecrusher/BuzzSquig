@@ -38,7 +38,7 @@ export async function resolveNativeScpExecutable(sshExecutable?: string): Promis
         const dir = path.dirname(sshExecutable);
         const base = path.basename(sshExecutable);
         const scpName = platform === Platform.Windows
-            ? base.replace(/^ssh(\\.exe)?$/i, (_, ext) => `scp${ext ?? ''}`)
+            ? base.replace(/^ssh(\.exe)?$/i, (_, ext) => `scp${ext ?? ''}`)
             : base.replace(/^ssh$/, 'scp');
         if (scpName !== base) {
             const sibling = path.join(dir, scpName);

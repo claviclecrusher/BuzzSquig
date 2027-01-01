@@ -28,6 +28,8 @@ const settings: Record<string, unknown> = { verifyUnknownHosts: 'accept', connec
 const vscode = {
 	EventEmitter: class { event = () => ({ dispose() { } }); fire() { } dispose() { } },
 	ProgressLocation: {},
+	// As in the editor, where the letter of a drive is in lower case.
+	Uri: { file: (file: string) => ({ fsPath: file.replace(/^[A-Z]:/, drive => drive.toLowerCase()) }) },
 	RemoteAuthorityResolverError: { NotAvailable: (message: string) => new Error(message) },
 	commands: { executeCommand: async () => undefined },
 	window: {
@@ -42,7 +44,7 @@ const loader = Module as unknown as { _load(request: string, ...rest: unknown[])
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
 const ssh2 = require('ssh2');
-const { default: SSHConfiguration } = require('../out/ssh/sshConfig.js');
+const { default: SSHConfiguration, isSSHConfigFile } = require('../out/ssh/sshConfig.js');
 const { default: SSHDestination } = require('../out/ssh/sshDestination.js');
 const { RemoteSSHResolver } = require('../out/authResolver.js');
 
@@ -82,6 +84,15 @@ test('addresses, also of IPv6', () => {
 		['fe80::1', 'name', undefined, 'name@fe80::1'],
 		['fe80::1', undefined, undefined, 'fe80::1'],
 	]);
+});
+
+test('the configuration file is known by its path, also on a drive of Windows', () => {
+	settings.configFile = 'C:\\Users\\me\\.ssh\\config';
+	try {
+		assert.deepStrictEqual(['C:\\Users\\me\\.ssh\\config', 'C:\\Users\\me\\config'].map(file => isSSHConfigFile(vscode.Uri.file(file))), [true, false]);
+	} finally {
+		delete settings.configFile;
+	}
 });
 
 const keys = new Map<string, string>();
