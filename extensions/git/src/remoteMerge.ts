@@ -319,11 +319,13 @@ export class RemoteMerge {
 
 	/** How long the conflict markers are that git wrote into the files for which the attributes say that. */
 	private async markerSizes(files: readonly string[]): Promise<ReadonlyMap<string, number>> {
-		const fields = (await this.git(['check-attr', '-z', '--stdin', 'conflict-marker-size'], { input: files.map(file => `${file}\0`).join('') })).toString('utf8').split('\0');
-		return new Map(files.flatMap((file, index): [string, number][] => {
-			const size = parseInt(fields[3 * index + 2], 10);
-			return size > 0 ? [[file, size]] : [];
-		}));
+		return new Map([...await this.attributes('conflict-marker-size', files)].map(([file, value]): [string, number] => [file, parseInt(value, 10)]).filter(([, size]) => size > 0));
+	}
+
+	/** What `.gitattributes` says about the files for the attribute `name`. */
+	private async attributes(name: string, files: readonly string[]): Promise<ReadonlyMap<string, string>> {
+		const fields = (await this.git(['check-attr', '-z', '--stdin', name], { input: files.map(file => `${file}\0`).join('') })).toString('utf8').split('\0');
+		return new Map(files.map((file, index) => [file, fields[3 * index + 2]]));
 	}
 
 	/**
@@ -337,13 +339,14 @@ export class RemoteMerge {
 		if (incoming.some(({ before, after, from, to }) => before && after && from !== to && byPath.has(to) && byOrigin.has(from) && byOrigin.get(from) !== byPath.get(to))) {
 			return undefined;
 		}
+		const kinds = await this.attributes('merge', incoming.map(({ to }) => to));
 		const entries = (await inParallel(incoming, async ({ before, after, from, to }): Promise<Entry | undefined> => {
 			const own = before ? byOrigin.get(from) : byPath.get(to);
 			if (!own) {
 				// It is at its old place here, or, when it is new there, not here at all.
 				const inTheWay = after && to !== from ? byPath.get(to) : undefined;
 				return inTheWay
-					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!)
+					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!, kinds.get(to))
 					: { path: to, removes: from !== to && before ? [from] : [], mine: before, remote: after, merged: { blob: after, isMixed: false } };
 			}
 			if (isSame(own.after, after) && (!after || own.to === to)) {
@@ -356,13 +359,13 @@ export class RemoteMerge {
 					: { path: to, removes: [], remote: after };
 			}
 			const target = own.to !== from ? own.to : to;
-			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after);
+			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after, kinds.get(to));
 		})).filter(entry => !!entry);
 		const paths = entries.flatMap(({ path: file, removes }) => [file, ...removes]);
 		return withRenames && new Set(paths).size < paths.length ? undefined : entries;
 	}
 
-	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob): Promise<Entry> {
+	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob, kind: string | undefined): Promise<Entry> {
 		const entry = { path: file, removes: [...new Set(removes)], mine, remote };
 		const mode = base && mine.mode === base.mode ? remote.mode : mine.mode;
 		if (mine.oid === remote.oid) {
@@ -374,11 +377,15 @@ export class RemoteMerge {
 		if (base && (base.oid === mine.oid || base.oid === remote.oid)) {
 			return { ...entry, merged: { blob: { mode, oid: base.oid === mine.oid ? remote.oid : mine.oid }, isMixed: true } };
 		}
+		if (kind === 'unset' || kind === 'binary') {
+			// Lines of both sides together would break it, such as a file that a program writes.
+			return entry;
+		}
 		const contents = await Promise.all([mine, base, remote].map(async blob => blob ? this.blob(blob.oid) : Buffer.alloc(0)));
 		if (contents.some(content => textOf(content) === undefined)) {
 			return entry;
 		}
-		const text = await this.mergeTexts(contents);
+		const text = await this.mergeTexts(contents, kind === 'union');
 		const parts = parseConflicts(text, markerSize);
 		if (!parts) {
 			return entry;
@@ -388,14 +395,14 @@ export class RemoteMerge {
 			: { ...entry, parts, mode };
 	}
 
-	/** Merges `[mine, base, remote]`, with markers of `markerSize` where that is not possible. */
-	private async mergeTexts(contents: readonly Buffer[]): Promise<string> {
+	/** Merges `[mine, base, remote]`, with markers of `markerSize` where that is not possible, or with the lines of both sides there. */
+	private async mergeTexts(contents: readonly Buffer[], isUnion: boolean): Promise<string> {
 		const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'nazar-merge-'));
 		try {
 			const files = ['mine', 'base', 'remote'].map(name => path.join(folder, name));
 			await Promise.all(files.map((file, index) => fs.writeFile(file, contents[index], { mode: 0o600 })));
 			// The exit code is the number of conflicts, at most 127.
-			return (await this.git(['merge-file', '-p', '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString('utf8');
+			return (await this.git(['merge-file', '-p', isUnion ? '--union' : '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString('utf8');
 		} finally {
 			await fs.rm(folder, { recursive: true, force: true });
 		}
@@ -575,7 +582,7 @@ export class RemoteMerge {
 		if (contents.some(content => textOf(content) === undefined)) {
 			return undefined;
 		}
-		const parts = parseConflicts(await this.mergeTexts(contents), markerSize);
+		const parts = parseConflicts(await this.mergeTexts(contents, false), markerSize);
 		return parts?.every(part => isText(part))
 			? { mode: committed.mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }
 			: undefined;

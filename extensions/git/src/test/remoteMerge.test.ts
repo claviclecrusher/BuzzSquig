@@ -228,6 +228,15 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual(session.files[0].parts, [{ text: '1\n' }, { mine: 'mine\n', base: undefined, remote: 'remote\n' }, { text: '3\n' }]);
 	});
 
+	test('files that the attributes say are not merged line by line, or keep the lines of both sides', async () => {
+		const text = '1\n2\n3\n4\n5\n6\n7\n8\n9\n';
+		prepare({ '.gitattributes': '*.lock -merge\nCHANGES merge=union\n', 'uv.lock': text, 'CHANGES': 'old\n' }, { 'uv.lock': text.replace('1', 'remote'), 'CHANGES': 'remote\nold\n' });
+		commit(here, { 'uv.lock': text.replace('9', 'mine'), 'CHANGES': 'mine\nold\n' });
+		const merging = merge();
+		const session = (await merging.start())!;
+		assert.deepStrictEqual([session.files, session.merged.map(({ path }) => path), await merging.previewText('CHANGES')], [[{ path: 'uv.lock', hasMine: true, hasRemote: true, parts: undefined }], ['CHANGES'], 'mine\nremote\nold\n']);
+	});
+
 	test('a stash and a rebase with conflicts: mine is what was made here', async () => {
 		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
 		write(here, { 'a.py': 'mine\n' });
