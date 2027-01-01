@@ -71,7 +71,24 @@ test('"none" turns off a jump host or program for all hosts', async () => {
 	assert.deepStrictEqual(['direct', 'without', 'program', 'any'].map(host => {
 		const { ProxyJump, ProxyCommand } = config.getHostConfiguration(host);
 		return [ProxyJump, ProxyCommand];
-	}), [[undefined, undefined], [undefined, undefined], [undefined, 'nc %h %p'], ['jump', undefined]]);
+	}), [[undefined, 'other'], [undefined, undefined], [undefined, 'nc %h %p'], ['jump', undefined]]);
+});
+
+test('a file that is included in a block counts only for the hosts of the block', async () => {
+	write('work', 'User work\nPort 2222\nHost gpu*\n  IdentityFile gpu\nHost named\n  Port 1\n');
+	write('config', 'Host *.work gpu1\n  Include work\n  User late\n  ServerAliveInterval 5\nHost *\n  User me\n');
+	const config = await SSHConfiguration.loadFromFS();
+	assert.deepStrictEqual(['a.work', 'gpu1', 'gpu2', 'named', 'home'].map(host => {
+		const { User, Port, IdentityFile, ServerAliveInterval } = config.getHostConfiguration(host);
+		return [User, Port, IdentityFile, ServerAliveInterval];
+	}), [
+		['work', '2222', undefined, '5'],
+		['work', '2222', ['gpu'], '5'],
+		['me', undefined, undefined, undefined],
+		// It is named, so it can be connected to. OpenSSH does not find it.
+		['me', '1', undefined, undefined],
+		['me', undefined, undefined, undefined],
+	]);
 });
 
 test('addresses, also of IPv6', () => {
