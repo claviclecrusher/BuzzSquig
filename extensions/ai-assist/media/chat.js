@@ -134,19 +134,30 @@
 		event.preventDefault();
 	});
 
-	/** @param {string} text @param {string[]} [formulas] those that `text` has a number for */
-	function inline(text, formulas = []) {
+	/** What a * in it is not for bold or italics: `code`, ``code with a ` ``, a character after a backslash, and formulas. */
+	const literal = new RegExp(`(?<!\`)(?<ticks>\`+)(?!\`)[^\\n]*?[^\`\\n]\\k<ticks>(?!\`)|\\\\[$*_\`~#|<>]|${formula.source}`, 'g');
+
+	/** What `literal` found, as it reads. @param {string} found */
+	const plain = found => /^\\[^([]$/.test(found) ? found[1] : found;
+
+	/** @param {string} text @param {string[]} [literals] those that `text` has a number for */
+	function inline(text, literals = []) {
 		const out = document.createDocumentFragment();
-		// Formulas go first: a * in one is not for italics.
-		text = text.replace(new RegExp(`\`[^\`\\n]+\`|\\\\\\$|${formula.source}`, 'g'), found => found.startsWith('`') ? found : found === '\\$' ? '$' : `\ue000${formulas.push(found) - 1}\ue001`);
-		// `code`, **bold**, *italic*, [text](url), path:line
-		const pattern = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\([^)\s]+\))|\ue000(\d+)\ue001/g;
+		text = text.replace(literal, found => `\ue000${literals.push(found) - 1}\ue001`);
+		// **bold**, *italic*, [text](url), and the number of a literal
+		const pattern = /(\*\*(?!\s)(?:[^*\n]|\*(?!\*)|\*(?=\*\*(?!\*)))+(?<!\s)\*\*(?!\*))|(\*(?![\s*])(?:[^*\n]|\*\*[^*\n]+\*\*)+(?<!\s)\*(?!\*))|(\[[^\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\))|\ue000(\d+)\ue001/g;
 		let last = 0;
 		for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
 			out.append(text.slice(last, match.index));
 			const token = match[0];
+			const found = match[4] && literals[Number(match[4])];
 			if (match[1]) {
-				const body = token.slice(1, -1);
+				out.append(el('strong', {}, [inline(token.slice(2, -2), literals)]));
+			} else if (match[2]) {
+				out.append(el('em', {}, [inline(token.slice(1, -1), literals)]));
+			} else if (found?.startsWith('`')) {
+				// More than one ` at each end is for a ` in the code, with a space where it is next to them.
+				const body = found.replace(/^`+|`+$/g, '').replace(/^ (?=`)|(?<=`) $/g, '');
 				const code = el('code', {}, [body]);
 				const place = body.match(/^([\w./\\@-]+\.[\w]+)(?::(\d+)(?:-(\d+))?)?$/);
 				if (place) {
@@ -154,16 +165,12 @@
 					code.addEventListener('click', () => vscode.postMessage({ type: 'open', path: place[1], line: place[2] ? Number(place[2]) : undefined, endLine: place[3] ? Number(place[3]) : undefined }));
 				}
 				out.append(code);
-			} else if (match[2]) {
-				out.append(el('strong', {}, [inline(token.slice(2, -2), formulas)]));
-			} else if (match[3]) {
-				out.append(el('em', {}, [inline(token.slice(1, -1), formulas)]));
-			} else if (match[5]) {
-				out.append(math(formulas[Number(match[5])] ?? token));
+			} else if (match[4]) {
+				out.append(found === undefined ? token : plain(found) !== found ? plain(found) : math(found));
 			} else {
-				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\(([^)]+)\)$/));
+				const parts = /** @type {RegExpMatchArray} */ (token.match(/^\[([^\]]+)\]\((.+)\)$/));
 				// A label and an address are shown as they were written.
-				const [name, target] = parts.slice(1).map(part => part.replace(/\ue000(\d+)\ue001/g, (found, index) => formulas[Number(index)] ?? found));
+				const [name, target] = parts.slice(1).map(part => part.replace(/\ue000(\d+)\ue001/g, (found, index) => plain(literals[Number(index)] ?? found)));
 				const label = name.replace(/^`(.+)`$/, '$1');
 				// A file of the project: path, path:12-14 or path#L12-L14
 				const place = target.match(/^(?!#|[a-z][a-z+.-]+:(?!\d))([^#?]+?)(?:(?::|#L)(\d+)(?:-L?(\d+))?)?$/i);
@@ -327,14 +334,23 @@
 			}
 			if (lists.length && /^\s+\S/.test(line)) {
 				// Continuation of a list item.
-				lists[lists.length - 1].node.lastElementChild?.append(' ', inline(line.trim()));
+				const around = lists[lists.length - 1].node.lastElementChild;
+				if (!lines[i - 1].trim()) {
+					around?.append(el('p', {}, [inline(line.trim())]));
+				} else {
+					(around?.lastChild instanceof HTMLParagraphElement ? around.lastChild : around)?.append(' ', inline(line.trim()));
+				}
 				continue;
 			}
 			lists = [];
 			const quote = line.match(/^>\s?(.*)$/);
 			if (quote) {
 				flush();
-				root.append(el('blockquote', {}, [inline(quote[1])]));
+				const quoted = [quote[1]];
+				for (; /^>/.test(lines[i + 1] ?? ''); i++) {
+					quoted.push(lines[i + 1].replace(/^>\s?/, ''));
+				}
+				root.append(el('blockquote', {}, [...markdown(quoted.join('\n')).childNodes]));
 				continue;
 			}
 			paragraph.push(line);
