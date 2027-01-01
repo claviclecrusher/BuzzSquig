@@ -191,9 +191,9 @@ export class SymbolMap implements vscode.Disposable {
 	private revision = 0;
 	private withSimilar = false;
 	private readonly changedFiles = new vscode.EventEmitter<readonly string[]>();
-	private readonly listed = new vscode.EventEmitter<readonly vscode.Uri[]>();
-	/** Tells which files with code there are, each time that was looked for. */
-	readonly onDidList = this.listed.event;
+	/** Hears which files with code there are, each time that was looked for, and finds the projects they are in. */
+	findProjects: (files: readonly vscode.Uri[]) => Promise<void> = async () => { };
+	private findingProjects: Promise<void> = Promise.resolve();
 	/** Tells the paths of files that were read anew. */
 	readonly onDidChange = this.changedFiles.event;
 
@@ -294,6 +294,8 @@ export class SymbolMap implements vscode.Disposable {
 		await this.readSummaries();
 		const cache = await this.readCache();
 		await this.take(await this.list(), cache);
+		// What the names mean depends on them.
+		await this.findingProjects;
 		await this.writeCache();
 	}
 
@@ -313,7 +315,7 @@ export class SymbolMap implements vscode.Disposable {
 
 	private async list(): Promise<vscode.Uri[]> {
 		const found = await this.codeFiles();
-		this.listed.fire(found);
+		this.findingProjects = this.findProjects(found).catch(error => console.warn('[ai-assist] could not find the projects', error));
 		return found;
 	}
 
@@ -369,14 +371,29 @@ export class SymbolMap implements vscode.Disposable {
 		}
 	}
 
-	private apply(changes: ReadonlyMap<string, RawFile | undefined>): void {
-		const changed = this.model.update(changes);
-		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, changes.keys())])] : [];
+	/** Takes over which folders are repositories. */
+	setProjects(folders: readonly vscode.Uri[]): void {
+		const changed = this.model.setProjects(folders.map(uri => this.workspace.display(vscode.Uri.joinPath(uri, 'x')).replace(/\/?x$/, '')));
+		this.calls.forget();
+		this.tell(changed, this.model.files.keys());
+		if (changed.length && this.isWritten) {
+			this.write();
+		}
+	}
+
+	/** Tells the structure view what is different in the files whose symbols changed, and in the calls after a change of `paths`. */
+	private tell(changed: readonly string[], paths: Iterable<string>): void {
+		const told = this.isFollowed ? [...new Set([...changed, ...this.calls.update(this.model, paths)])] : [];
 		if (told.length) {
 			const entries = told.map(name => this.entry(name));
 			// Not there in an editor without the structure view.
 			vscode.commands.executeCommand('_coreView.symbolMapChanged', entries).then(undefined, () => { });
 		}
+	}
+
+	private apply(changes: ReadonlyMap<string, RawFile | undefined>): void {
+		const changed = this.model.update(changes);
+		this.tell(changed, changes.keys());
 		for (const [name, file] of changes) {
 			if (!file) {
 				this.uris.delete(name);

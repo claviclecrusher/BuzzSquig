@@ -102,6 +102,9 @@ export class Projects implements vscode.Disposable {
 	private asked: Promise<void> | undefined;
 	private readonly changed = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.changed.event;
+	private readonly found = new vscode.EventEmitter<readonly vscode.Uri[]>();
+	/** Tells which folders are repositories, when that is different. */
+	readonly onDidFind = this.found.event;
 	private readonly command: vscode.Disposable;
 
 	constructor(private readonly listCode: () => Promise<readonly vscode.Uri[]>) {
@@ -111,6 +114,7 @@ export class Projects implements vscode.Disposable {
 	dispose(): void {
 		this.command.dispose();
 		this.changed.dispose();
+		this.found.dispose();
 	}
 
 	private set(project: CurrentProject | undefined): void {
@@ -137,6 +141,7 @@ export class Projects implements vscode.Disposable {
 		this.folders = folders;
 		this.repositories = folders.filter((_, index) => are[index]);
 		if (this.repositories.map(String).sort().join('\n') !== before) {
+			this.found.fire(this.repositories);
 			// Not there in an editor without the views.
 			vscode.commands.executeCommand('_coreView.repositoriesChanged', this.repositories).then(undefined, () => { });
 		}

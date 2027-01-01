@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ownerOf } from './projectPaths';
 import { RawFile, RawSymbol, SymbolKind } from './symbolExtract';
 
 // The symbol map of the workspace: which class a name means, and the map as text.
@@ -45,6 +46,12 @@ export function idsOf(path: string, file: RawFile): string[] {
 	});
 }
 
+interface ModuleFile {
+	readonly path: string;
+	/** The folder that the name of the module starts from. */
+	readonly root: string;
+}
+
 interface ClassEntry {
 	readonly id: string;
 	readonly path: string;
@@ -60,7 +67,10 @@ export class SymbolModel {
 	private readonly classes = new Map<string /* last part of the name */, ClassEntry[]>();
 	/** Python modules by their last part, for `import`. */
 	private readonly modules = new Map<string, Set<string /* path */>>();
-	private readonly moduleFiles = new Map<string, readonly string[]>();
+	private readonly moduleFiles = new Map<string, readonly ModuleFile[]>();
+	/** The folders of the repositories, of which several can be open at once. */
+	private projects: ReadonlySet<string> = new Set();
+	private readonly projectsOfFolders = new Map<string, string>();
 	/** Rust: the traits that types implement, which can be written in another file. */
 	private readonly traits = new Map<string /* type */, { readonly path: string; readonly trait: string }[]>();
 
@@ -115,6 +125,43 @@ export class SymbolModel {
 			}
 		}
 		return changed;
+	}
+
+	/** Takes over which folders are projects of their own, and returns the paths whose symbols are different now. */
+	setProjects(folders: readonly string[]): string[] {
+		if (folders.length === this.projects.size && folders.every(folder => this.projects.has(folder))) {
+			return [];
+		}
+		this.projects = new Set(folders);
+		this.projectsOfFolders.clear();
+		const changed: string[] = [];
+		for (const [path, file] of this.raw) {
+			const symbols = this.resolve(path, file);
+			if (JSON.stringify(symbols) !== JSON.stringify(this.resolved.get(path))) {
+				this.resolved.set(path, symbols);
+				changed.push(path);
+			}
+		}
+		return changed;
+	}
+
+	private projectOf(path: string): string {
+		const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+		let project = this.projectsOfFolders.get(folder);
+		if (project === undefined) {
+			this.projectsOfFolders.set(folder, project = ownerOf(folder, this.projects) ?? '');
+		}
+		return project;
+	}
+
+	/** Those in the project of the file at `from`. Without any, those of other projects unless `isOwnOnly`: a copy of a project next to it has the same names. */
+	near<T extends { readonly path: string }>(entries: readonly T[], from: string, isOwnOnly = false): readonly T[] {
+		if (!this.projects.size || !entries.length) {
+			return entries;
+		}
+		const project = this.projectOf(from);
+		const own = entries.filter(entry => this.projectOf(entry.path) === project);
+		return own.length || isOwnOnly ? own : entries;
 	}
 
 	/** The names of the classes of a file, each with what others can see of it. */
@@ -178,20 +225,24 @@ export class SymbolModel {
 			const [, dots, rest] = /^(\.+)(.*)$/.exec(name)!;
 			const folder = from.split('/').slice(0, -dots.length);
 			const full = [...folder, ...rest.split('.').filter(Boolean)].join('/');
-			return this.filesAt(full, true);
+			return this.filesAt(full, true).map(({ path }) => path);
 		}
-		return this.filesAt(name.replaceAll('.', '/'), false);
+		const found = this.near(this.filesAt(name.replaceAll('.', '/'), false), from);
+		// Python looks for it from a folder around the file. The nearest one counts: each experiment can have its own `model.py`.
+		const around = found.filter(({ root }) => from.startsWith(root));
+		const nearest = Math.max(...around.map(({ root }) => root.length));
+		return (around.length ? around.filter(({ root }) => root.length === nearest) : found).map(({ path }) => path);
 	}
 
 	/** `isWhole`: `module` is the path from the workspace, not only the end of it. */
-	private filesAt(module: string, isWhole: boolean): readonly string[] {
+	private filesAt(module: string, isWhole: boolean): readonly ModuleFile[] {
 		const key = `${isWhole} ${module}`;
 		const found = this.moduleFiles.get(key) ?? this.findFilesAt(module, isWhole);
 		this.moduleFiles.set(key, found);
 		return found;
 	}
 
-	private findFilesAt(module: string, isWhole: boolean): string[] {
+	private findFilesAt(module: string, isWhole: boolean): ModuleFile[] {
 		const parts = module.split('/');
 		// The last part can be the class itself.
 		for (const length of [parts.length, parts.length - 1]) {
@@ -201,12 +252,12 @@ export class SymbolModel {
 				return isWhole ? own === wanted : own === wanted || own.endsWith(`/${wanted}`);
 			});
 			if (found.length) {
-				return found;
+				return found.map(path => ({ path, root: path.replace(/(?:\/__init__)?\.pyi?$/, '').slice(0, -wanted.length) }));
 			}
 			// A folder without __init__.py, or a package that is used by its name alone.
 			const within = [...this.modules.get(parts[length - 1]) ?? []].filter(path => isWhole ? path.startsWith(`${wanted}/`) : `/${path}`.includes(`/${wanted}/`));
 			if (within.length) {
-				return within;
+				return within.map(path => ({ path, root: path.slice(0, `/${path}`.indexOf(`/${wanted}/`)) }));
 			}
 		}
 		return [];
@@ -233,8 +284,13 @@ export class SymbolModel {
 		if (origin.kind === 'external') {
 			return undefined;
 		}
-		const all = (this.classes.get(lastPart(origin.kind === 'project' ? origin.name : name)) ?? []).filter(entry => entry.id !== self);
 		const outer = outerPart(name);
+		const isUnknown = origin.kind === 'unknown' && isPython(path);
+		if (isUnknown && file.symbols.some(symbol => symbol.kind === 'function' && symbol.name === name)) {
+			return undefined;
+		}
+		const named = (this.classes.get(lastPart(origin.kind === 'project' ? origin.name : name)) ?? []).filter(entry => entry.id !== self);
+		const all = this.near(named, path, isUnknown);
 		const narrower = [
 			// A name with the class around it.
 			outer ? all.filter(entry => entry.name === name) : [],
@@ -283,7 +339,7 @@ export class SymbolModel {
 		const others = (this.classes.get(lastPart(outer)) ?? []).filter(entry => entry.name === outer || lastPart(entry.name) === outer);
 		const folder = path.slice(0, path.lastIndexOf('/') + 1);
 		const near = others.filter(entry => entry.path.slice(0, entry.path.lastIndexOf('/') + 1) === folder);
-		const found = near.length ? near : others;
+		const found = near.length ? near : this.near(others, path);
 		return found.length === 1 ? found[0].id : undefined;
 	}
 }

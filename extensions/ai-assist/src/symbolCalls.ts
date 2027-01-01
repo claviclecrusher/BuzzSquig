@@ -46,6 +46,11 @@ export class SymbolCalls {
 		return this.calls.get(path);
 	}
 
+	/** Which folders are projects is different: a name can mean something else in every file. */
+	forget(): void {
+		this.surfaces.clear();
+	}
+
 	/** Takes over changed files of the model and returns the paths whose calls are different now. */
 	update(model: SymbolModel, changes: Iterable<string>): string[] {
 		let paths = [...changes];
@@ -172,7 +177,7 @@ export class SymbolCalls {
 		const functions = isGo ? all.filter(entry => outer ? folderOf(`/${entry.path}`).endsWith(`/${outer}/`) : folderOf(entry.path) === folderOf(path))
 			: path.endsWith('.rs') && outer && !['crate', 'super'].includes(within) ? all.filter(entry => `/${entry.path}`.replace(/(?:\/mod)?\.rs$/, '').endsWith(`/${within}`)) : all;
 		const type = isGo ? undefined : model.find(name, path, file);
-		return this.only(functions, path) ?? (type && !functions.length ? this.construct(type) : undefined);
+		return this.only(model.near(functions, path), path) ?? (type && !functions.length ? this.construct(type) : undefined);
 	}
 
 	private pythonTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -204,7 +209,8 @@ export class SymbolCalls {
 			return this.method(outerType, last);
 		}
 		// A package can pass on what another of its files has.
-		return !inModule.length && functions.length === 1 ? functions[0].id : undefined;
+		const near = model.near(functions, path);
+		return !inModule.length && near.length === 1 ? near[0].id : undefined;
 	}
 
 	private scriptTarget(name: string, path: string, file: RawFile, model: SymbolModel): string | undefined {
@@ -228,8 +234,9 @@ export class SymbolCalls {
 			return undefined;
 		}
 		const pick = <T extends { readonly path: string }>(all: readonly T[]): T | undefined => {
-			const near = all.filter(entry => isIn(entry.path));
-			return near.length === 1 ? near[0] : !near.length && all.length === 1 ? all[0] : undefined;
+			const near = model.near(all, path);
+			const inModule = near.filter(entry => isIn(entry.path));
+			return inModule.length === 1 ? inModule[0] : !inModule.length && near.length === 1 ? near[0] : undefined;
 		};
 		if (!members.length) {
 			const found = pick((this.functions.get(wanted) ?? []).filter(entry => entry.isTop && isScript(entry.path)));

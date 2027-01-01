@@ -58,6 +58,7 @@ function start(context: vscode.ExtensionContext): void {
 		display: uri => tools.display(uri),
 	});
 	const projects = new Projects(() => symbols.currentFiles());
+	symbols.findProjects = files => projects.take(files);
 	const tools: WorkspaceTools = new WorkspaceTools(pending, marks, background, (query, within, scope) => symbols.find(query, within, scope), projects);
 	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols, projects);
 
@@ -84,7 +85,7 @@ function start(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('aiAssist.runWaitingCommand', () => chat.answerCommand('run')),
 		vscode.commands.registerCommand('aiAssist.skipWaitingCommand', () => chat.answerCommand('skip')),
 		vscode.commands.registerCommand('aiAssist.forgetAllowedCommands', () => chat.forgetAllowedCommands()),
-		symbols.onDidList(files => projects.take(files)),
+		projects.onDidFind(repositories => symbols.setProjects(repositories)),
 		vscode.commands.registerCommand('_aiAssist.projects', () => projects.find()),
 		vscode.commands.registerCommand('_aiAssist.symbolMap', () => symbols.all()),
 		vscode.commands.registerCommand('_aiAssist.symbolMapWithout', (originals: { readonly uri: Parameters<typeof vscode.Uri.from>[0]; readonly text?: string }[]) => symbols.without(originals.map(({ uri, text }) => ({ uri: vscode.Uri.from(uri), text })))),
