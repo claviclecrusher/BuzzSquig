@@ -166,6 +166,10 @@ export function describeProblem(err: unknown, provider: Provider | undefined = e
 	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
 		return { kind: 'badKey', message: vscode.l10n.t("{0} did not accept the API key. Change it with \"AI Assist: Set API Key…\".", name) };
 	}
+	if (provider === 'connector' && err instanceof OpenAI.RateLimitError) {
+		// The limit of a subscription can last for hours. Its message says until when.
+		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment: {1}", name, err.message.replace(/^429 /, '').slice(0, 500)) };
+	}
 	// OpenAI answers the same when the money is used up, and waiting does not help then. Its message says it.
 	if (err instanceof Anthropic.RateLimitError || (err instanceof OpenAI.RateLimitError && err.code !== 'insufficient_quota')) {
 		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment. Try again in a minute.", name) };

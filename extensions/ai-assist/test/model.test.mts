@@ -12,7 +12,7 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
-loader._load = (request, ...rest) => request === 'vscode' ? { env: {}, l10n: { t: (text: string) => text } } : load(request, ...rest);
+loader._load = (request, ...rest) => request === 'vscode' ? { env: {}, l10n: { t: (text: string, ...values: unknown[]) => text.replace(/\{(\d)\}/g, (_, index) => String(values[index])) } } : load(request, ...rest);
 const { agentLoop, describeProblem } = require('../out/model.js');
 const { ThoughtFilter, withoutThoughts } = require('../out/thoughts.js');
 
@@ -87,19 +87,19 @@ test('the thoughts that a local model writes in front of its answer', () => {
 });
 
 test('what the user is told when a local server fails', async () => {
-	const told = async (answer: (response: http.ServerResponse) => void) => {
+	const told = async (answer: (response: http.ServerResponse) => void, provider: 'local' | 'connector' = 'local') => {
 		const server = http.createServer((request, response) => request.resume().on('end', () => answer(response)));
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 		const ignore = () => undefined;
 		try {
 			await agentLoop({
-				pick: { provider: 'local', model: 'mock', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` },
+				pick: { provider, key: 'k', model: 'mock', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` },
 				system: '', workspace: '', turns: [{ role: 'user', content: 'Hello.' }], tools: () => [], maxRounds: 3, runTool: ignore,
 				takeMessage: ignore, takeNote: ignore, onText: ignore, onProgress: ignore, onStatus: ignore, onNotice: ignore, onUsage: ignore,
 			}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: ignore }) });
 			return undefined;
 		} catch (error) {
-			return describeProblem(error, 'local');
+			return describeProblem(error, provider);
 		} finally {
 			server.closeAllConnections();
 			server.close();
@@ -112,10 +112,12 @@ test('what the user is told when a local server fails', async () => {
 			setTimeout(() => response.destroy(), 20);
 		}),
 		await told(response => response.writeHead(429, { 'content-type': 'application/json', 'x-should-retry': 'false' }).end('{"error":{"message":"The quota is used up.","code":"insufficient_quota"}}')),
+		await told(response => response.writeHead(429, { 'content-type': 'application/json', 'x-should-retry': 'false' }).end('{"error":{"message":"The limit resets at 3pm."}}'), 'connector'),
 	];
 	assert.deepStrictEqual(problems, [
 		{ kind: 'other', message: 'The model returned no answer.' },
 		{ kind: 'unreachable', message: 'No local model server answers. Check that it is running, and its address in the settings.' },
 		{ kind: 'other', message: '429 The quota is used up.' },
+		{ kind: 'other', message: 'Connector allows no more requests at the moment: The limit resets at 3pm.' },
 	]);
 });
