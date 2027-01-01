@@ -595,6 +595,26 @@ suite.skip('File Watcher (parcel)', function () {
 		await Promise.all([deleteFolderFuture1, deleteFolderFuture2]);
 	});
 
+	test('what is in a new folder when it appears is known and watched', async function () {
+		const source = getRandomTestPath(realpathSync(tmpdir()), 'vsctests', 'filewatcher-source');
+		const fileIn = (folder: string) => join(folder, 'a', 'b', 'file.txt');
+		await promises.mkdir(dirname(fileIn(source)), { recursive: true });
+		await Promises.writeFile(fileIn(source), 'Hello');
+		await watcher.watch([{ path: testDir, excludes: [], recursive: true }]);
+
+		const moved = join(testDir, 'moved');
+		const renamed = join(testDir, 'renamed');
+		for (const [from, to] of [[source, moved], [moved, renamed]]) {
+			const addedFuture = awaitEvent(watcher, fileIn(to), FileChangeType.ADDED);
+			await promises.rename(from, to);
+			await addedFuture;
+
+			const changeFuture = awaitEvent(watcher, fileIn(to), FileChangeType.UPDATED);
+			await Promises.writeFile(fileIn(to), 'Hello Update');
+			await changeFuture;
+		}
+	});
+
 	test('subsequent watch updates watchers (path)', async function () {
 		await watcher.watch([{ path: testDir, excludes: [join(realpathSync(testDir), 'unrelated')], recursive: true }]);
 

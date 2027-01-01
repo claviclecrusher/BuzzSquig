@@ -526,6 +526,30 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the old name is back', async () => await container('scratch.py').count() === 1 && await core.locator('.tag.own').count() === 0, 2 * soon);
 		await fit();
 	},
+	// On Linux what is in a new folder has to be looked for: there are no events for what was made before the folder was watched
+	async 'folders in the folders of another branch'() {
+		const addClass = (name: string) => write('zoo/big/cats.py', `${read('zoo/big/cats.py') ?? ''}class ${name}:\n    pass\n`);
+		const isThere = (name: string) => async () => await block(name).count() === 1;
+		git('checkout', '-q', '-b', 'zoo');
+		addClass('Lion');
+		git('add', 'zoo');
+		git('commit', '-q', '-m', 'Zoo');
+		git('checkout', '-q', '-');
+		await editor.until('not on this one', async () => await container('zoo/big').count() === 0, 2 * soon);
+		await sleep(1000);
+		git('checkout', '-q', 'zoo');
+		await container('zoo/big').waitFor();
+		await fit();
+		await button('Unfold zoo/big').click();
+		await button('Unfold cats.py').click();
+		await fit();
+		await editor.until('its class', isThere('Lion'), 2 * soon);
+		addClass('Tiger');
+		await editor.until('a change of it', isThere('Tiger'), 2 * soon);
+		git('checkout', '-q', '-f', '-');
+		await editor.until('gone again', async () => await container('zoo/big').count() === 0, 2 * soon);
+		await fit();
+	},
 	async 'open code and unmark it'() {
 		await block('CausalSelfAttention').locator('.star').click();
 		await editor.until('nothing is marked', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks.length === 0, soon);
