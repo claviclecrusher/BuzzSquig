@@ -51,11 +51,14 @@ export function shownView({ mainPart }: IEditorGroupsService): View {
 
 /** The code the user was at before they left the editor view. */
 let origin: ICoreViewOptions['from'];
+/** The editor they were in. A file with unsaved changes opens by itself behind a view, and is then more recent. */
+let left: EditorInput | undefined;
 
 export async function showView(accessor: ServicesAccessor, view: View): Promise<void> {
 	const group = accessor.get(IEditorGroupsService).mainPart.activeGroup;
 	if (view === 'editor') {
-		const before = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => !isView(editor));
+		const editors = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).filter(editor => !isView(editor));
+		const before = editors.find(editor => editor === left) ?? editors[0];
 		if (before) {
 			await group.openEditor(before);
 		} else {
@@ -67,6 +70,7 @@ export async function showView(accessor: ServicesAccessor, view: View): Promise<
 		const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl);
 		const uri = editor?.getModel()?.uri;
 		origin = uri && { uri, line: editor?.getPosition()?.lineNumber ?? 1 };
+		left = group.activeEditor ?? undefined;
 	}
 	const options: ICoreViewOptions = { pinned: true, ...(origin ? { from: origin } : {}) };
 	await group.openEditor(viewInputs[view].instance, options);

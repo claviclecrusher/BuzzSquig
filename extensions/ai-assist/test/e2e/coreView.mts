@@ -257,7 +257,8 @@ async function open(name: string, line?: number): Promise<void> {
 	await page.keyboard.press('Control+KeyP');
 	const input = page.locator('.quick-input-widget input[type=text]');
 	await input.fill(line ? `${name}:${line}` : name);
-	await page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
+	// The list can still be the one from before, with another file at its top.
+	await page.locator('.quick-input-list .monaco-list-row.focused', { hasText: name }).waitFor();
 	await page.keyboard.press('Enter');
 	await page.locator('.tab.active', { hasText: name }).waitFor();
 	if (line) {
@@ -424,6 +425,36 @@ const steps: Record<string, () => Promise<void>> = {
 		await editor.until('the mark moved along', async () => JSON.parse(read('.nazar/view/algorithm.json')!).marks[0].endLine === attention + 2, soon);
 		await editor.until('it counts as uncommitted', async () => await region.locator('.tag.own').count() === 1, 2 * soon);
 		await picture('4-edited');
+	},
+	// The editor opens a file with unsaved changes by itself, behind the view.
+	async 'back from a block that is not saved'() {
+		const line = block('CausalSelfAttention').locator('.core-region.is-important .view-lines .view-line', { hasText: 'att + 1' });
+		const before = read('model.py');
+		await goTo('editor');
+		await open('train.py', 1);
+		await runCommand(page, 'View: Close Other Editors in Group');
+		await editor.until('no other file is open', async () => await page.locator('.tab').count() === 1, soon);
+		await goTo('structure');
+		await button('Unfold model.py').click();
+		await line.click();
+		await page.keyboard.press('End');
+		await page.keyboard.type(' # own');
+		await sleep(1500);
+		await goTo('editor');
+		await editor.until('at the file that was left', async () => (await page.locator('.tab.active').innerText()).includes('train.py'), soon);
+		check(await page.locator('.tab').count(), 2, 'the other one is open as well');
+		await goTo('structure');
+		await button('Fold model.py').waitFor();
+		await line.click();
+		await page.keyboard.press('End');
+		for (const _ of ' # own') {
+			await page.keyboard.press('Backspace');
+		}
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('nothing is left of it', async () => read('model.py') === before && await core.locator('.is-dirty').count() === 0, soon);
+		await goTo('editor');
+		await open('model.py', attention);
+		await goTo('structure');
 	},
 	async 'edit with the AI in a block'() {
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
