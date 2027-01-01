@@ -64,6 +64,18 @@ test('the connection token is in no command line while the server starts', { ski
 	}
 });
 
+test('the variables of SendEnv arrive as they are', { skip: process.platform !== 'linux' }, () => {
+	const sendEnvVars = { FIRST: 'p$HOME$$x', SECOND: 'C:\\folder\\', THIRD: '`echo run`', FOURTH: `it's "quoted"` };
+	const script = generateBashInstallScript({
+		id: 'test', quality: 'stable', version: '1.0.0', commit: 'c'.repeat(40), extensionIds: [], envVariables: [], sendEnvVars, useSocketPath: false,
+		serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: 'https://localhost/none',
+		serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', scriptPreventExit: false,
+	});
+	const start = script.slice(0, script.indexOf('TMP_DIR='));
+	const names = Object.keys(sendEnvVars);
+	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(0, -1), Object.values(sendEnvVars));
+});
+
 test('a host that is recorded with keys of other types is told from one that is not recorded', () => {
 	const entry = (hostsPattern: string, keyType: string, revoked = false) => ({ hostsPattern, keyType, keyBase64: 'AAAA', revoked, file: 'known_hosts', line: 0 });
 	const entries = [entry('server', 'ssh-rsa'), entry('other', 'ssh-ed25519'), entry('server', 'ecdsa-sha2-nistp256', true)];
