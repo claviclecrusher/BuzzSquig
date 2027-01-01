@@ -147,6 +147,8 @@ export class WorkspaceTools {
 
 	/** What ended background commands changed, until the assistant looks at them. */
 	private readonly untold = new Map<number, CommandChanges>();
+	/** The text that each plan got here, by the address of its file. */
+	private readonly plans = new Map<string, string>();
 
 	private watch(id: number, watched: Promise<WatchedCommand>): void {
 		this.watched.set(id, { watched, work: Promise.resolve() });
@@ -786,13 +788,17 @@ export class WorkspaceTools {
 	private async savePlan(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const folder = this.folder();
 		const before = input.new_plan || !call.plan ? undefined : this.resolve(call.plan);
-		let name = before && path.posix.basename(before.path);
+		// What the user wrote into the plan must not go without a word.
+		const isEdited = !!before && await exists(before) && (await openCurrent(before)).getText() !== this.plans.get(before.toString());
+		let name = isEdited ? undefined : before && path.posix.basename(before.path);
 		for (let count = 1; !name; count++) {
 			const candidate = planName(new Date(), count);
 			name = await exists(vscode.Uri.joinPath(folder, tempFolder, candidate)) ? undefined : candidate;
 		}
 		const file = await this.writeTempFile(name, String(input.content), call);
-		return { ok: true, path: file, text: `Saved as ${file}.` };
+		const uri = vscode.Uri.joinPath(folder, tempFolder, name);
+		this.plans.set(uri.toString(), (await openCurrent(uri)).getText());
+		return { ok: true, path: file, text: `Saved as ${file}.${isEdited ? ` ${call.plan} can have edits of the user, so it stays as it is. Tell the user that the plan is in a new file. If you have not read their edits yet, read them and save the plan again with them.` : ''}` };
 	}
 
 	private async writeTemp(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {

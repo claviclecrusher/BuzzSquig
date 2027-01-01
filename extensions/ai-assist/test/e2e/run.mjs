@@ -166,6 +166,10 @@ const claudeScripts = {
 		[{ tool: 'save_plan', input: { content: '# Other\n', new_plan: true } }],
 		[{ text: 'Planned.' }],
 	],
+	'Change the plan': [
+		[{ tool: 'save_plan', input: { content: '# Changed\n' } }],
+		[{ text: 'Changed.' }],
+	],
 	'Ask me something': [
 		[
 			{ tool: 'ask_user', input: { question: 'One?', explanation: 'x', options: [{ label: 'A', detail: 'a' }, { label: 'B', detail: 'b' }] } },

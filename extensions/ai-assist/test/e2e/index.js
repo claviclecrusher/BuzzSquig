@@ -802,6 +802,17 @@ async function planMode() {
 		pending: ['src/app.js: 1 changes +1 -1'],
 	});
 
+	// What the user wrote into the plan stays: the next one goes into a file of its own.
+	await vscode.workspace.fs.writeFile(file(second), new TextEncoder().encode('# Mine\n'));
+	await (await sendAndArrive('Change the plan', 'plan')).done;
+	const third = plan.replace('.md', '_3.md');
+	assert.deepStrictEqual({
+		isTold: lastResults(await log('/log/claude'))[0].startsWith(`Saved as ${third}. ${second} can have edits of the user`),
+		second: await onDisk(second),
+		third: await onDisk(third),
+	}, { isTold: true, second: '# Mine\n', third: '# Changed\n' });
+	await vscode.workspace.fs.delete(file(second));
+
 	// Going back takes the plans away, too.
 	await vscode.commands.executeCommand('_aiAssist.restore', 0);
 	assert.deepStrictEqual({ files: await files(), app: await onDisk('src/app.js') }, { files: ['.gitignore'], app: original });
