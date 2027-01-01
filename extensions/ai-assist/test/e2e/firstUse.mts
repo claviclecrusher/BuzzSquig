@@ -295,6 +295,8 @@ const steps: Record<string, () => Promise<void>> = {
 				throw new Error('It opened a folder or asks for one');
 			}
 			await until('the start page, which is no tab', async () => await tiles.isVisible() && !await page.locator('.part.editor .tab').count());
+			const serverInfo = page.locator('.gettingStartedContainer .server-info');
+			await until('the server below the title', async () => (await serverInfo.innerText()).includes(address));
 			await app.close();
 		} finally {
 			fs.rmSync(config);

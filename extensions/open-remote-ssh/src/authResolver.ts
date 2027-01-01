@@ -178,6 +178,11 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         return this.sshConnection;
     }
 
+    /** Where the connection of this window leads to. */
+    get address(): ConnectionTarget | undefined {
+        return this.target;
+    }
+
     /** Connects to a node of the host. The connection ends with the one to the host. */
     async openNode(node: NodeLogin): Promise<SSHConnection> {
         if (!this.connectToNode) {
