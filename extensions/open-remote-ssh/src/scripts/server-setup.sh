@@ -362,7 +362,8 @@ list_processes() {
 }
 
 # Try to find if server is already running
-if [[ -f "$SERVER_PIDFILE" ]]; then
+# The file is empty if the disk was full
+if [[ -s "$SERVER_PIDFILE" ]]; then
   SERVER_PID="$(cat "$SERVER_PIDFILE")"
   SERVER_RUNNING_PROCESS="$(list_processes | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT")"
 else
@@ -385,7 +386,11 @@ if [[ -z $SERVER_RUNNING_PROCESS ]]; then
     echo "Error: cannot make a connection token from /dev/urandom"
     fail_and_exit 1
   fi
-  echo $SERVER_CONNECTION_TOKEN > "$SERVER_TOKENFILE"
+  # Most often the disk or the quota is full: show what bash says
+  if ! WRITE_ERROR="$( (echo "$SERVER_CONNECTION_TOKEN" > "$SERVER_TOKENFILE") 2>&1)"; then
+    echo "Error: cannot write to the server folder $SERVER_DATA_DIR: ${WRITE_ERROR##*: }"
+    fail_and_exit 1
+  fi
 
   # The server must not keep the install lock (descriptor 9) after this script
   "$SERVER_SCRIPT" --start-server --host=127.0.0.1 "$SERVER_LISTEN_FLAG" ${SERVER_DATA_DIR_FLAG:+"$SERVER_DATA_DIR_FLAG"} $SERVER_VALIDATION_FLAG $SERVER_INITIAL_EXTENSIONS --connection-token-file "$SERVER_TOKENFILE" --telemetry-level off --enable-remote-auto-shutdown --accept-server-license-terms &> "$SERVER_LOGFILE" 9>&- &
