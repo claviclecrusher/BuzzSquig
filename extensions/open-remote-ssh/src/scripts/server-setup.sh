@@ -111,6 +111,7 @@ await_local_download() {
       if [[ $size != "$last" ]]; then
         last="$size"
         stalled=$((SECONDS + 60))
+        deadline=$((SECONDS + 900))
       elif (( SECONDS > stalled )); then
         return 1
       fi
