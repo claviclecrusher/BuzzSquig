@@ -124,6 +124,8 @@ export function plainOutput(output: string): string {
 	return output
 		.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '')
 		.replace(/\r+\n/g, '\n')
+		// A line that returns to its start shows until something is written over it.
+		.replace(/\r+$/, '')
 		.replace(/^.*\r(?!\n)/gm, '');
 }
 
@@ -140,8 +142,7 @@ export function isSettingsPath(relative: string): boolean {
 /** The last `count` lines of `output`, as a terminal would show them. `isCut` tells that it starts in the middle. */
 export function lastLines(output: string, count: number, isCut = false): string {
 	const text = isCut ? output.slice(output.search(/[\r\n]/) + 1) : output;
-	// A progress bar that returns to the start of its line shows until something is written over it.
-	const lines = plainOutput(text.replace(/\r+$/, '')).trimEnd().split('\n');
+	const lines = plainOutput(text).trimEnd().split('\n');
 	return lines.slice(-count).join('\n');
 }
 
