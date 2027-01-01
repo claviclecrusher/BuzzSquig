@@ -79,7 +79,7 @@ suite('Getting started servers', () => {
 
 		assert.deepStrictEqual({ closed, open, connected, closedAgain: texts() }, {
 			closed: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes'],
-			open: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes', 'loginGPU 1, this server', 'wsaccount: kim, CPU 16'],
+			open: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes', 'loginGPU 1, this server', 'wskim, CPU 16'],
 			connected: [['_openremotessh.connectToNode', 'cluster', 'ws', false]],
 			closedAgain: ['plainplain', 'clusterkim@10.0.0.1', 'Slurm nodes'],
 		});

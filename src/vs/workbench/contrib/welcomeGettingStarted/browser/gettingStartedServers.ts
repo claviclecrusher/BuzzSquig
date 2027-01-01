@@ -118,7 +118,7 @@ export class GettingStartedServers extends Disposable {
 
 	private renderNode(server: string, { name, user, gpus, cpus, isHost }: INode): HTMLElement {
 		const size = gpus ? localize('gpus', "GPU {0}", gpus) : localize('cpus', "CPU {0}", cpus);
-		const description = isHost ? localize('thisServer', "{0}, this server", size) : user ? localize('nodeAccount', "account: {0}, {1}", user, size) : size;
+		const description = isHost ? localize('thisServer', "{0}, this server", size) : user ? localize('nodeAccount', "{0}, {1}", user, size) : size;
 		return this.renderTile(Codicon.server, name, description, '_openremotessh.connectToNode', server, name);
 	}
 

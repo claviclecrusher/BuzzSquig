@@ -349,7 +349,7 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         treeItem.id = item.name;
         const runsHere = item.isHost ? !this.runLocation : item.name === this.runLocation?.name;
         const user = this.users.get(item.name);
-        treeItem.description = [...(user ? [`account: ${user}`] : []), describeUse(item), ...(item.isHost ? ['this server'] : []), ...(runsHere ? ['runs here'] : [])].join(', ');
+        treeItem.description = [...(user ? [user] : []), describeUse(item), ...(item.isHost ? ['this server'] : []), ...(runsHere ? ['runs here'] : [])].join(', ');
         treeItem.tooltip = [
             `${item.name}: ${label}`,
             ...(user ? [`Account: ${user}`] : []),
