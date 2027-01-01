@@ -134,6 +134,7 @@ const claudeScripts = {
 		[
 			{ tool: 'search', input: { query: 'greet' } },
 			{ tool: 'search', input: { query: 'gre+t\\(', is_regex: true, include: '**/*.js' } },
+			{ tool: 'search', input: { query: 'greet(', include: './' } },
 			{ tool: 'list_files', input: {} },
 			{ tool: 'read_file', input: { path: '../outside.txt' } },
 		],

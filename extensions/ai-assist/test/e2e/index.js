@@ -190,6 +190,8 @@ async function lookingAround() {
 	assert.deepStrictEqual(lastResults(await log('/log/claude')), [
 		'src/app.js:1: function greet(name) {\nsrc/app.js:5: module.exports = { greet };',
 		'src/app.js:1: function greet(name) {',
+		// Not in `generated`, which the project ignores.
+		'src/app.js:1: function greet(name) {',
 		['.cursor/rules/always.mdc', '.cursor/rules/some.mdc', '.gitignore', '.vscode/settings.json', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'analysis.ipynb', 'src/app.js'].join('\n'),
 		'Tool failed: The path is outside the workspace.',
 	]);
