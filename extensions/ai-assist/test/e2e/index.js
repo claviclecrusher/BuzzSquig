@@ -424,7 +424,8 @@ async function emptyFile() {
 	const hint = 'The file exists and is empty. Fill it by propose_edit with an empty find.';
 	assert.deepStrictEqual({ results, filled, rejected: await onDisk('empty.py') }, {
 		results: [hint, hint, 'Applied to empty.py (now lines 1-2). It waits for the user to accept or reject it.'],
-		filled: 'a = 1\n',
+		// An empty file has the line ends of the system
+		filled: process.platform === 'win32' ? 'a = 1\r\n' : 'a = 1\n',
 		rejected: '',
 	});
 	await vscode.workspace.fs.delete(file('empty.py'));
