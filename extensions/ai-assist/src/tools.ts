@@ -602,6 +602,10 @@ export class WorkspaceTools {
 		}
 		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
+		if (!await exists(folder)) {
+			// The shell would be what is said to be missing.
+			return { ok: false, text: `There is no folder ${input.folder ?? '.'}. Paths start at the workspace folder.` };
+		}
 		// The one the user is asked about, also when they change the place meanwhile
 		const node = runLocation()?.node;
 		const other = this.projects.namedIn(command, call.scope);

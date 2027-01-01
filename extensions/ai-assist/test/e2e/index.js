@@ -350,6 +350,7 @@ async function commands() {
 		results: [
 			`Exit code 3.\nout clean\nerr\n${file('').fsPath.replace(/[\\/]$/, '').replace(/^[a-z]:/, drive => drive.toUpperCase())}`,
 			'The user did not let this command run. Go on without it, or say what you need it for.',
+			'There is no folder gone. Paths start at the workspace folder.',
 		],
 		skipped: false,
 		timedOut: ['Ended: it took too long. The output so far:\n(no output)'],
