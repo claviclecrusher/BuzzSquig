@@ -32,6 +32,7 @@ const { values: options } = parseArgs({
 	}
 });
 const out = path.resolve(options.out!);
+fs.mkdirSync(out, { recursive: true });
 const isRemote = !!options.server;
 const base = isRemote ? `/home/${options.user}/git-merge-e2e` : out.replace(/\\/g, '/');
 const root = `${base}/trainer`;
