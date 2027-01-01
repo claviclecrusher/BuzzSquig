@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
 loader._load = (request, ...rest) => request === 'vscode' ? { env: {}, l10n: { t: (text: string, ...values: unknown[]) => text.replace(/\{(\d)\}/g, (_, index) => String(values[index])) } } : load(request, ...rest);
-const { agentLoop, describeProblem } = require('../out/model.js');
+const { agentLoop, complete, describeProblem } = require('../out/model.js');
 const { ThoughtFilter, withoutThoughts } = require('../out/thoughts.js');
 
 const readFile = { name: 'read_file', description: '', input_schema: { type: 'object', properties: { path: { type: 'string', description: '' } }, required: ['path'], additionalProperties: false } };
@@ -71,6 +71,26 @@ test('several tool calls of a local server, whatever index it gives them', async
 		allInEachPiece: await filesRead([call('a', 0, '{"path":'), call('a', 0, '"a"}')]),
 		broken: await filesRead([call('a', 0, '{"path": "a'), call('b', 1, ''), call('c', 2)]),
 	}, { numbered: ['a', 'b'], sameIndex: ['a', 'b'], noIndex: ['a', 'b'], allInEachPiece: ['a'], broken: ['c'] });
+});
+
+test('a text that was cut in the middle of a character is sent without the half', async () => {
+	const bodies: string[] = [];
+	const server = http.createServer((request, response) => {
+		let body = '';
+		request.on('data', data => body += data).on('end', () => {
+			bodies.push(body);
+			response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }));
+		});
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	try {
+		const user = ['\u{1f680}'.slice(1), ' "\\ud83d" \u{1f680}\n', '\u{1f680}'.slice(0, 1)].join('');
+		await complete({ provider: 'local', model: 'mock', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` }, '', user, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => undefined }) });
+		assert.deepStrictEqual(bodies.map(body => [JSON.parse(body).messages[1].content, /[^\\]\\ud/.test(body)]), [['\ufffd "\\ud83d" \u{1f680}\n\ufffd', false]]);
+	} finally {
+		server.closeAllConnections();
+		server.close();
+	}
 });
 
 test('the thoughts that a local model writes in front of its answer', () => {

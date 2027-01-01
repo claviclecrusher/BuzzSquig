@@ -98,9 +98,15 @@ class NoKeyError extends Error {
 	}
 }
 
+/** Sends a request without halves of characters. A text that was cut in the middle of an emoji ends with one, and every request with it would be refused. */
+const fetchWellFormed: typeof fetch = (input, init) => fetch(input, typeof init?.body === 'string'
+	// JSON has whole characters as they are, and only halves in this form.
+	? { ...init, body: init.body.replace(/\\(?:ud[89a-f][0-9a-f]{2}|.)/g, found => found.length > 2 ? '\\ufffd' : found) }
+	: init);
+
 function anthropicClient(pick: ModelPick): Anthropic {
 	// Without a stored key the SDK finds its own credentials (environment, `ant auth login`).
-	return pick.key ? new Anthropic({ apiKey: pick.key }) : new Anthropic();
+	return new Anthropic({ ...(pick.key ? { apiKey: pick.key } : {}), fetch: fetchWellFormed });
 }
 
 function openaiClient(pick: ModelPick): OpenAI {
@@ -109,6 +115,7 @@ function openaiClient(pick: ModelPick): OpenAI {
 	}
 	return new OpenAI({
 		apiKey: pick.key || 'local',
+		fetch: fetchWellFormed,
 		...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}),
 		// The Connector takes a tab in a tool input for a broken LaTeX command unless told otherwise.
 		...(pick.provider === 'connector' ? { defaultHeaders: { 'X-Connector-Allow-Tabs': '1' } } : {}),
