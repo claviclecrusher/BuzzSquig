@@ -95,6 +95,12 @@ export class SymbolModel {
 			}
 			modulesChanged ||= !before !== !file && isPython(path);
 		}
+		// A type also changes with a trait that another file implements for it
+		for (const [type, implemented] of this.traits) {
+			if (implemented.some(({ trait }) => dirty.has(lastPart(trait)))) {
+				dirty.add(type);
+			}
+		}
 		if (modulesChanged) {
 			this.indexModules();
 		}
@@ -271,7 +277,7 @@ export class SymbolModel {
 
 	private traitsOf(type: string, path: string): string[] {
 		const isOnly = this.classes.get(type)?.length === 1;
-		return [...new Set((this.traits.get(type) ?? []).filter(entry => isOnly || entry.path === path).map(entry => entry.trait))];
+		return [...new Set((this.traits.get(type) ?? []).filter(entry => isOnly || entry.path === path).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(entry => entry.trait))];
 	}
 
 	/** Methods of C++, Go and Rust can stand in another file than their class. */
