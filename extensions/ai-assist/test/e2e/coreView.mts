@@ -431,6 +431,36 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Control+KeyZ');
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('as before the search', async () => read('model.py') === before, soon);
+		// Lines are not moved past code that is not shown.
+		await region.locator('.view-line').first().click();
+		await page.keyboard.press('Alt+ArrowUp');
+		await region.locator('.view-line').last().click();
+		await page.keyboard.press('Alt+ArrowDown');
+		await page.keyboard.press('Control+KeyS');
+		// What else is changed there is told.
+		const notice = page.locator('.notification-toast', { hasText: 'not shown in this block' });
+		await sleep(500);
+		await editor.until('the lines stay', async () => read('model.py') === before, soon);
+		check(await notice.count(), 0, 'there is nothing to tell');
+		await page.keyboard.press('Control+KeyF');
+		await search.waitFor();
+		await search.locator('.find-part textarea').first().fill('self');
+		await page.keyboard.press('Control+KeyH');
+		await search.locator('.replace-part textarea').first().fill('me');
+		await page.keyboard.press('Control+Alt+Enter');
+		await notice.waitFor();
+		await runCommand(page, 'Notifications: Clear All Notifications');
+		await editor.until('the search is closed again', async () => {
+			await page.keyboard.press('Escape');
+			return await search.count() === 0;
+		}, soon);
+		await region.locator('.view-line').first().click();
+		await page.keyboard.press('Control+KeyZ');
+		await page.keyboard.press('Control+KeyS');
+		await editor.until('as before the replacement', async () => read('model.py') === before, soon);
+		await notice.waitFor();
+		await runCommand(page, 'Notifications: Clear All Notifications');
+		await region.locator('.view-line').last().click();
 		await region.locator('.view-line').last().click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');

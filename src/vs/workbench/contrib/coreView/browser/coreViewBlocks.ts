@@ -16,16 +16,18 @@ import { Position } from '../../../../editor/common/core/position.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { ICursorSelectionChangedEvent } from '../../../../editor/common/cursorEvents.js';
+import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
+import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { lineAddDecoration, onDidChangeTokenColors, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
-import { shownRange, shownSelections } from '../common/shownCode.js';
+import { firstHiddenChange, shownRange, shownSelections } from '../common/shownCode.js';
 import { IContainer } from '../common/structure.js';
 import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
@@ -429,6 +431,7 @@ export class RegionView extends Disposable {
 	private _moveButtons: { readonly up: HTMLButtonElement; readonly down: HTMLButtonElement } | undefined;
 	private readonly _changes = this._register(new MutableDisposable<IDisposable>());
 	private _region: ICoreRegion | undefined;
+	private _hiddenNotice: INotificationHandle | undefined;
 	private readonly _onDidFocus = this._register(new Emitter<void>());
 	readonly onDidFocus = this._onDidFocus.event;
 
@@ -440,6 +443,7 @@ export class RegionView extends Disposable {
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) {
 		super();
 		const scoped = this._register(contextKeyService.createScoped(this._editorNode));
@@ -453,14 +457,17 @@ export class RegionView extends Disposable {
 			}
 		}));
 		this._register(this.editor.onDidChangeCursorSelection(event => this._selectOnlyShown(event)));
+		this._register(this.editor.onDidChangeModelContent(event => this._tellHiddenChanges(event)));
 		this._register(this.editor.onKeyDown(event => {
 			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
 			if (!isModifier && event.keyCode !== KeyCode.F3) {
 				// The search can have left the cursor in code that is not shown.
 				this._keepSelectionShown();
 			}
-			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')) {
-				// It would delete code that is not shown.
+			const movesLines = event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')
+				|| movesLines && (event.keyCode === KeyCode.UpArrow && this._isInEdgeLine('start') || event.keyCode === KeyCode.DownArrow && this._isInEdgeLine('end'))) {
+				// It would delete code that is not shown, or move lines past it.
 				event.preventDefault();
 				event.stopPropagation();
 			}
@@ -570,6 +577,34 @@ export class RegionView extends Disposable {
 		const shown = this._shownRange();
 		const at = edge === 'start' ? shown?.getStartPosition() : shown?.getEndPosition();
 		return !!at && !!this.editor.getSelections()?.some(selection => selection.isEmpty() && selection.getPosition().equals(at));
+	}
+
+	/** Whether the selection reaches the first or the last line that is shown. */
+	private _isInEdgeLine(edge: 'start' | 'end'): boolean {
+		const shown = this._shownRange();
+		return !!shown && !!this.editor.getSelections()?.some(({ startLineNumber, endLineNumber }) => edge === 'start' ? startLineNumber <= shown.startLineNumber : endLineNumber >= shown.endLineNumber);
+	}
+
+	/** Tells of changes that the user made from here in code that is not shown, such as with Replace All, Undo or Format Document. */
+	private _tellHiddenChanges(event: IModelContentChangedEvent): void {
+		const model = this.editor.getModel();
+		const shown = this._shownRange();
+		// What the AI changes waits for review, and what another program changes does not come from here.
+		const isFromElsewhere = event.detailedReasons.some(({ metadata }) => metadata.source === 'reloadFromDisk' || metadata.source === 'unknown' && metadata.name === 'aiReview');
+		if (!model || !shown || event.isFlush || event.isEolChange || isFromElsewhere || !this.editor.hasWidgetFocus()) {
+			return;
+		}
+		const line = firstHiddenChange(model, shown, event.changes);
+		if (line === undefined) {
+			return;
+		}
+		const { uri } = model;
+		this._hiddenNotice?.close();
+		this._hiddenNotice = this._notificationService.prompt(
+			Severity.Warning,
+			localize('hiddenChange', "This also changed code of {0} that is not shown in this block, first in line {1}.", fileName(uri.toString()), line),
+			[{ label: localize('showHiddenChange', "Show"), run: () => this._host.openCode(uri, line) }]
+		);
 	}
 
 	/** Also to be called when the width is another one. */

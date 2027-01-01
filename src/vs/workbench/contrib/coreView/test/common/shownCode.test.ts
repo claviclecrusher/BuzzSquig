@@ -7,7 +7,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
-import { shownRange, shownSelections } from '../../common/shownCode.js';
+import { firstHiddenChange, shownRange, shownSelections } from '../../common/shownCode.js';
 
 suite('Shown code', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -38,5 +38,27 @@ suite('Shown code', () => {
 			several: ['[2,1 -> 2,2]'],
 		});
 		model.dispose();
+	});
+
+	test('finds the changes in code that is not shown', () => {
+		const changed = (...edits: [Range, string][]) => {
+			const model = createTextModel('one\ntwo\nthree\nfour\nfive');
+			const hidden = model.deltaDecorations([], [{ range: new Range(1, 1, 1, 1), options: { description: 'test' } }, { range: new Range(4, 1, 5, 1), options: { description: 'test' } }]);
+			let line: number | undefined;
+			const listener = model.onDidChangeContent(({ changes }) => line = firstHiddenChange(model, shownRange(model, hidden.map(id => model.getDecorationRange(id)!))!, changes));
+			model.applyEdits(edits.map(([range, text]) => ({ range, text })));
+			listener.dispose();
+			model.dispose();
+			return line;
+		};
+		assert.deepStrictEqual({
+			typed: changed([new Range(2, 1, 2, 1), 'x'], [new Range(3, 6, 3, 6), '\nx']),
+			lastLineDeleted: changed([new Range(2, 4, 3, 6), '']),
+			above: changed([new Range(1, 2, 1, 2), 'x']),
+			below: changed([new Range(5, 1, 5, 3), '']),
+			onlyBelow: changed([new Range(2, 1, 2, 4), '2\n2'], [new Range(4, 1, 4, 5), '4']),
+			inOne: changed([new Range(1, 2, 5, 2), 'x\ny\nz']),
+			everywhere: changed([new Range(1, 1, 1, 4), '1'], [new Range(2, 1, 2, 4), '2\n2'], [new Range(4, 1, 4, 5), '4'], [new Range(5, 1, 5, 5), '5']),
+		}, { typed: undefined, lastLineDeleted: undefined, above: 1, below: 5, onlyBelow: 5, inOne: 1, everywhere: 1 });
 	});
 });
