@@ -276,6 +276,22 @@ async function send(text: string): Promise<void> {
 
 const everything = ['LayerNorm', 'CausalSelfAttention', 'MLP', 'Block', 'GPT'];
 
+/** Clicks into the first or last line. A line is wider than what is visible, so `click` can scroll the editor in a way that it does not know of. */
+async function clickLine(region: Locator, which: 'first' | 'last'): Promise<void> {
+	const line = region.locator('.view-line')[which]();
+	let before = '';
+	// The block can just be moving, or get another editor because its class has another name.
+	await editor.until(`the ${which} line is at its place`, async () => {
+		const place = JSON.stringify(await line.boundingBox({ timeout: soon }).catch(() => null));
+		await sleep(100);
+		const isSame = place !== 'null' && place === before;
+		before = place;
+		return isSame;
+	}, soon);
+	const { x, y, height } = JSON.parse(before);
+	await page.mouse.click(x + 100, y + height / 2);
+}
+
 const steps: Record<string, () => Promise<void>> = {
 	async 'take over the mark in .agent'() {
 		await editor.until('the mark is in .nazar', async () => read('.nazar/view/algorithm.json')?.includes('Old mark') === true, 2 * soon);
@@ -403,7 +419,7 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'edit in a block'() {
 		const region = block('CausalSelfAttention').locator('.core-region.is-important');
-		await region.locator('.view-line').last().click();
+		await clickLine(region, 'last');
 		const before = read('model.py')!;
 		await page.keyboard.press('Control+KeyA');
 		await page.keyboard.press('Control+Slash');
@@ -432,9 +448,9 @@ const steps: Record<string, () => Promise<void>> = {
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('as before the search', async () => read('model.py') === before, soon);
 		// Lines are not moved past code that is not shown.
-		await region.locator('.view-line').first().click();
+		await clickLine(region, 'first');
 		await page.keyboard.press('Alt+ArrowUp');
-		await region.locator('.view-line').last().click();
+		await clickLine(region, 'last');
 		await page.keyboard.press('Alt+ArrowDown');
 		await page.keyboard.press('Control+KeyS');
 		// What else is changed there is told.
@@ -454,14 +470,16 @@ const steps: Record<string, () => Promise<void>> = {
 			await page.keyboard.press('Escape');
 			return await search.count() === 0;
 		}, soon);
-		await region.locator('.view-line').first().click();
+		await page.keyboard.press('Control+KeyS');
+		// The class has another name now, so its block is a new one.
+		await block('CausalmeAttention').waitFor();
+		await editor.until('the cursor is still in the code', () => page.evaluate(() => !!document.activeElement?.closest('.core-region')), soon);
 		await page.keyboard.press('Control+KeyZ');
 		await page.keyboard.press('Control+KeyS');
 		await editor.until('as before the replacement', async () => read('model.py') === before, soon);
 		await notice.waitFor();
 		await runCommand(page, 'Notifications: Clear All Notifications');
-		await region.locator('.view-line').last().click();
-		await region.locator('.view-line').last().click();
+		await clickLine(region, 'last');
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('att = att + 1');

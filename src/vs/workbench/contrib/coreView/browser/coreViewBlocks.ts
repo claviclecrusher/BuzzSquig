@@ -161,9 +161,13 @@ export class BlockView extends Disposable {
 		super.dispose();
 	}
 
+	get editors(): readonly CoreViewCodeEditor[] {
+		return [...this._regions.values()].map(region => region.editor);
+	}
+
 	/** The code editor that the cursor is in. */
 	get focusedEditor(): ICodeEditor | undefined {
-		return [...this._regions.values()].find(region => region.editor.hasWidgetFocus())?.editor;
+		return this.editors.find(editor => editor.hasWidgetFocus());
 	}
 
 	region(id: string): RegionView | undefined {
@@ -494,6 +498,10 @@ export class RegionView extends Disposable {
 	override dispose(): void {
 		this.domNode.remove();
 		super.dispose();
+	}
+
+	get editors(): readonly CoreViewCodeEditor[] {
+		return [this.editor];
 	}
 
 	private _options(uri: URI | undefined, isReadonly = false): IEditorOptions & { overflowWidgetsDomNode: HTMLElement } {
