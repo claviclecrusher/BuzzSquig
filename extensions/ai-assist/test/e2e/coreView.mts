@@ -166,6 +166,10 @@ const scripts: Record<string, object[][]> = {
 		[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act = nn.SiLU()', replace: 'self.act = nn.GELU()', reason: 'GELU is what the paper uses' } }],
 		[{ text: 'Changed.' }],
 	],
+	'Write half of it': [
+		[{ tool: 'propose_edit', input: { path: 'model.py', find: 'self.act(x) * self.scale', replace: 'self.act(' } }],
+		[{ text: 'Half of it.' }],
+	],
 	'Use flash attention': [
 		[
 			{ tool: 'propose_edit', input: { path: 'model.py', find: files['model.py'].slice(files['model.py'].indexOf('class LayerNorm'), files['model.py'].indexOf('class CausalSelfAttention')), replace: '', reason: 'RMSNorm takes its place' } },
@@ -336,6 +340,23 @@ const steps: Record<string, () => Promise<void>> = {
 		check((await container('model.py').innerText()).includes('5 classes'), true, 'a closed block says what is in it');
 		await container('train.py').locator('.core-container-subtitle').click();
 		await functionsOf('train.py').waitFor();
+	},
+	async 'a file that is saved half-written'() {
+		await button('Fold All').click();
+		await button('Unfold model.py').click();
+		await shows(everything);
+		const calls = await core.locator('.core-line.call').count();
+		const mark = container('model.py').locator('.syntax-error');
+		const whole = read('model.py')!;
+		write('model.py', whole.replace('self.act(x) * self.scale', 'self.act('));
+		await mark.waitFor();
+		check(await mark.getAttribute('aria-label'), 'This file has a syntax error. 3 classes and functions that cannot be read because of it are shown as they were before.', 'what the mark says');
+		await shows(everything);
+		check(await core.locator('.core-line.call').count(), calls, 'the same calls');
+		await picture('2-half-written');
+		write('model.py', whole);
+		await mark.waitFor({ state: 'detached' });
+		await shows(everything);
 	},
 	async 'change the direction'() {
 		await button('Fold All').click();
@@ -567,6 +588,19 @@ const steps: Record<string, () => Promise<void>> = {
 		await fit();
 		check(await block('MLP').locator('.core-region').count(), 0, 'the accepted change does not come back as an uncommitted one');
 		await editor.until('important code stays', async () => await block('CausalSelfAttention').locator('.core-region').count() === 1, soon);
+	},
+	async 'a change of the AI with a syntax error'() {
+		const mark = container('model.py').locator('.syntax-error');
+		const whole = read('model.py');
+		await button('Unfold only model.py').click().catch(() => { });
+		await send('Write half of it');
+		await (await chatOf(page)).getByText('Half of it.', { exact: true }).waitFor();
+		await mark.waitFor();
+		await sleep(1000);
+		check(await core.locator('.core-view-content .is-removed').count(), 0, 'nothing looks as if the AI deleted it');
+		await core.getByRole('button', { name: 'Reject All' }).click();
+		await mark.waitFor({ state: 'detached' });
+		await editor.until('the file is whole again', async () => read('model.py') === whole, soon);
 	},
 	async 'the structure that AI changes add and remove'() {
 		const colored = async (kind: string) => (await core.locator(`.core-block.is-${kind} .core-block-header .name, .core-block-row.is-${kind} .member`).allInnerTexts()).sort();

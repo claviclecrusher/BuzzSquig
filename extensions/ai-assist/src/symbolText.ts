@@ -40,6 +40,7 @@ function symbolLine(symbol: MapSymbol, path: string): string {
 		bases?.length ? ` extends ${bases.map(base => relationText(base, path)).join(', ')}` : '',
 		held.length ? `, has ${held.join(', ')}` : '',
 		` ${lines(symbol)}`,
+		symbol.isKept ? ' (as before a syntax error in the file)' : '',
 		summaryText(symbol),
 	].join('');
 }

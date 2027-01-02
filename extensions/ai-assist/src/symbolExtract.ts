@@ -17,6 +17,7 @@ export interface SyntaxNode {
 	readonly startPosition: { readonly row: number };
 	readonly endPosition: { readonly row: number };
 	readonly parent: SyntaxNode | null;
+	readonly hasError: boolean;
 	readonly namedChildren: readonly (SyntaxNode | null)[];
 	childForFieldName(name: string): SyntaxNode | null;
 	descendantsOfType(types: string | string[]): (SyntaxNode | null)[];
@@ -43,6 +44,11 @@ export interface RawSymbol {
 	readonly calls?: RawCalls;
 	/** Of its code, for the summaries; of a class without its methods and inner classes. */
 	readonly hash: string;
+	/** The line that names it up to the name, by which it is found again in a file with a syntax error, and how far below `startLine` that is. */
+	readonly head?: string;
+	readonly headOffset?: number;
+	/** The parser did not find it because of a syntax error: it is as it was before. */
+	readonly isKept?: true;
 }
 
 /** What code calls, as written (`self.attn`, `Block`, `super.forward`, in C++ also `ns::f`), and in how many places. */
@@ -82,6 +88,8 @@ export function languageOf(path: string): Language | undefined {
 }
 
 const maxSignature = 160;
+/** Decorators and comments before the line with the name. */
+const maxHeadLines = 30;
 
 const hashOf = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16);
 
@@ -808,6 +816,18 @@ function codeOutside(root: SyntaxNode, text: string, { ranges }: Collector): str
 	return (code + text.slice(from - root.startIndex)).replace(/\n\s*\n/g, '\n').trim();
 }
 
+/** A line as `head` has it: without what only formats it. */
+export const lineStart = (line: string) => line.trim().replace(/\s+/g, ' ');
+
+/** `lines` are those of the file from `first` on. */
+function headOf({ name, kind, startLine, endLine }: Omit<RawSymbol, 'hash'>, lines: readonly string[], first: number): Pick<RawSymbol, 'head' | 'headOffset'> {
+	const own = name.slice(name.lastIndexOf('.') + 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const named = new RegExp(`^(?!\\s*(?:@|//|#|\\*)).*?(?<![\\w$])${own}${kind === 'class' ? '(?![\\w$])' : '(?=\\s*(?:[(<=[]|:(?!:)))'}`);
+	const around = lines.slice(startLine - first, Math.min(endLine + 1 - first, startLine - first + maxHeadLines));
+	const index = around.findIndex(line => named.test(line));
+	return index < 0 ? {} : { head: lineStart(named.exec(around[index])![0]), ...(index ? { headOffset: index } : {}) };
+}
+
 /** Comments and what only names other files. */
 const withoutCode = /comment|^import|^future_import|^package|^use_declaration$|^mod_item$|^extern_crate|^preproc_include$/;
 
@@ -837,9 +857,10 @@ export function extract(root: SyntaxNode, language: Language, codes: string[] = 
 	const calls = findCalls(root, language, out);
 	const outside = codeOutside(root, text, out);
 	codes.push(...codeOf(root, text, out), outside);
+	const lines = text.split('\n');
 	const isSummarized = out.symbols.length || children(root).some(child => !withoutCode.test(child.type));
 	return {
-		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]) })),
+		symbols: out.symbols.map((symbol, index) => ({ ...symbol, hash: hashOf(codes[index]), ...headOf(symbol, lines, root.startPosition.row + 1) })),
 		...(Object.keys(out.imports).length ? { imports: { ...out.imports } } : {}),
 		...(out.passesOn.length ? { passesOn: out.passesOn } : {}),
 		...(out.namespaces.size ? { namespaces: [...out.namespaces] } : {}),

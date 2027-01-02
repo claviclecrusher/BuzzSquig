@@ -31,6 +31,8 @@ export interface ISymbolEntry {
 	readonly signature?: string;
 	/** C++: a method that the class only names. Its code is elsewhere. */
 	readonly isDeclaration?: boolean;
+	/** As it was before a syntax error that the file has now, which hides it. */
+	readonly isKept?: boolean;
 	/** The id of the symbol around it. */
 	readonly parent?: string;
 	readonly bases?: readonly ISymbolReference[];

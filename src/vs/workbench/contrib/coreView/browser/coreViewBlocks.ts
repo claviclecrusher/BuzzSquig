@@ -291,6 +291,8 @@ export interface IContainerBlock {
 	readonly isRelated: boolean;
 	/** Of the whole file. */
 	readonly change: StructureChange | undefined;
+	/** How many classes and functions of the file are as they were before a syntax error that it has now. */
+	readonly kept: number;
 	/** How many classes and functions in it changes of the AI that wait for review add and remove. */
 	readonly added: number;
 	readonly removed: number;
@@ -324,9 +326,9 @@ export class ContainerView extends Disposable {
 
 	update(block: IContainerBlock): void {
 		this._block = block;
-		const { container, isOpen, change, added, removed, important, aiChanges, uncommitted } = block;
+		const { container, isOpen, change, kept, added, removed, important, aiChanges, uncommitted } = block;
 		this.domNode.classList.toggle('is-related', block.isRelated);
-		const shown = JSON.stringify([container, isOpen, change, added, removed, important, aiChanges, uncommitted]);
+		const shown = JSON.stringify([container, isOpen, change, kept, added, removed, important, aiChanges, uncommitted]);
 		if (shown === this._shown) {
 			return;
 		}
@@ -345,6 +347,14 @@ export class ContainerView extends Disposable {
 		name.setAttribute('aria-expanded', String(isOpen));
 		if (hadFocus) {
 			name.focus();
+		}
+		if (kept) {
+			const mark = append(header, $('.syntax-error', { role: 'img' }));
+			mark.append(renderIcon(Codicon.error));
+			const tip = kept === 1 ? localize('keptOne', "This file has a syntax error. 1 class or function that cannot be read because of it is shown as it was before.")
+				: localize('kept', "This file has a syntax error. {0} classes and functions that cannot be read because of it are shown as they were before.", kept);
+			mark.setAttribute('aria-label', tip);
+			this._content.add(this._hoverService.setupDelayedHover(mark, { content: tip }));
 		}
 		if (container.kind === 'file') {
 			addButton(header, 'open', '', localize('openInEditor', "Open {0} in the editor view", container.name), () => this._host.openCode(URI.parse(container.uri), 1), this._content, this._hoverService).append(renderIcon(Codicon.goToFile));

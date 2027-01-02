@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parentPort, workerData } from 'worker_threads';
 import { extract, forParser, Language, RawFile } from './symbolExtract';
+import { withKept } from './symbolKept';
 
 // Parses source files with tree-sitter, away from the thread that all extensions share.
 
@@ -24,6 +25,8 @@ export interface ParseRequest {
 	readonly known?: string;
 	/** Whether the answer has the code of the symbols. */
 	readonly withCodes?: boolean;
+	/** What was in the file before. Of it stays what a syntax error hides. */
+	readonly before?: RawFile;
 }
 
 export interface ParseAnswer {
@@ -49,7 +52,7 @@ async function createParser(language: Language): Promise<Parser> {
 	return parser;
 }
 
-async function parse({ id, language, path: file, text, known, withCodes }: ParseRequest): Promise<ParseAnswer> {
+async function parse({ id, language, path: file, text, known, withCodes, before }: ParseRequest): Promise<ParseAnswer> {
 	let version: string | undefined;
 	if (file !== undefined) {
 		const { mtimeMs, size } = await fs.promises.stat(file);
@@ -70,7 +73,8 @@ async function parse({ id, language, path: file, text, known, withCodes }: Parse
 	const tree = (await parser).parse(forParser(text, language));
 	try {
 		const codes: string[] = [];
-		return { id, version, file: tree ? extract(tree.rootNode, language, codes, text) : { symbols: [] }, ...(withCodes ? { codes } : {}) };
+		const found = tree ? extract(tree.rootNode, language, codes, text) : { symbols: [] };
+		return { id, version, file: tree?.rootNode.hasError && before ? withKept(found, before, tree.rootNode, text) : found, ...(withCodes ? { codes } : {}) };
 	} finally {
 		tree?.delete();
 	}
