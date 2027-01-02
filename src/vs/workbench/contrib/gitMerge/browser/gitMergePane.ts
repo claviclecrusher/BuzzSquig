@@ -655,19 +655,34 @@ export class GitMergePane extends EditorPane {
 		const text = append(this._bar, $('.git-merge-status', { role: 'status' }));
 		const button = (label: string, isPrimary: boolean, run: () => void, tip?: string) => addButton(this._bar, `text${isPrimary ? '.primary' : ''}`, label, tip, run, store, this._hoverService);
 		const close = () => this.group.closeEditor(input);
-		const isOver = state.type === 'merged' || state.type === 'undone';
+		const isOver = ['merged', 'continuing', 'continued', 'undone'].includes(state.type);
 		this._scroller.classList.toggle('over', isOver);
 		this._scroller.inert = state.type !== 'deciding';
 
 		if (state.type === 'merged') {
 			const { outcome: { commit, included, commitError }, problem } = state;
+			const isRebase = model.session.get().kind === 'rebase';
 			text.textContent = problem ?? [
 				commitError ? localize('notCommitted', "The files are merged, but git did not make the merge commit: {0}", commitError.trim())
 					: commit ? localize('mergedCommit', "Merged, with merge commit {0}.", commit.slice(0, 8)) : localize('mergedFiles', "Merged."),
+				isRebase ? localize('rebaseGoesOn', "The rebase is not finished yet. Continue puts the rest of your commits on top.") : '',
 				included.length ? localize('included', "Your uncommitted edits in {0} are part of the merge commit, because they are in the same lines.", included.join(', ')) : '',
 			].filter(part => part).join(' ');
 			text.classList.toggle('problem', !!problem || !!commitError);
 			button(localize('undoMerge', "Undo Merge"), false, () => model.undo(), localize('undoTip', "Make your files and the branch what they were before the merge"));
+			button(localize('close', "Close"), !isRebase, close);
+			if (isRebase) {
+				button(localize('continue', "Continue"), true, () => model.continueRebase(), localize('continueTip', "Commit what is merged and go on with the rebase, as git rebase --continue does"));
+			}
+			return;
+		}
+		if (state.type === 'continuing') {
+			text.textContent = localize('continuing', "The rebase goes on…");
+			text.classList.remove('problem');
+			return;
+		}
+		if (state.type === 'continued') {
+			text.textContent = state.isStopped ? localize('rebaseStopped', "Git stopped the rebase at a commit that you wanted to change. Commit when you are done, and the rebase goes on.") : localize('rebaseFinished', "The rebase is finished.");
 			button(localize('close', "Close"), true, close);
 			return;
 		}

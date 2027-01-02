@@ -279,6 +279,30 @@ suite('git remote merge', () => {
 		assert.deepStrictEqual([read('a.py'), status()], ['mine\nremote\n', 'M  a.py\n']);
 	});
 
+	test('a rebase goes on from one commit with conflicts to the next', async () => {
+		prepare({ 'a.py': '2\n', 'b.py': '2\n' }, { 'a.py': 'remote\n', 'b.py': 'remote\n' });
+		commit(here, { 'a.py': 'mine\n' });
+		commit(here, { 'b.py': 'mine\n' });
+		commit(here, { 'c.py': 'mine\n' });
+		assert.throws(() => git(here, 'rebase', 'origin/main'));
+		const merging = merge();
+		await assert.rejects(merging.continueRebase().then(result => result === 'conflicts' ? Promise.reject(new Error(result)) : result), { message: 'conflicts' });
+		const steps: unknown[] = [];
+		for (let step = 0; step < 2; step++) {
+			const session = (await merging.start())!;
+			await merging.apply(session.id, resolve(session.files, both));
+			if (!step) {
+				write(here, { 'a.py': 'later\n' });
+				await assert.rejects(merging.continueRebase());
+				write(here, { 'a.py': 'mine\nremote\n' });
+			}
+			steps.push([session.files.map(file => file.path), await merging.continueRebase()]);
+		}
+		assert.deepStrictEqual({ steps, status: status(), files: ['a.py', 'b.py', 'c.py'].map(read), ahead: git(here, 'rev-list', '--count', 'origin/main..main').trim() }, {
+			steps: [[['a.py'], 'conflicts'], [['b.py'], 'finished']], status: '', files: ['mine\nremote\n', 'mine\nremote\n', 'mine\n'], ahead: '3',
+		});
+	});
+
 	test('a stash with conflicts: the files are as before when the merge fails halfway', async () => {
 		prepare({ 'a.py': '2\n' }, { 'a.py': 'remote\n' });
 		write(here, { 'a.py': 'mine\n' });

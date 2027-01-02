@@ -30,6 +30,9 @@ export type MergeState =
 	| { readonly type: 'comparing' }
 	| { readonly type: 'merging' }
 	| { readonly type: 'merged'; readonly outcome: IMergeOutcome; readonly problem?: string }
+	/** Git goes on with a rebase, after the conflicts of one commit. */
+	| { readonly type: 'continuing' }
+	| { readonly type: 'continued'; readonly isStopped: boolean }
 	| { readonly type: 'undone' };
 
 /** One merge: what there is to decide, what the AI proposes for it and what the user decided. */
@@ -229,6 +232,26 @@ export class GitMergeModel extends Disposable {
 			this.replace(answer.value);
 		} else {
 			this._state.set({ type: 'deciding', problem: answer && hasKey(answer, { error: true }) ? answer.error : localize('nothingLeft', "There is nothing left to merge."), isChanged: true }, undefined);
+		}
+	}
+
+	/** Has git go on with the rebase. When the next commit has conflicts, they take the place of those that are merged. */
+	async continueRebase(): Promise<void> {
+		const state = this._state.get();
+		if (state.type !== 'merged') {
+			return;
+		}
+		this._state.set({ type: 'continuing' }, undefined);
+		const answer = await this._commandService.executeCommand<Answer<{ readonly isStopped: boolean; readonly session?: IMergeSession } | undefined>>('_git.remoteMerge.continueRebase', this._session.get().root)
+			.catch(error => ({ error: error instanceof Error ? error.message : String(error) }));
+		if (!answer || hasKey(answer, { error: true })) {
+			this._state.set({ ...state, problem: answer?.error }, undefined);
+		} else if (!answer.value) {
+			this._state.set(state, undefined);
+		} else if (answer.value.session) {
+			this.replace(answer.value.session);
+		} else {
+			this._state.set({ type: 'continued', isStopped: answer.value.isStopped }, undefined);
 		}
 	}
 
