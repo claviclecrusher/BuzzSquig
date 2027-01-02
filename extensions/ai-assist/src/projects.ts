@@ -94,6 +94,12 @@ async function isRepository(folder: vscode.Uri): Promise<boolean> {
 	}
 }
 
+/** `uri` with the start of its folder in the workspace. On Windows the letter of the drive can be a capital in only one of them. */
+export function asInWorkspace(uri: vscode.Uri): vscode.Uri {
+	const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri;
+	return !folder || !isInFolder(uri.toString(), folder.toString()) ? uri : folder.with({ path: folder.path + uri.path.slice(folder.path.length) });
+}
+
 export class Projects implements vscode.Disposable {
 
 	private repositories: readonly vscode.Uri[] = [];
@@ -153,7 +159,7 @@ export class Projects implements vscode.Disposable {
 
 	/** The folder of the chosen project, or undefined for everything that is open. */
 	get folder(): vscode.Uri | undefined {
-		return this.current?.uri && vscode.Uri.from(this.current.uri);
+		return this.current?.uri && asInWorkspace(vscode.Uri.from(this.current.uri));
 	}
 
 	/** What may be read after the user said this, in one conversation. */
