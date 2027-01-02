@@ -53,7 +53,7 @@ CommandsRegistry.registerCommand('_aiReview.snapshotPending', accessor => {
 	const service = accessor.get(IAiReviewService);
 	return Promise.all(service.pendingFiles.get().map(async ({ uri }) => ({ uri: uri.toJSON(), snapshot: await service.snapshot(uri) })));
 });
-CommandsRegistry.registerCommand('_aiReview.adoptChange', (accessor, uri: UriComponents, before: IAiReviewSnapshot, by: string, reason: string) => accessor.get(IAiReviewService).adoptChange(URI.revive(uri), before, by, reason));
+CommandsRegistry.registerCommand('_aiReview.adoptChange', (accessor, uri: UriComponents, before: IAiReviewSnapshot, by: string, reason: string, since?: number) => accessor.get(IAiReviewService).adoptChange(URI.revive(uri), before, by, reason, since));
 /** Takes over what is on disk. The editor can still have the text from before when a program has just written the file. */
 CommandsRegistry.registerCommand('_aiReview.refresh', (accessor, uri: UriComponents) => accessor.get(ITextFileService).files.get(URI.revive(uri))?.resolve());
 CommandsRegistry.registerCommand('_aiReview.reveal', (accessor, uri: UriComponents, preserveFocus: boolean) => {

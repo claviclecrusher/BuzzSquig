@@ -235,7 +235,7 @@ suite('AiReviewService', () => {
 		await write(text);
 		const reasons = (service: AiReviewService) => {
 			const file = service.getFile(uri);
-			return file?.hunks.get().map(hunk => file.reasonOf(hunk) ?? 'none');
+			return file?.hunks.get().map(hunk => file.reasonsOf(hunk).join(' + ') || 'none');
 		};
 		const change = (service: AiReviewService, line: number, oldText: string, newText: string, reason: string) =>
 			service.applyEdit(uri, { range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: oldText.length + 1 }, oldText, newText, by: 'AI', reason });
@@ -244,7 +244,7 @@ suite('AiReviewService', () => {
 			await change(service, 2, 'two', 'TWO', 'second');
 			await change(service, 4, 'four', 'FOUR', 'fourth');
 			const file = service.getFile(uri)!;
-			file.dismissReason(file.hunks.get()[0]);
+			file.dismissReasons(file.hunks.get()[0]);
 		});
 		await inWindow(async service => {
 			const restarted = reasons(service);
@@ -261,7 +261,7 @@ suite('AiReviewService', () => {
 			await service.rejectAll();
 			await service.createFile(URI.joinPath(uri, '../new.txt'), 'a\nb\n', 'AI', 'missing');
 			const file = service.getFile(URI.joinPath(uri, '../new.txt'))!;
-			Object.assign(outcome, { created: file.hunks.get().map(hunk => file.reasonOf(hunk)) });
+			Object.assign(outcome, { created: file.hunks.get().map(hunk => file.reasonsOf(hunk).join(' + ')) });
 			await service.rejectAll();
 		});
 		assert.deepStrictEqual(outcome, { restarted: ['none', 'fourth'], back: ['none', 'fourth'], changed: ['none', 'fourth'], created: ['missing'] });
@@ -509,6 +509,48 @@ suite('AiReviewService', () => {
 			counts.push(waiting());
 		});
 		assert.deepStrictEqual(counts, [0, 1, 0]);
+	});
+
+	test('a folder that the AI made goes with the last of its files that is rejected', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const at = (path: string) => uri.with({ path: `/${path}` });
+		const there = async () => (await Promise.all(['made', 'made/in', 'mine', 'run', 'late'].map(async path => await fileService.exists(at(path)) ? [path] : []))).flat().join(' ');
+		const states: string[] = [];
+		await fileService.createFolder(at('mine'));
+		await inWindow(async service => {
+			await service.createFile(at('made/in/a.py'), 'a\n', 'AI');
+			await service.createFile(at('made/in/b.py'), 'b\n', 'AI');
+			await service.createFile(at('mine/c.py'), 'c\n', 'AI');
+		});
+		await inWindow(async service => {
+			await service.rejectFile(at('made/in/a.py'));
+			states.push(await there());
+			await service.rejectAll();
+			states.push(await there());
+
+			await service.createFile(at('made/in/a.py'), 'a\n', 'AI');
+			await fileService.writeFile(at('made/notes.txt'), VSBuffer.fromString('mine\n'));
+			await service.rejectAll();
+			states.push(await there());
+
+			await timeout(2);
+			const since = Date.now();
+			await timeout(2);
+			await fileService.writeFile(at('run/d.py'), VSBuffer.fromString('d\n'));
+			await fileService.writeFile(at('mine/e.py'), VSBuffer.fromString('e\n'));
+			for (const path of ['run/d.py', 'mine/e.py']) {
+				await service.adoptChange(at(path), { text: undefined, original: undefined, isNew: false, by: '' }, 'AI', 'ran it', since);
+			}
+			await service.rejectAll();
+			states.push(await there());
+
+			await service.createFile(at('late/f.py'), 'f\n', 'AI');
+			await service.acceptAll();
+			await fileService.del(at('late/f.py'));
+			states.push(await there());
+		});
+		assert.deepStrictEqual(states, ['made made/in mine', 'mine', 'made mine', 'made mine', 'made mine late']);
 	});
 
 	test('a created file that cannot be deleted goes on waiting, and the user is told', async () => {

@@ -8,11 +8,11 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue } from '../../../../base/common/observable.js';
 import { distinct } from '../../../../base/common/arrays.js';
 import { isWeb } from '../../../../base/common/platform.js';
-import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
@@ -39,6 +39,7 @@ import { MovedFiles } from './movedFiles.js';
 
 const storageKey = 'aiReview.pending';
 const lostKey = 'aiReview.lost';
+const foldersKey = 'aiReview.folders';
 /** Of what another program took away only the latest is kept: most of it never comes back. */
 const maxLost = 50;
 
@@ -140,6 +141,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private _notRestored: IStoredFile[] = [];
 	/** Changes that waited until another program took them out of their file or the file away, such as `git stash` or `git switch`. They wait again when they are back. */
 	private _lost: IStoredFile[] = [];
+	/** Folders that the AI made for files that wait as new. They go with the last of those files that is rejected. */
+	private readonly _madeFolders = new ResourceSet();
 	private readonly _movedFiles: MovedFiles;
 	private readonly _saveScheduler: RunOnceScheduler;
 	private _lastOriginalId = 0;
@@ -295,6 +298,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			const before = this.getFile(uri);
 			const deleted = before?.isDeleted ? before.original.getValue() : undefined;
 			this._untrack(uri);
+			const folders = await this._foldersAround(uri, async folder => !await this._exists(folder));
 			await this._textFileService.create([{ resource: uri, value: content }]);
 			try {
 				const { file } = await this._track(uri, by, deleted === undefined ? newState(reason) : undefined);
@@ -303,6 +307,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 					file.adoptChange('', deleted, false, by, reason ?? '');
 				}
 				await file.settled();
+				folders.forEach(folder => this._madeFolders.add(folder));
 				return { ok: true, startLine: 1, endLine: file.modified.getLineCount() };
 			} catch (error) {
 				// Nobody would be asked about it.
@@ -312,7 +317,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		});
 	}
 
-	async adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }> {
+	async adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string, since?: number): Promise<{ readonly ok: boolean }> {
 		await this._restored;
 		return this._work(uri, async () => {
 			const original = before.original ?? before.text;
@@ -338,6 +343,12 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			file.adoptChange(before.text ?? '', isNew ? '' : original, isNew, by, reason);
 			if (before.isEdited) {
 				file.markEdited();
+			}
+			if (isNew && since !== undefined) {
+				// Where the disk does not know when a folder was made, it counts as older.
+				const folders = await this._foldersAround(uri, async folder => (await this._fileService.stat(folder)).ctime >= since);
+				await file.settled();
+				folders.forEach(folder => this._madeFolders.add(folder));
 			}
 			await this._saveNow([file]);
 			return { ok: true };
@@ -390,7 +401,9 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			const exists = await this._exists(uri);
 			if (text === undefined) {
 				if (exists) {
+					const folders = this._madeFoldersOf(uri);
 					await this._delete(uri);
+					await this._deleteEmpty(folders);
 				}
 				this._untrack(uri);
 				if (original !== undefined) {
@@ -418,6 +431,44 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 			// The user may have worked on the file as well.
 			useTrash: this._fileService.hasCapability(uri, FileSystemProviderCapabilities.Trash),
 		}], CancellationToken.None);
+	}
+
+	// --- folders that the AI made
+
+	/** The folders around `uri` that are meant, from the inner to the outer one, up to the first that is not. */
+	private async _foldersAround(uri: URI, isMeant: (folder: URI) => Promise<boolean>): Promise<URI[]> {
+		const folders: URI[] = [];
+		for (let folder = dirname(uri); !isEqual(folder, dirname(folder)) && await isMeant(folder); folder = dirname(folder)) {
+			folders.push(folder);
+		}
+		return folders;
+	}
+
+	private _madeFoldersOf(uri: URI): URI[] {
+		const folders: URI[] = [];
+		for (let folder = dirname(uri); this._madeFolders.has(folder); folder = dirname(folder)) {
+			folders.push(folder);
+		}
+		return folders;
+	}
+
+	/** Deletes `folders` up to the first that has something in it. */
+	private async _deleteEmpty(folders: readonly URI[]): Promise<void> {
+		for (const folder of folders) {
+			try {
+				if ((await this._fileService.resolve(folder)).children?.length) {
+					return;
+				}
+				// Refuses when something is in it by now.
+				await this._fileService.del(folder);
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					this._logService.warn('[aiReview] could not delete an empty folder', folder.toString(), error);
+					return;
+				}
+			}
+			this._madeFolders.delete(folder);
+		}
 	}
 
 	// --- decisions
@@ -537,6 +588,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				}
 				this._untrack(uri);
 			} else if (file.isNew.get()) {
+				const folders = this._madeFoldersOf(uri);
 				try {
 					await this._delete(uri);
 				} catch (error) {
@@ -545,6 +597,7 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 					return;
 				}
 				this._untrack(uri);
+				await this._deleteEmpty(folders);
 			} else {
 				await this._keepingSaved(uri, () => file.rejectAll());
 			}
@@ -766,6 +819,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 				if (!source) {
 					continue;
 				}
+				for (const folder of [...this._madeFolders].filter(folder => isEqualOrParent(folder, source))) {
+					this._madeFolders.delete(folder);
+					this._madeFolders.add(isEqual(folder, source) ? target : joinPath(target, relativePath(source, folder)!));
+				}
 				const files = this._tracked.get().map(({ file }) => file).filter(file => isEqualOrParent(file.uri, source));
 				const stored = files.filter(file => file.pending.get()).map(file => this._stored(file));
 				files.forEach(file => this._untrack(file.uri));
@@ -919,6 +976,15 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		} else {
 			this._storageService.remove(storageKey, StorageScope.WORKSPACE);
 		}
+		const created = [...files, ...this._lost].filter(({ isNew }) => isNew).map(({ uri }) => URI.revive(uri));
+		const folders = [...this._madeFolders].filter(folder => created.some(uri => isEqualOrParent(uri, folder)));
+		if (folders.length) {
+			this._storageService.store(foldersKey, JSON.stringify(folders), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this._storageService.remove(foldersKey, StorageScope.WORKSPACE);
+		}
+		this._madeFolders.clear();
+		folders.forEach(folder => this._madeFolders.add(folder));
 		if (this._lost.length) {
 			this._storageService.store(lostKey, JSON.stringify(this._lost), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		} else {
@@ -929,6 +995,10 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 	private async _restore(): Promise<void> {
 		const lost = this._storageService.getObject<IStoredFile[]>(lostKey, StorageScope.WORKSPACE);
 		this._lost = Array.isArray(lost) ? lost : [];
+		const folders = this._storageService.getObject<UriComponents[]>(foldersKey, StorageScope.WORKSPACE);
+		for (const folder of Array.isArray(folders) ? folders : []) {
+			this._madeFolders.add(URI.revive(folder));
+		}
 		await this._restoreFiles();
 		// Without waiting for them: they can be many, and most are not back.
 		Promise.all(this._lostFiles().map(uri => this._comeBack(uri)));

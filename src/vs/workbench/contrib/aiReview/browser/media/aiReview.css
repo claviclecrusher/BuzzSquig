@@ -37,8 +37,8 @@
 	font-family: var(--vscode-font-family, inherit);
 	font-size: var(--vscode-bodyFontSize-small);
 	gap: var(--vscode-spacing-size40);
-	height: 24px;
-	padding: 0 var(--vscode-spacing-size20) 0 var(--vscode-spacing-size80);
+	line-height: 18px;
+	padding: 2px var(--vscode-spacing-size20) 2px var(--vscode-spacing-size80);
 	white-space: nowrap;
 	z-index: 9;
 }
@@ -54,6 +54,12 @@
 	position: absolute;
 	transform: rotate(45deg);
 	width: 7px;
+}
+
+.ai-review-reason .texts {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
 }
 
 .ai-review-reason .text {

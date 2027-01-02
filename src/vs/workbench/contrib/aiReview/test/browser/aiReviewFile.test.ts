@@ -73,7 +73,7 @@ suite('AiReviewFile', () => {
 
 	/** The waiting changes with why the AI made them. */
 	function reasons(file: AiReviewFile) {
-		return changes(file).map((change, index) => `${change}: ${file.reasonOf(file.hunks.get()[index]) ?? 'none'}`);
+		return changes(file).map((change, index) => `${change}: ${file.reasonsOf(file.hunks.get()[index]).join(' + ') || 'none'}`);
 	}
 
 	test('each change has the reason of its edit until it is decided or the reason is closed', async () => {
@@ -84,7 +84,7 @@ suite('AiReviewFile', () => {
 		await aiEdit(file, 'six\nseven', 'SIX\nseven\nSEVEN AND A HALF', 'last');
 		const all = reasons(file);
 		await type(file, 1, 1, 'mine\n');
-		file.dismissReason(file.hunks.get()[2]);
+		file.dismissReasons(file.hunks.get()[2]);
 		const closed = reasons(file);
 		file.acceptHunk(file.hunks.get()[0]);
 		await file.settled();
@@ -103,7 +103,7 @@ suite('AiReviewFile', () => {
 	test('an edit of a change that waits brings its own reason', async () => {
 		const { file } = create();
 		await aiEdit(file, 'two', 'TWO', 'first');
-		file.dismissReason(file.hunks.get()[0]);
+		file.dismissReasons(file.hunks.get()[0]);
 		await aiEdit(file, 'TWO', 'Two', 'second');
 		const again = reasons(file);
 		await aiEdit(file, 'three', 'THREE', 'third');
@@ -111,15 +111,48 @@ suite('AiReviewFile', () => {
 		await aiEdit(file, 'THREE', 'Three');
 		assert.deepStrictEqual({ again, joined, without: reasons(file) }, {
 			again: ['two -> Two: second'],
-			joined: ['two|three -> Two|THREE: third'],
-			without: ['two|three -> Two|Three: none'],
+			joined: ['two|three -> Two|THREE: second + third'],
+			without: ['two|three -> Two|Three: second'],
 		});
+	});
+
+	test('a change that comes from several edits has the reasons of all of them', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two', 'TWO', 'second');
+		await aiEdit(file, '\nfour', '', 'not needed');
+		const apart = reasons(file);
+		await aiEdit(file, 'three', 'THREE', 'third');
+		const joined = reasons(file);
+		await aiEdit(file, 'five\n', '', 'nor this');
+		const removed = reasons(file);
+		file.rejectHunk(file.hunks.get()[0]);
+		await file.settled();
+		const rejected = reasons(file);
+		await undo(file);
+		const undone = reasons(file);
+		file.acceptHunk(file.hunks.get()[0]);
+		await file.settled();
+		await aiEdit(file, 'THREE', 'Three', 'again');
+		assert.deepStrictEqual({ apart, joined, removed, rejected, undone, later: reasons(file) }, {
+			apart: ['two -> TWO: second', 'four -> : not needed'],
+			joined: ['two|three|four -> TWO|THREE: second + third + not needed'],
+			removed: ['two|three|four|five -> TWO|THREE: second + third + not needed + nor this'],
+			rejected: [],
+			undone: ['two|three|four|five -> TWO|THREE: second + third + not needed + nor this'],
+			later: ['THREE -> Three: again'],
+		});
+	});
+
+	test('the lines that an edit takes away at its end have its reason', async () => {
+		const { file } = create();
+		await aiEdit(file, 'two\nthree\nfour', 'TWO\nthree', 'shorter');
+		assert.deepStrictEqual(reasons(file), ['two -> TWO: shorter', 'four -> : shorter']);
 	});
 
 	test('a change among equal lines has its reason wherever the diff sees it', async () => {
 		const { file } = create('a\nsame\nsame\nsame\nb');
 		await aiEdit(file, 'a\nsame\nsame\n', 'a\nsame\n', 'one is enough');
-		assert.deepStrictEqual(file.hunks.get().map(hunk => file.reasonOf(hunk)), ['one is enough']);
+		assert.deepStrictEqual(file.hunks.get().map(hunk => file.reasonsOf(hunk).join(' + ')), ['one is enough']);
 	});
 
 	test('an edit that spans many lines becomes one change for each place that differs', async () => {
@@ -599,7 +632,7 @@ suite('AiReviewFile', () => {
 			await aiEdit(file, 'three', 'THREE', 'third');
 			await aiEdit(file, 'five\n', '', 'fifth');
 			await aiEdit(file, 'seven', 'SEVEN', 'seventh');
-			file.dismissReason(file.hunks.get()[2]);
+			file.dismissReasons(file.hunks.get()[2]);
 			await write(file, model.getValue().replace('one', 'zero\none').replace('eight', 'EIGHT'));
 			const written = reasons(file);
 			await undo(file);

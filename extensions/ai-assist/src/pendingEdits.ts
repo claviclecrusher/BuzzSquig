@@ -90,9 +90,9 @@ export class PendingEdits implements vscode.Disposable {
 		return await vscode.commands.executeCommand('_aiReview.snapshotPending');
 	}
 
-	/** Lets what a command made of `uri` wait for review. `before` is the file before the command. Not `ok` when it has unsaved changes. */
-	async adoptChange(uri: vscode.Uri, before: ReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }> {
-		return await vscode.commands.executeCommand('_aiReview.adoptChange', uri, before, by, reason);
+	/** Lets what a command made of `uri` wait for review. `before` is the file before the command, which started at `since`. Not `ok` when it has unsaved changes. */
+	async adoptChange(uri: vscode.Uri, before: ReviewSnapshot, by: string, reason: string, since: number): Promise<{ readonly ok: boolean }> {
+		return await vscode.commands.executeCommand('_aiReview.adoptChange', uri, before, by, reason, since);
 	}
 
 	async restore(uri: vscode.Uri, snapshot: object): Promise<void> {

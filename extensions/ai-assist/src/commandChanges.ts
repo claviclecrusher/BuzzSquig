@@ -191,7 +191,7 @@ export class CommandWatcher implements vscode.Disposable {
 			if (change.kind !== 'created') {
 				await willAdopt(uri, before);
 			}
-			const { ok } = await this.pending.adoptChange(uri, before, by, reason);
+			const { ok } = await this.pending.adoptChange(uri, before, by, reason, since.time);
 			if (ok) {
 				files.push({ uri, kind: change.kind });
 			} else {
