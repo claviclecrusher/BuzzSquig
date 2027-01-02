@@ -267,7 +267,10 @@ export class WorkspaceTools {
 			if (others.length) {
 				lines.push(`Other projects in the workspace: ${others.slice(0, maxNamedProjects).map(uri => this.nameOf(uri)).join(', ')}. Do not read them, with a command either. When you need one, say so: the user opens it by naming it or attaching it with @.`);
 			}
-			lines.push('Paths are relative to the workspace folder, not to the project, and commands start in the workspace folder unless you give folder.');
+			const up = path.posix.relative(current.path, this.folder().path);
+			lines.push(up
+				? `Paths are relative to the workspace folder, not to the project. Only commands start in the folder of the project unless you give folder: the workspace folder is ${up} from there.`
+				: 'Paths are relative to the workspace folder, not to the project, and commands start in the workspace folder unless you give folder.');
 		} else {
 			lines.push('The workspace (paths are relative to it):');
 		}
@@ -667,7 +670,7 @@ export class WorkspaceTools {
 		if (!command) {
 			return { ok: false, text: 'The command is empty.' };
 		}
-		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
+		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : call.scope.current ?? this.folder();
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
 		if (!await exists(folder)) {
 			// The shell would be what is said to be missing.
@@ -807,7 +810,9 @@ export class WorkspaceTools {
 			return { ok: false, text: `name has to be a file within ${tempFolder}. This tool writes no other files.` };
 		}
 		const file = await this.writeTempFile(name, String(input.content), call);
-		return { ok: true, path: file, text: `Wrote ${file}.` };
+		const { current } = call.scope;
+		const fromProject = current && path.posix.relative(current.path, vscode.Uri.joinPath(this.folder(), tempFolder, name).path);
+		return { ok: true, path: file, text: `Wrote ${file}.${fromProject && fromProject !== file ? ` In a command that starts in the folder of the project it is ${fromProject}.` : ''}` };
 	}
 
 	private async recordDecisions(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -816,7 +821,7 @@ export class WorkspaceTools {
 		return problem ? { ok: false, text: problem } : { ok: true, text: 'Recorded.' };
 	}
 
-	/** The folder that has the temporary files, which is the one that commands run in. */
+	/** The folder that has the temporary files. Commands run in the one of the project. */
 	private folder(): vscode.Uri {
 		return this.resolve('.');
 	}

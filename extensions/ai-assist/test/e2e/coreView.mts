@@ -1100,11 +1100,12 @@ open('sampler.py', 'w').write('class Sampler:\\n    def draw(self):\\n        re
 		await chat.getByText('Second paragraph 29.').waitFor({ state: 'attached' });
 		check([await selected(), await messages.evaluate(node => node.scrollTop)], ['First paragraph 2.', 10], 'while it is written');
 		await editor.until('it is done', async () => await chat.locator('.messages.busy').count() === 0, soon);
-		check(await messages.evaluate(node => node.scrollTop), 10, 'when it is done');
+		check([await selected(), await messages.evaluate(node => node.scrollTop)], ['First paragraph 2.', 10], 'when it is done');
 	},
 	async 'AI Assist reads the project and what the user names'() {
 		const look = [{ tool: 'read_file', input: { path: 'nanotron/net.py' } }, { tool: 'search', input: { query: 'class' } }, { tool: 'list_files', input: {} }, { tool: 'find_symbols', input: { query: 'Net' } }];
 		scripts['Look around'] = [look, [{ tool: 'run_command', input: { command: 'cat nanotron/net.py' } }], [{ text: 'Seen.' }]];
+		scripts['Where are you'] = [[{ tool: 'run_command', input: { command: 'git ls-files net.py' } }], [{ text: 'Here.' }]];
 		scripts['Do it like'] = [look, [{ text: 'Seen it all.' }]];
 		const chat = await chatOf(page);
 		const project = chat.locator('.project');
@@ -1130,6 +1131,18 @@ open('sampler.py', 'w').write('class Sampler:\\n    def draw(self):\\n        re
 		await picture('17-named');
 		await runCommand(page, 'AI Assist: New Chat');
 		await editor.until('until the chat ends', async () => await project.innerText() === 'Project: mini gpt', soon);
+		const pick = async (name: RegExp) => {
+			await project.click();
+			await page.locator('.quick-input-list .monaco-list-row').filter({ has: page.locator('.label-name', { hasText: name }) }).click();
+		};
+		await pick(/^nanotron$/);
+		await editor.until('the other project', async () => await project.innerText() === 'Project: nanotron', soon);
+		await send('Where are you');
+		await chat.getByText('Here.', { exact: true }).waitFor();
+		const { messages } = (await (await fetch(`${mock.url}/log/claude`)).json()).at(-1);
+		check(JSON.stringify(messages.at(-1).content).includes('net.py'), true, 'commands run in the folder of the project');
+		await pick(/^mini gpt$/);
+		await editor.until('the first project again', async () => await project.innerText() === 'Project: mini gpt', soon);
 		await chat.locator('.select.mode select').selectOption('edit');
 		await goTo('editor');
 	},
@@ -1143,10 +1156,19 @@ open('sampler.py', 'w').write('class Sampler:\\n    def draw(self):\\n        re
 		await button('Unfold utils/text').click();
 		await editor.until('one is open', async () => (await headers()).length > closed.length, soon);
 		const opened = await headers();
+		const typed = async () => (await chatOf(page)).locator('.composer').evaluate(composer => [composer.querySelector('textarea')!.value, [...composer.querySelectorAll('.chip')].map(({ textContent }) => textContent)]);
+		await (await chatOf(page)).locator('.composer textarea').pressSequentially('Not sent yet, see @train');
+		await (await chatOf(page)).locator('.suggestion').first().click();
+		await sleep(1500);
+		const draft = await typed();
 		await runCommand(page, 'Developer: Reload Window');
 		await editor.until('the window is new', async () => await page.locator('.core-container.is-open').count() === 0, 4 * soon);
 		await editor.until('the same ones are open', async () => JSON.stringify(await headers()) === JSON.stringify(opened), 60_000);
 		await picture('restarted');
+		check(draft, ['Not sent yet, see @train.py ', ['train.py×']], 'what was not sent');
+		await editor.until('which is there again', async () => JSON.stringify(await typed()) === JSON.stringify(draft), 60_000);
+		await (await chatOf(page)).locator('.composer textarea').fill('');
+		await (await chatOf(page)).locator('.chip .remove').click();
 		const visible = (part: string) => page.locator(`.part.${part}`).isVisible();
 		check([await visible('sidebar'), await visible('activitybar'), await page.locator('.part.editor .tab').count()], [false, false, 0], 'still without the files');
 		await goTo('editor');

@@ -53,6 +53,33 @@ test('commands that two computers start in the same folder have different number
 	assert.deepStrictEqual(ids, [1, 2]);
 });
 
+test('a window learns what another one started, and what ended or was taken off the list there', { skip: process.platform === 'win32' }, async () => {
+	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
+	const [here, there] = [createContext(storage), createContext(storage)].map(context => new BackgroundCommands(context));
+	const states = async () => {
+		await here.refresh();
+		return here.list().map(({ command, state }: { command: string; state: string }) => `${command}: ${state}`);
+	};
+	const seen = [];
+	try {
+		await Promise.all([here.ready, there.ready]);
+		const { id } = await there.start('sleep 30', { fsPath: storage }, '');
+		seen.push(await states());
+		await there.stop(id);
+		for (const end = Date.now() + 10_000; Date.now() < end && there.get(id).state !== 'stopped';) {
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+		seen.push(await states());
+		await there.remove(id);
+		seen.push(await states());
+		assert.deepStrictEqual(seen, [['sleep 30: running'], ['sleep 30: stopped'], []]);
+	} finally {
+		here.dispose();
+		there.dispose();
+		fs.rmSync(storage, { recursive: true, force: true });
+	}
+});
+
 test('a stop that was cut off by closing the window goes on in the next one', { skip: process.platform === 'win32' }, async () => {
 	const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-assist-'));
 	const context = createContext(storage);

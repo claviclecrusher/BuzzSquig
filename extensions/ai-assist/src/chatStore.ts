@@ -3,13 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
+import type { Draft } from './chatMessages';
 import { writeWhole } from './tempFiles';
 
 // Conversations and the state of files before each message, kept as files in the storage of the
 // extension. The list of conversations is in the workspace state, so that it is there at once.
 
 const indexKey = 'aiAssist.chats';
+/** The name of the file with what the user has not sent. */
+const draftKey = 'aiAssist.chat.draft';
 const maxChats = 100;
 
 export interface ChatEntry {
@@ -24,6 +28,8 @@ export interface FileSnapshot {
 	readonly uri: string;
 	/** What the review keeps about the file; see `_aiReview.snapshot`. */
 	readonly state: object;
+	/** When it was taken. Renames after that are followed. */
+	readonly at?: number;
 }
 
 export class ChatStore {
@@ -93,6 +99,31 @@ export class ChatStore {
 				// It was never written.
 			}
 		});
+	}
+
+	// --- what the user has not sent
+
+	private draft(name: string): vscode.Uri {
+		return vscode.Uri.joinPath(this.root, `draft-${name}.json`);
+	}
+
+	async loadDraft(): Promise<Draft | undefined> {
+		const name = this.context.workspaceState.get<string>(draftKey);
+		return name ? this.read<Draft>(this.draft(name)) : undefined;
+	}
+
+	/** Undefined when there is nothing. Not in the workspace state, because pictures are large. */
+	async saveDraft(draft: Draft | undefined): Promise<void> {
+		const known = this.context.workspaceState.get<string>(draftKey);
+		if (draft) {
+			const name = known ?? crypto.randomUUID();
+			if (!known) {
+				await this.context.workspaceState.update(draftKey, name);
+			}
+			await this.write(this.draft(name), draft);
+		} else if (known) {
+			await this.queue(async () => vscode.workspace.fs.delete(this.draft(known)).then(undefined, () => { /* It was never written. */ }));
+		}
 	}
 
 	// --- files before a message

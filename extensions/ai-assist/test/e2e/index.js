@@ -582,6 +582,21 @@ async function goBack() {
 		first: { app: original, pending: [] },
 	});
 
+	// A file that was renamed after the edit goes back under the name that it has now.
+	await vscode.commands.executeCommand('aiAssist.newChat');
+	await vscode.commands.executeCommand('aiAssist.ask', 'First change', 'edit');
+	await vscode.commands.executeCommand('aiReview.acceptAll');
+	const rename = async (from, to) => {
+		const edit = new vscode.WorkspaceEdit();
+		edit.renameFile(file(from), file(to));
+		assert.ok(await vscode.workspace.applyEdit(edit));
+	};
+	await rename('src/app.js', 'src/main.js');
+	await vscode.commands.executeCommand('_aiAssist.restore', 0);
+	const renamed = { old: await exists(file('src/app.js')), now: await onDisk('src/main.js') };
+	await rename('src/main.js', 'src/app.js');
+	assert.deepStrictEqual(renamed, { old: false, now: original });
+
 	// An edit that was refused leaves nothing to go back to: what the user does in the file afterwards stays.
 	await vscode.commands.executeCommand('aiAssist.newChat');
 	await vscode.commands.executeCommand('aiAssist.ask', 'Change nothing', 'edit');
