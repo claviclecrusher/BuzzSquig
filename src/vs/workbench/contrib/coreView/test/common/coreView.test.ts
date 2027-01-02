@@ -66,6 +66,50 @@ suite('Structure view', () => {
 		});
 	});
 
+	suite('C++', () => {
+		const [header, source] = ['file:///p/net.h', 'file:///p/net.cpp'];
+		const method = (id: string, name: string, startLine: number, signature: string, isDeclaration?: boolean): ISymbolEntry => ({ id, name: `Net.${name}`, kind: 'method', startLine, endLine: startLine, signature, isDeclaration, parent: 'Net' });
+		const files = new Map([
+			[header, [
+				type('Net', 1, 20),
+				method('h1', 'Net', 2, '(int size = f(1, 2))', true),
+				method('h2', 'run', 3, '(const Tensor& x, std::map<int, Size> sizes, int n[3] = {}) const', true),
+				method('h3', 'run', 4, '(float x)', true),
+				method('h4', 'size', 5, '(Size)', true),
+				method('h5', 'only', 6, '()', true),
+				method('h6', 'two', 7, '(A)', true),
+				method('h7', 'two', 8, '(B)', true),
+				method('h8', 'inside', 9, '()'),
+				method('h9', 'below', 10, '()', true),
+				method('h10', 'below', 30, '()'),
+			]],
+			[source, [
+				method('c1', 'Net', 1, '(int size)'),
+				method('c2', 'run', 2, '(float y)'),
+				method('c3', 'run', 3, '(const Tensor &input, std::map<int, Size> s, int n[3]) const'),
+				method('c4', 'size', 4, '(Net::Size s)'),
+				method('c5', 'two', 5, '(x::A a)'),
+			]],
+		]);
+		const shown = (changes?: ReadonlyMap<string, 'added' | 'removed'>) => buildCoreGraph(files, new Map([[source, [{ from: 'c2', to: 'h2', count: 1 }]]]), [], changes);
+
+		test('a method is one entry that leads to its code', () => {
+			const graph = shown();
+			assert.deepStrictEqual({
+				members: graph.nodes.get('Net')!.members.map(({ id, file, declaration }) => [id, file === source, declaration]),
+				calls: graph.calls.map(({ fromMember, toMember }) => [fromMember, toMember]),
+			}, {
+				members: [['c1', true, 'h1'], ['c3', true, 'h2'], ['c2', true, 'h3'], ['c4', true, 'h4'], ['h5', false, undefined], ['h6', false, undefined], ['h7', false, undefined], ['h8', false, undefined], ['h10', false, 'h9']],
+				calls: [['c2', 'c3']],
+			});
+		});
+
+		test('it is two while a change is about only one of them', () => {
+			const members = (changes: [string, 'added' | 'removed'][]) => shown(new Map(changes)).nodes.get('Net')!.members.map(({ id }) => id).slice(0, 2);
+			assert.deepStrictEqual([members([['c1', 'added']]), members([['c1', 'removed']]), members([['h1', 'removed']]), members([['h1', 'removed'], ['c1', 'removed']])], [['c1', 'c3'], ['h1', 'c1'], ['h1', 'c1'], ['c1', 'c3']]);
+		});
+	});
+
 	suite('folders and files', () => {
 		const root = { uri: 'file:///p', name: 'p' };
 		const names = ['src/lib/a.py', 'src/lib/deep/er/b.py', 'train.py', 'm%20x/c10.py', 'm%20x/c9.py'];
@@ -409,6 +453,15 @@ suite('Structure view', () => {
 		test('next to an accepted one only the own lines', () => {
 			const modified = ['a', 'AI 1', 'AI 2', 'mine', 'c', 'd'];
 			assert.deepStrictEqual(ownChanges([change(2, 3, 2, 5)], original, modified, accepted(['AI 1', 'AI 2'], ['b'])), [change(2, 2, 4, 5)]);
+		});
+
+		test('lines that the user removed next to an accepted change are their removal', () => {
+			const ai = accepted(['B'], ['b']);
+			assert.deepStrictEqual([
+				ownChanges([change(2, 4, 2, 3)], original, ['a', 'B', 'd'], ai),
+				ownChanges([change(1, 3, 1, 2)], original, ['B', 'c', 'd'], ai),
+				ownChanges([change(1, 4, 1, 2)], original, ['B', 'd'], ai),
+			], [[change(3, 4, 3, 3)], [change(1, 2, 1, 1)], [change(1, 4, 1, 1)]]);
 		});
 
 		test('an accepted line that the user changed is theirs, an accepted removal is not', () => {

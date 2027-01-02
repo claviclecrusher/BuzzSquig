@@ -24,6 +24,7 @@ export class RemoteMergeCommands {
 		const register = (name: string, run: (...args: never[]) => unknown) => this.disposables.push(commands.registerCommand(`_git.remoteMerge.${name}`, run));
 		register('compare', (root: string) => this.answer(async () => this.compare(this.repositoryAt(root))));
 		register('apply', (root: string, id: string, results: readonly MergeResult[]) => this.answer(() => this.apply(root, id, results)));
+		register('continueRebase', (root: string) => this.answer(() => this.continueRebase(this.repositoryAt(root))));
 		register('undo', (root: string) => this.answer(() => this.undo(this.repositoryAt(root))));
 		register('stop', (root: string, id: string) => {
 			if (this.merges.get(root)?.merge.session?.id === id) {
@@ -84,6 +85,16 @@ export class RemoteMergeCommands {
 		const outcome = await repository.remoteMerge(() => merge.apply(id, results));
 		this.merges.delete(root);
 		return outcome;
+	}
+
+	/** Has git go on with a rebase. With the next conflicts when there are some, and undefined when the user does not want to save. */
+	private async continueRebase(repository: Repository): Promise<{ readonly isStopped: boolean; readonly session?: MergeSession } | undefined> {
+		if (!await this.saveFiles(repository)) {
+			return undefined;
+		}
+		const merge = new RemoteMerge(repository.root, repository.dotGit.path, runGit(repository));
+		const result = await repository.remoteMerge(() => merge.continueRebase());
+		return { isStopped: result === 'stopped', session: result === 'conflicts' ? await this.compare(repository) : undefined };
 	}
 
 	private async undo(repository: Repository): Promise<void> {

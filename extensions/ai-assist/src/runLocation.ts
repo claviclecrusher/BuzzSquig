@@ -44,6 +44,8 @@ function quote(text: string): string {
 	return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The seconds after which a node that does not answer is given up, and one that answers but does not start the command is named. */
+const maxSilence = 10;
 /** The seconds that a command gets to end after each request, before a harder one. */
 const patience = 5;
 
@@ -54,6 +56,7 @@ const patience = 5;
 export function nodeCommand(node: RunNode, command: string, variables: Readonly<Record<string, string>>): string[] {
 	const run = [
 		// With job control the command gets a group of its own, and reacts to an interrupt
+		'kill $nazar_waiting; unset nazar_waiting',
 		'set -m; exec 3<&0',
 		`bash -c ${quote(command)} </dev/null >&4 2>&4 3<&- 4>&- &`,
 		'command=$!',
@@ -64,7 +67,9 @@ export function nodeCommand(node: RunNode, command: string, variables: Readonly<
 		'exit $code',
 	].join('\n');
 	const start = [
-		'cd -- "$1" 2>/dev/null || { echo "The folder $1 is not on this node. Run the command on the host, or use a folder that both have."; exit 1; }',
+		// A folder or login files on a disk that hangs
+		`{ sleep ${maxSilence} </dev/null >/dev/null 2>&1; echo ${quote(`[${node.name} has not started the command after ${maxSilence} seconds: its folder or its login files do not answer]`)}; } & export nazar_waiting=$!`,
+		'cd -- "$1" 2>/dev/null || { kill $nazar_waiting; echo "The folder $1 is not on this node. Run the command on the host, or use a folder that both have."; exit 1; }',
 		...Object.entries(variables).map(([name, value]) => `export ${name}=${quote(value)}`),
 		// What the login files and the shell itself print is not part of the output
 		`exec 4>&1 >/dev/null 2>&1; exec bash -lc ${quote(run)}`,
@@ -72,7 +77,7 @@ export function nodeCommand(node: RunNode, command: string, variables: Readonly<
 	return ['-c', [
 		'printf -v folder %q "$PWD"',
 		// The input stays open as long as ssh runs
-		'exec ssh -o BatchMode=yes -o ServerAliveInterval=15 -- "$0" "bash -c $1 bash $folder" 2>&1 < <(while kill -0 $$; do sleep 1; done 2>/dev/null)',
+		`exec ssh -o BatchMode=yes -o ConnectTimeout=${maxSilence} -o ServerAliveInterval=15 -- "$0" "bash -c $1 bash $folder" 2>&1 < <(while kill -0 $$; do sleep 1; done 2>/dev/null)`,
 		// Encoded, because the user can have a shell such as csh there, which ends a text at a line break
 	].join('\n'), node.address, `'eval "$(echo ${Buffer.from(start).toString('base64')} | base64 -d)"'`];
 }

@@ -140,6 +140,25 @@ class Entry {
 
 	private writing: Promise<void> = Promise.resolve();
 
+	/** What another window wrote about the command. Undefined while nothing is written. */
+	private async readStored(): Promise<Stored | undefined> {
+		return fs.promises.readFile(path.join(this.root, 'command.json'), 'utf8').then(text => JSON.parse(text), () => undefined);
+	}
+
+	/** Takes over how the command ended by the word of another window. Returns true when that is news. */
+	async readEnd(): Promise<boolean> {
+		if (this.stored.end) {
+			return false;
+		}
+		this.stored.end ??= (await this.readStored())?.end;
+		return !!this.stored.end;
+	}
+
+	/** Whether another window took the command off the list. */
+	async isRemoved(): Promise<boolean> {
+		return fs.promises.stat(this.root).then(() => false, error => error.code === 'ENOENT');
+	}
+
 	/** Replaces the file as a whole, so that no other window reads half of it. */
 	write(): Promise<void> {
 		const file = path.join(this.root, 'command.json');
@@ -166,7 +185,12 @@ class Entry {
 		if (exit && !stopRequested) {
 			this.stored.end = { state: 'ended', exitCode: exit.code, at: exit.at };
 		} else if (!isRunning && !(stopRequested && !isWindows && isThere(-pid))) {
-			this.stored.end = { state: stopRequested ? 'stopped' : 'lost', at: Date.now() };
+			// It can also have been stopped in another window.
+			const isStopped = stopRequested || (await this.readStored())?.stopRequested;
+			if (this.stored.end) {
+				return false;
+			}
+			this.stored.end = { state: isStopped ? 'stopped' : 'lost', at: Date.now() };
 		} else {
 			return false;
 		}
@@ -214,6 +238,9 @@ export class BackgroundCommands implements vscode.Disposable {
 	readonly onDidChange = this.changed.event;
 	/** Resolves when the commands of earlier windows are known. */
 	readonly ready: Promise<void>;
+	private refreshing: Promise<void> | undefined;
+	/** The folders of the commands that were taken off the list here. */
+	private readonly removed = new Set<string>();
 
 	constructor(private readonly context: vscode.ExtensionContext) {
 		// Not in context.storageUri, for the reason given in chatStore.ts.
@@ -259,11 +286,23 @@ export class BackgroundCommands implements vscode.Disposable {
 		return entries.filter(entry => entry !== undefined);
 	}
 
+	/** Looks for commands that were started, ended or removed in another window, as on another computer that is connected to the same server. */
+	async refresh(): Promise<void> {
+		await this.ready;
+		await (this.refreshing ??= this.load().catch(error => console.error('[ai-assist] could not read the background commands', error)).finally(() => this.refreshing = undefined));
+	}
+
 	private async load(): Promise<void> {
+		const removed = await Promise.all(this.entries.map(async entry => await entry.isRemoved() ? entry : undefined));
+		const news = await Promise.all(this.entries.map(entry => entry.readEnd()));
+		this.entries = this.entries.filter(entry => !removed.includes(entry));
 		const found: Entry[] = [];
 		const ended: Entry[] = [];
 		for (const entry of await this.read()) {
 			const { root } = entry;
+			if (this.removed.has(root) || this.entries.some(other => other.root === root)) {
+				continue;
+			}
 			const { end, pid, identity } = entry.stored;
 			if (end && Date.now() - end.at > keepEnded) {
 				await fs.promises.rm(root, { recursive: true, force: true });
@@ -284,7 +323,7 @@ export class BackgroundCommands implements vscode.Disposable {
 			found.push(entry);
 		}
 		this.entries = [...found, ...this.entries].sort((a, b) => a.stored.id - b.stored.id);
-		if (found.length) {
+		if (found.length || news.includes(true) || removed.some(entry => entry)) {
 			this.changed.fire();
 			this.watch();
 		}
@@ -425,6 +464,7 @@ export class BackgroundCommands implements vscode.Disposable {
 		const entry = this.find(id);
 		if (entry?.stored.end) {
 			this.entries = this.entries.filter(other => other !== entry);
+			this.removed.add(entry.root);
 			this.terminals.get(id)?.dispose();
 			this.changed.fire();
 			await fs.promises.rm(entry.root, { recursive: true, force: true });

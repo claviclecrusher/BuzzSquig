@@ -9,7 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun, waitForState } from '../../../../base/common/observable.js';
-import { basename, isEqualOrParent } from '../../../../base/common/resources.js';
+import { basename, isEqual, isEqualOrParent } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
@@ -33,7 +33,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { autoCheckSetting, comparisonViewEditorId, IComparedBlock, IComparedPlace, IComparedRule, ICoreComparisonService, ICoreProjectService, ICoreSymbolMapService, RuleState, SymbolMapState } from '../common/coreView.js';
 import { ISymbolEntry } from '../common/symbolMap.js';
-import { rulesInProject } from './coreComparisonService.js';
+import { folderOf, rulesInProject } from './coreComparisonService.js';
 import { ICoreRegion } from './coreRegions.js';
 import { addButton, estimateEditorHeight, iconButton, IRegionHost, maxEditorHeight, regionHeaderHeight, RegionView } from './coreViewBlocks.js';
 import { ComparisonViewInput, ICoreViewOptions } from './coreViewInput.js';
@@ -214,9 +214,10 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 			append(heads, $('span')).textContent = localize('rules', "Rules");
 			append(heads, $('span')).textContent = localize('code', "Code");
 		}
+		const isOneFolder = this._workspaceService.getWorkspace().folders.length < 2 && rules.every(({ uri }) => isEqual(uri, rules[0].uri));
 		linked.forEach((rule, index) => {
 			const isNewSection = !index || rule.section !== linked[index - 1].section || rule.uri.toString() !== linked[index - 1].uri.toString();
-			const names = [this._folderName(rule), rule.section].filter(name => name);
+			const names = [isOneFolder ? '' : this._folderName(rule), rule.section].filter(name => name);
 			if (isNewSection && names.length) {
 				this._addText(append(this._content, $('.comparison-section')), names.join(' · '));
 			}
@@ -257,8 +258,9 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 		return [...this._content.children].filter((node): node is HTMLElement => isHTMLElement(node) && !!node.dataset.rule);
 	}
 
-	private _folderName({ uri }: IComparedRule): string {
-		return this._workspaceService.getWorkspace().folders.length > 1 ? this._workspaceService.getWorkspaceFolder(uri)?.name ?? '' : '';
+	private _folderName(rule: IComparedRule): string {
+		const uri = folderOf(rule);
+		return this._workspaceService.getWorkspace().folders.find(folder => isEqual(folder.uri, uri))?.name ?? basename(uri);
 	}
 
 	private _addRule(rule: IComparedRule, isBusy: boolean): void {
@@ -344,14 +346,14 @@ export class ComparisonViewPane extends ProjectViewPane<RegionView> {
 
 	/** Lets the user choose a function or class. */
 	private async _pickCode(rule: IComparedRule): Promise<void> {
-		const folder = this._workspaceService.getWorkspaceFolder(rule.uri);
+		const folder = folderOf(rule);
 		const items = (async () => {
 			this._symbolMapService.load();
 			await raceTimeout(waitForState(this._symbolMapService.state, state => state !== SymbolMapState.Loading && state !== SymbolMapState.Idle), 20_000);
 			return [...this._symbolMapService.files.get()].flatMap(([key, symbols]) => {
 				const uri = URI.parse(key);
 				const path = this._labelService.getUriLabel(uri, { relative: true });
-				return folder && isEqualOrParent(uri, folder.uri) && this._projectService.contains(uri) ? symbols.map((symbol): IQuickPickItem & { readonly uri: URI; readonly symbol: ISymbolEntry } => ({ label: symbol.name, description: `${path}:${symbol.startLine}`, uri, symbol })) : [];
+				return isEqualOrParent(uri, folder) && this._projectService.contains(uri) ? symbols.map((symbol): IQuickPickItem & { readonly uri: URI; readonly symbol: ISymbolEntry } => ({ label: symbol.name, description: `${path}:${symbol.startLine}`, uri, symbol })) : [];
 			});
 		})();
 		const picked = await this._quickInputService.pick(items, { placeHolder: localize('pickCode', "The function or class that belongs to the rule"), matchOnDescription: true });

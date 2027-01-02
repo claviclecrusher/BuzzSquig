@@ -688,6 +688,27 @@ export class RemoteMerge {
 		return toLineEnds(text, (await this.blob(like.oid)).toString('utf8'));
 	}
 
+	/**
+	 * Has git go on with a rebase, after the conflicts of one commit are merged. `conflicts`: another commit has some, too.
+	 * `stopped`: git waits for something else, as where the user wanted to edit a commit.
+	 */
+	async continueRebase(): Promise<'finished' | 'conflicts' | 'stopped'> {
+		let problem: unknown;
+		const before = await this.commit('HEAD');
+		await this.git(['rebase', '--continue'], { env: { GIT_EDITOR: 'true' } }).catch(error => problem = error);
+		if (await this.commit('HEAD') !== before) {
+			await this.dropUndo();
+		}
+		if ((await this.git(['ls-files', '-u', '-z'])).length) {
+			return 'conflicts';
+		}
+		const isGoingOn = (await Promise.all(['rebase-merge', 'rebase-apply'].map(name => fs.stat(path.join(this.gitDir, name)).then(() => true, () => false)))).includes(true);
+		if (isGoingOn && problem) {
+			throw problem;
+		}
+		return isGoingOn ? 'stopped' : 'finished';
+	}
+
 	// --- going back
 
 	private get undoFile(): string {

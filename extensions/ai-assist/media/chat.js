@@ -519,8 +519,9 @@
 				: markdown(part.text);
 	}
 
-	/** The parts of a finished answer. Lookups and edits in a row become one line that opens. @param {any[]} parts */
-	function renderParts(parts) {
+	/** The parts of a finished answer. Lookups and edits in a row become one line that opens. Texts that are `drawn` already stay. @param {any[]} parts @param {{part: any, node: HTMLElement}[]} [drawn] */
+	function renderParts(parts, drawn = []) {
+		const texts = drawn.filter(({ part }) => part.kind === 'text');
 		const out = [];
 		/** @type {any[]} */
 		let steps = [];
@@ -541,7 +542,14 @@
 			}
 			if (part.kind === 'text' || part.step?.command || part.step?.question) {
 				flush();
-				out.push(renderPart(part));
+				const node = renderPart(part);
+				const before = part.kind === 'text' ? texts.shift() : undefined;
+				if (before && part.text.startsWith(before.part.text)) {
+					replaceChanged(before.node, node);
+					out.push(before.node);
+				} else {
+					out.push(node);
+				}
 			} else {
 				steps.push(part);
 			}
@@ -563,8 +571,8 @@
 		return undefined;
 	}
 
-	/** @param {any} message @param {number} index */
-	function renderMessage(message, index) {
+	/** @param {any} message @param {number} index @param {{part: any, node: HTMLElement}[]} [drawn] */
+	function renderMessage(message, index, drawn) {
 		const node = el('div', { class: `message ${message.role}` });
 		if (message.role === 'user') {
 			if (message.references?.length) {
@@ -592,7 +600,7 @@
 			return node;
 		}
 		if (message.parts?.length) {
-			node.append(...renderParts(message.parts));
+			node.append(...renderParts(message.parts, drawn));
 		} else if (message.content) {
 			node.append(markdown(message.content));
 		}
@@ -711,11 +719,19 @@
 
 	/** Shows the answer that is being written from its start. @param {any} [answer] */
 	function resetLive(answer) {
+		const before = liveParts;
 		liveParts = [];
 		changed.clear();
 		live.replaceChildren(statusLine);
 		for (const part of answer?.parts ?? []) {
+			const same = before[liveParts.length];
 			addLivePart(part);
+			if (part.kind === 'text' && same?.part.kind === 'text' && part.text.startsWith(same.part.text)) {
+				const entry = liveParts[liveParts.length - 1];
+				replaceChanged(same.node, entry.node);
+				entry.node.replaceWith(same.node);
+				entry.node = same.node;
+			}
 		}
 	}
 
@@ -923,10 +939,22 @@
 		const stick = isAtBottom || !kept || state.history.slice(kept).some((/** @type {any} */ message) => message.role === 'user');
 		messages.classList.toggle('busy', state.busy);
 		renderSummaryBar();
-		// The last one can have a button to go on: the one that was last and the one that is now are made again.
-		const nodes = shown.slice(0, Math.max(0, Math.min(kept, shown.length - 1, state.history.length - 1)));
+		// Moving what is selected to another place takes the selection away.
+		const selection = getSelection();
+		const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0, isCollapsed = true } = selection ?? {};
+		// The last answer can have a button to go on: the one that was last and the one that is now are made again.
+		const same = Math.min(kept, shown.length, state.history.length);
+		const isMadeAgain = same > 0 && (same === shown.length || same === state.history.length) && state.history[same - 1].role !== 'user';
+		const nodes = shown.slice(0, isMadeAgain ? same - 1 : same);
+		// The answer that was being written is now the first new one.
+		let drawn = kept ? liveParts : [];
 		for (let index = nodes.length; index < state.history.length; index++) {
-			nodes.push(renderMessage(state.history[index], index));
+			const isAnswer = index >= kept && state.history[index].role !== 'user';
+			nodes.push(renderMessage(state.history[index], index, isAnswer ? drawn : []));
+			if (isAnswer) {
+				drawn = [];
+				liveParts = [];
+			}
 		}
 		for (const node of [...messages.children]) {
 			if (!nodes.includes(/** @type {HTMLElement} */(node))) {
@@ -988,11 +1016,19 @@
 		renderUsage();
 		renderPending();
 		renderBackground();
+		if (selection && !isCollapsed && anchorNode?.isConnected && focusNode?.isConnected && (selection.anchorNode !== anchorNode || selection.focusNode !== focusNode || selection.anchorOffset !== anchorOffset || selection.focusOffset !== focusOffset)) {
+			selection.setBaseAndExtent(anchorNode, Math.min(anchorOffset, lengthOf(anchorNode)), focusNode, Math.min(focusOffset, lengthOf(focusNode)));
+		}
 		if (stick) {
 			scrollDown();
 		} else {
 			messages.scrollTop = top;
 		}
+	}
+
+	/** @param {Node} node */
+	function lengthOf(node) {
+		return node.nodeType === Node.TEXT_NODE ? node.textContent?.length ?? 0 : node.childNodes.length;
 	}
 
 	function renderUsage() {
@@ -1014,6 +1050,21 @@
 		sendButton.classList.toggle('stop', stops);
 	}
 
+	/** Runs while the extension does not know yet what is in the input. @type {ReturnType<typeof setTimeout> | undefined} */
+	let typing;
+
+	/** Has the extension keep what is in the input, for when the window closes. */
+	function keepInput() {
+		clearTimeout(typing);
+		typing = undefined;
+		vscode.postMessage({ type: 'typed', text: input.value });
+	}
+
+	function keepInputSoon() {
+		clearTimeout(typing);
+		typing = setTimeout(keepInput, 300);
+	}
+
 	function send() {
 		if (!hasDraft()) {
 			if (state.busy) {
@@ -1021,6 +1072,8 @@
 			}
 			return;
 		}
+		clearTimeout(typing);
+		typing = undefined;
 		vscode.postMessage({ type: 'send', text: input.value.trim() });
 		input.value = '';
 		closeSuggestions();
@@ -1082,6 +1135,7 @@
 		}
 		// The name stays in the text, so that the sentence still says which file is meant.
 		input.setRangeText(`@${item.path} `, at.start, at.end, 'end');
+		keepInputSoon();
 		vscode.postMessage({ type: 'attach', kind: item.kind, path: item.path });
 		closeSuggestions();
 		renderSendButton();
@@ -1091,8 +1145,14 @@
 	input.addEventListener('input', () => {
 		askSuggestions();
 		renderSendButton();
+		keepInputSoon();
 	});
-	input.addEventListener('blur', closeSuggestions);
+	input.addEventListener('blur', () => {
+		closeSuggestions();
+		if (typing !== undefined) {
+			keepInput();
+		}
+	});
 	input.addEventListener('keydown', event => {
 		if (event.isComposing) {
 			return;
@@ -1211,6 +1271,14 @@
 				input.value = [message.text, input.value.trim()].filter(text => text).join('\n\n');
 				input.focus();
 				renderSendButton();
+				keepInput();
+				break;
+			case 'typed':
+				// From before the window was closed.
+				if (!input.value) {
+					input.value = message.text;
+					renderSendButton();
+				}
 				break;
 			case 'pending':
 				state.pending = message.files;

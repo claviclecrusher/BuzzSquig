@@ -27,6 +27,10 @@ export interface ISymbolEntry {
 	/** From 1, inclusive. */
 	readonly startLine: number;
 	readonly endLine: number;
+	/** Parameters and the type of the result, as written. */
+	readonly signature?: string;
+	/** C++: a method that the class only names. Its code is elsewhere. */
+	readonly isDeclaration?: boolean;
 	/** The id of the symbol around it. */
 	readonly parent?: string;
 	readonly bases?: readonly ISymbolReference[];
@@ -59,6 +63,14 @@ export interface ISymbolMap {
 
 // --- the graph
 
+/** A method of a class, or a function of a file. */
+export interface ICoreMember extends ISymbolEntry {
+	/** The address of its file when that is not the one of its block. */
+	readonly file?: string;
+	/** C++: the id of the line in the class that names it. */
+	readonly declaration?: string;
+}
+
 /** A block of the diagram: a class, or what a file has outside of classes. */
 export interface ICoreNode {
 	/** The id of the class, or the address of the file. */
@@ -70,7 +82,7 @@ export interface ICoreNode {
 	readonly startLine: number;
 	readonly endLine: number;
 	/** Methods of the class, or functions of the file. An entry without a name is the code of the file outside of all of them. */
-	readonly members: readonly ISymbolEntry[];
+	readonly members: readonly ICoreMember[];
 	/** Base classes that are not in the project, or not clear. */
 	readonly otherBases: readonly string[];
 	/** Of the whole class or file. The lines of what is removed are those from before. */
@@ -139,12 +151,12 @@ export class CoreGraph {
 	}
 }
 
-export function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+export function push<K, V>(map: Map<K, V[]>, key: K, ...added: readonly V[]): void {
 	const values = map.get(key);
 	if (values) {
-		values.push(value);
+		values.push(...added);
 	} else {
-		map.set(key, [value]);
+		map.set(key, [...added]);
 	}
 }
 
@@ -153,6 +165,68 @@ const outerCodeOf = (file: string) => `${file}#`;
 
 export function fileName(file: string): string {
 	return decodeURIComponent(file.slice(file.lastIndexOf('/') + 1));
+}
+
+/** The types of the parameters of a C++ function, which tell several of one name apart. */
+function parameterTypes(signature: string): string {
+	let depth = 0;
+	let end = 0;
+	const parts = [''];
+	for (; end < signature.length; end++) {
+		const character = signature[end];
+		if ('(<[{'.includes(character)) {
+			depth++;
+		} else if (')>]}'.includes(character)) {
+			depth--;
+		}
+		if (!depth) {
+			break;
+		}
+		if (character === ',' && depth === 1) {
+			parts.push('');
+		} else if (end) {
+			parts[parts.length - 1] += character;
+		}
+	}
+	const types = parts.map(part => part.replace(/=.*$/, '').trim().replace(/(?<=[\s*&>])\w+(?=(?:\s*\[[^\]]*\])?$)/, '').replace(/\s+/g, ''));
+	return `${types.join()}${/^\)\s*const\b/.test(signature.slice(end)) ? ' const' : ''}`;
+}
+
+/** C++: finds for the methods that a class only names where their code is, by the id of each. What is not certain is left out. */
+function definitionsOf(files: ReadonlyMap<string, readonly ISymbolEntry[]>): Map<string, ICoreMember> {
+	const keyOf = ({ parent, name }: ISymbolEntry) => `${parent}\n${name.slice(name.lastIndexOf('.') + 1)}`;
+	const declared = new Map<string, ISymbolEntry[]>();
+	for (const symbol of [...files.values()].flat()) {
+		if (symbol.isDeclaration && symbol.parent) {
+			push(declared, keyOf(symbol), symbol);
+		}
+	}
+	const defined = new Map<string, ICoreMember[]>();
+	for (const [file, symbols] of declared.size ? files : []) {
+		for (const symbol of symbols) {
+			if (symbol.kind === 'method' && !symbol.isDeclaration && declared.has(keyOf(symbol))) {
+				push(defined, keyOf(symbol), { ...symbol, file });
+			}
+		}
+	}
+	const found = new Map<string, ICoreMember>();
+	for (const [key, definitions] of defined) {
+		const left = new Set(definitions);
+		const open = declared.get(key)!.filter(declaration => {
+			const types = parameterTypes(declaration.signature ?? '');
+			const same = [...left].filter(({ signature }) => parameterTypes(signature ?? '') === types);
+			if (same.length === 1) {
+				found.set(declaration.id, same[0]);
+				left.delete(same[0]);
+			}
+			return same.length !== 1;
+		});
+		// A type can be written in two ways, such as `Size` and `Net::Size`.
+		if (open.length === 1 && left.size === 1) {
+			found.set(open[0].id, [...left][0]);
+		}
+	}
+	return found;
 }
 
 /**
@@ -188,9 +262,13 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 	/** The block and the member that each symbol is. */
 	const places = new Map<string, { node: string; member?: string }>();
 	const shown = new Set(alsoShown);
+	const definitions = definitionsOf(files);
+	const shownByDeclaration = new Set([...definitions.values()].map(({ id }) => id));
+	// What the AI added or removed of only one of them has to be seen as that.
+	const isOneChange = (declaration: string, id: string) => changes.get(declaration) === changes.get(id) || !changes.has(declaration) && changes.get(id) === 'added';
 	for (const file of new Set([...files.keys(), ...shown])) {
 		const symbols = files.get(file) ?? [];
-		const members = new Map<string, ISymbolEntry[]>();
+		const members = new Map<string, ICoreMember[]>();
 		const functions: ISymbolEntry[] = [];
 		for (const symbol of symbols) {
 			if (symbol.kind === 'class') {
@@ -199,8 +277,16 @@ export function buildCoreGraph(files: ReadonlyMap<string, readonly ISymbolEntry[
 					connect(symbol.parent, symbol.id, 'has', symbol.name);
 				}
 			} else if (symbol.parent && classes.has(symbol.parent)) {
-				push(members, symbol.parent, symbol);
-				places.set(symbol.id, { node: symbol.parent, member: symbol.id });
+				const definition = definitions.get(symbol.id);
+				const isJoined = definition && isOneChange(symbol.id, definition.id);
+				if (definition) {
+					const { file: of, ...method } = definition;
+					const member = { ...method, ...(of === file ? {} : { file: of }), ...(isJoined ? { declaration: symbol.id } : {}) };
+					push(members, symbol.parent, ...(isJoined ? [member] : [symbol, member]));
+				} else if (!shownByDeclaration.has(symbol.id)) {
+					push(members, symbol.parent, symbol);
+				}
+				places.set(symbol.id, { node: symbol.parent, member: isJoined ? definition.id : symbol.id });
 			} else if (!symbol.parent) {
 				functions.push(symbol);
 				places.set(symbol.id, { node: file, member: symbol.id });

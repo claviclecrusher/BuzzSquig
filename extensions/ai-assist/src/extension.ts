@@ -140,7 +140,7 @@ function start(context: vscode.ExtensionContext): void {
 				await chat.refresh();
 			}
 		}),
-		vscode.commands.registerCommand('aiAssist.openProjectRules', () => openProjectRules().catch(error => vscode.window.showErrorMessage(friendly(error)))),
+		vscode.commands.registerCommand('aiAssist.openProjectRules', () => openProjectRules(projects.folder).catch(error => vscode.window.showErrorMessage(friendly(error)))),
 		vscode.commands.registerCommand('aiAssist.openGlobalRules', () => vscode.commands.executeCommand('workbench.action.openSettings', '@id:aiAssist.rules')),
 		vscode.commands.registerCommand('aiAssist.manageApiKeys', () => keys.show()),
 		vscode.commands.registerCommand('aiAssist.choosePlace', () => choosePlace()),

@@ -5,10 +5,11 @@
 
 import './media/aiReview.css';
 import { $, append, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
+import { structuralEquals } from '../../../../base/common/equals.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { themeColorFromId } from '../../../../base/common/themables.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, MouseTargetType } from '../../../../editor/browser/editorBrowser.js';
 import { ObservableCodeEditor, observableCodeEditor } from '../../../../editor/browser/observableCodeEditor.js';
@@ -306,21 +307,24 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		}));
 	}
 
-	/** Says above each change why the AI made it, until the change is decided or the user closes that. */
+	/** Says above each change why the AI made it, with a line for each of its edits, until the change is decided or the user closes that. */
 	private _renderReasons(file: IAiReviewFile, hunks: readonly DetailedLineRangeMapping[], zones: Map<string, DetailedLineRangeMapping>, store: DisposableStore): void {
 		for (const hunk of hunks) {
-			const reason = derived(this, reader => file.reasonOf(hunk, reader));
+			const reasons = derivedOpts<readonly string[]>({ owner: this, equalsFn: structuralEquals }, reader => file.reasonsOf(hunk, reader));
 			store.add(autorun(reader => {
-				const text = reason.read(reader);
-				if (!text) {
+				const texts = reasons.read(reader);
+				if (!texts.length) {
 					return;
 				}
-				const domNode = $('.ai-review-reason', { role: 'note', 'aria-label': localize('reasonLabel', "Why the AI made this change: {0}", text) });
-				const label = append(domNode, $('span.text'));
-				label.textContent = text;
-				reader.store.add(this._hoverService.setupDelayedHover(label, () => ({ content: text })));
+				const domNode = $('.ai-review-reason', { role: 'note', 'aria-label': localize('reasonLabel', "Why the AI made this change: {0}", texts.join('; ')) });
+				const list = append(domNode, $('.texts'));
+				for (const text of texts) {
+					const label = append(list, $('span.text'));
+					label.textContent = text;
+					reader.store.add(this._hoverService.setupDelayedHover(label, () => ({ content: text })));
+				}
 				const buttons = this._instantiationService.createInstance(ReviewButtons, () => this._editor.focus());
-				buttons.iconFor(domNode, reader.store, Codicon.close, localize('closeReason', "Close"), () => file.dismissReason(hunk));
+				buttons.iconFor(domNode, reader.store, Codicon.close, localize('closeReason', "Close"), () => file.dismissReasons(hunk));
 
 				// The zone makes room; what is in it lies below the text and gets no clicks, so the bubble is above it.
 				const widget = new ReasonBubble(this._editor, domNode, this._indentationOf(hunk, file));
@@ -329,7 +333,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 				this._editor.changeViewZones(accessor => {
 					id = accessor.addZone({
 						afterLineNumber: hunk.modified.startLineNumber - 1,
-						heightInPx: reasonHeight,
+						heightInPx: reasonHeight(texts.length),
 						domNode: $('div'),
 						// Above the removed lines, also those of a diff editor.
 						ordinal: 1,
@@ -365,7 +369,7 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		const buttons = this._instantiationService.createInstance(ReviewButtons, () => this._editor.focus());
 		buttons.text(domNode, store, AiReviewCommandId.AcceptHunk, localize('accept', "Accept"), () => this.decide('accept', hunk), true);
 		buttons.text(domNode, store, AiReviewCommandId.RejectHunk, localize('reject', "Reject"), () => this.decide('reject', hunk));
-		const widget = new HunkButtons(this._editor, hunk, removedLines, () => this.file.get()?.reasonOf(hunk) ? reasonHeight : 0, domNode);
+		const widget = new HunkButtons(this._editor, hunk, removedLines, () => reasonHeight(this.file.get()?.reasonsOf(hunk).length ?? 0), domNode);
 		this._editor.addOverlayWidget(widget);
 		store.add(toDisposable(() => this._editor.removeOverlayWidget(widget)));
 		store.add(Event.any<unknown>(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => this._editor.layoutOverlayWidget(widget)));
@@ -411,8 +415,10 @@ export class AiReviewController extends Disposable implements IEditorContributio
 	}
 }
 
-/** The bubble with its tip, and the space around it. */
-const reasonHeight = 34;
+/** The bubble with a line for each of `count` reasons, its tip, and the space around it. */
+function reasonHeight(count: number): number {
+	return count && 34 + (count - 1) * 18;
+}
 
 /** Why the AI made a change, above it. */
 class ReasonBubble implements IOverlayWidget {

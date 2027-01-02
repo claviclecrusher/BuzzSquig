@@ -13,7 +13,7 @@ function typeOf(stats: Stats): vscode.FileType {
 
 /**
  * The files on the nodes, over SFTP, to look at them and to change their text. Nothing is deleted or moved
- * from here, and changes by others only show when a file is opened again.
+ * from here. Changes by others show when the user comes back to the window, or opens the file again.
  */
 export class NodeFiles implements vscode.FileSystemProvider {
 
@@ -41,6 +41,16 @@ export class NodeFiles implements vscode.FileSystemProvider {
 
     watch(): vscode.Disposable {
         return new vscode.Disposable(() => { });
+    }
+
+    /** Has the editor look at the open files again, on the nodes where `isConnected`. It only reads those that have another time or size. */
+    async checkOpened(isConnected: (node: string) => Promise<boolean>): Promise<void> {
+        const opened = vscode.workspace.textDocuments.map(({ uri }) => uri).filter(({ scheme }) => scheme === NODE_SCHEME);
+        for (const node of new Set(opened.map(({ authority }) => authority))) {
+            if (await isConnected(node)) {
+                this._onDidChangeFile.fire(opened.filter(({ authority }) => authority === node).map(uri => ({ type: vscode.FileChangeType.Changed, uri })));
+            }
+        }
     }
 
     async stat(uri: vscode.Uri): Promise<vscode.FileStat> {

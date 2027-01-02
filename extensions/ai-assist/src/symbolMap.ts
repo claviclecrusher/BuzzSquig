@@ -39,7 +39,7 @@ const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 6;
+const cacheVersion = 7;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
 const agentFolder = '.nazar';

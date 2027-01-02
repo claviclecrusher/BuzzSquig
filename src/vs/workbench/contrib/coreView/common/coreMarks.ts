@@ -180,6 +180,10 @@ export function ownChanges(changes: readonly ILineChange[], original: readonly s
 				originalStart: ownRemoved?.start ?? change.originalStart,
 				originalEnd: ownRemoved?.end ?? change.originalStart,
 			});
+		} else if (ownRemoved) {
+			// Next to lines from the AI, above or below them.
+			const at = ownRemoved.start > change.originalStart && ownRemoved.end === change.originalEnd ? change.modifiedEnd : change.modifiedStart;
+			result.push({ modifiedStart: at, modifiedEnd: at, originalStart: ownRemoved.start, originalEnd: ownRemoved.end });
 		}
 	}
 	return result;

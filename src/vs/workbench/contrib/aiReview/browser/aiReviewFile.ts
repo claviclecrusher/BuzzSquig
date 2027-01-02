@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { commonPrefixLength, commonSuffixLength, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
+import { distinct } from '../../../../base/common/arrays.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, IObservable, IReader, ITransaction, observableValue, transaction } from '../../../../base/common/observable.js';
@@ -49,14 +50,21 @@ const maxUserStateLength = 100_000;
 interface IReason {
 	/** Follows the place while the text changes. */
 	readonly decorationId: string;
+	readonly id: number;
 	readonly text: string;
 	readonly isDismissed: boolean;
+	readonly removesLines: boolean;
 }
+
+/** A reason with what tells it from others with the same text. */
+type IKnownReason = IAiReviewReason & { readonly id?: number };
 
 /** An edit of the AI that is not in the hunks yet. */
 interface INewEdit {
 	/** Follows what the edit made different, and all of what it replaced. */
 	readonly decorationIds: readonly [string, string];
+	/** It only took whole lines away. */
+	readonly removesLines: boolean;
 	readonly reason: string | undefined;
 }
 
@@ -111,13 +119,16 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	/** The version of the modified text that `_edit` belongs to. */
 	private _version: number;
 
-	/** At most one for each hunk. Those of decided changes stay, for when undo brings the change back. */
+	/** One for each edit in a hunk. Those of decided changes are only in `_reasonsOfVersions`, for when undo brings the change back. */
 	private readonly _reasons = observableValue<readonly IReason[]>(this, []);
+	/** What the user closed stays closed when undo brings it back. */
+	private readonly _dismissed = new Set<number>();
+	private _lastReason = 0;
 	private _newEdits: INewEdit[] = [];
 	/** Those of the changes in `hunks`, by the lines they had then. */
-	private _knownReasons: readonly IAiReviewReason[] = [];
+	private _knownReasons: readonly IKnownReason[] = [];
 	/** The same for earlier versions of the text. */
-	private readonly _reasonsOfVersions = new Map<number, readonly IAiReviewReason[]>();
+	private readonly _reasonsOfVersions = new Map<number, readonly IKnownReason[]>();
 
 	private readonly _onDidLose = this._register(new Emitter<ILostChanges>());
 	/** Another program, such as `git stash`, wrote the file without changes that waited. `bringBack` makes them wait again once they are back. */
@@ -179,7 +190,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const text = newText.replace(/\r\n|\r|\n/g, this.modified.getEOL());
 		this._applyToModified([{ range, text }]);
 		const newRange = Range.fromPositions(this.modified.getPositionAt(start), this.modified.getPositionAt(start + text.length));
-		this._newEdits.push({ decorationIds: this._trackEdit(oldText, newRange), reason });
+		this._newEdits.push({ ...this._trackEdit(oldText, newRange), reason });
 		return newRange;
 	}
 
@@ -194,7 +205,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			const [first, last] = this._linesOf(hunk);
 			const range = new Range(first, 1, last, this.modified.getLineMaxColumn(last));
 			const [changedId, wholeId] = this.modified.deltaDecorations([], [range, range].map(range => ({ range, options: reasonDecoration })));
-			this._newEdits.push({ decorationIds: [changedId, wholeId], reason });
+			this._newEdits.push({ decorationIds: [changedId, wholeId], removesLines: hunk.modified.isEmpty, reason });
 		}
 		const edit = original === text ? StringEdit.empty : StringEdit.single(new StringReplacement(new OffsetRange(0, original.length), text).removeCommonSuffixPrefix(original));
 		this.adopt({ text, original, edit, isNew });
@@ -202,15 +213,19 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	// --- why the AI made the changes
 
-	private _trackEdit(oldText: string, newRange: IRange): [string, string] {
+	private _trackEdit(oldText: string, newRange: IRange): Pick<INewEdit, 'decorationIds' | 'removesLines'> {
 		// The AI repeats lines around the change to say where it is. Those can belong to another change.
 		const newText = this.modified.getValueInRange(newRange);
 		const prefix = commonPrefixLength(oldText, newText);
 		const suffix = Math.min(commonSuffixLength(oldText, newText), Math.min(oldText.length, newText.length) - prefix);
 		const start = this.modified.getOffsetAt(Range.getStartPosition(newRange));
 		const changed = Range.fromPositions(this.modified.getPositionAt(start + prefix), this.modified.getPositionAt(start + newText.length - suffix));
-		const [first, second] = this.modified.deltaDecorations([], [changed, newRange].map(range => ({ range, options: reasonDecoration })));
-		return [first, second];
+		const removed = changed.isEmpty() ? oldText.substring(prefix, oldText.length - suffix) : '';
+		const removesLines = /[\r\n]/.test(removed);
+		// The line below the removed ones stands for them.
+		const below = removesLines && /^[\r\n]/.test(removed) && changed.startColumn > 1 ? Range.fromPositions(this.modified.validatePosition({ lineNumber: changed.startLineNumber + 1, column: 1 })) : changed;
+		const [first, second] = this.modified.deltaDecorations([], [below, newRange].map(range => ({ range, options: reasonDecoration })));
+		return { decorationIds: [first, second], removesLines };
 	}
 
 	/** Gives the hunks that the last edits made or changed the reasons of those edits. */
@@ -219,15 +234,28 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return;
 		}
 		let reasons = this._reasons.get();
-		for (const { decorationIds, reason } of this._newEdits) {
+		for (const { decorationIds, removesLines, reason } of this._newEdits) {
 			// Of equal lines the diff can take others for the new ones than the edit did.
-			const [changed, whole] = decorationIds.map(id => hunks.filter(hunk => this._isAt(id, hunk)));
+			const [changed, whole] = decorationIds.map(id => {
+				const range = this.modified.getDecorationRange(id);
+				return !range ? [] : hunks.filter(hunk => removesLines
+					? isReasonOf({ startLine: range.startLineNumber, endLine: range.endLineNumber, removesLines }, this._linesOf(hunk), hunk.modified.isEmpty)
+					: range.startLineNumber <= this._linesOf(hunk)[1] && range.endLineNumber >= hunk.modified.startLineNumber - (hunk.modified.isEmpty ? 1 : 0));
+			});
+			const range = changed.length ? this.modified.getDecorationRange(decorationIds[0]) : null;
 			for (const hunk of changed.length ? changed : whole) {
-				const old = reasons.filter(({ decorationId }) => this._isAt(decorationId, hunk));
+				const isRemoval = removesLines || hunk.modified.isEmpty;
+				const lines = this._linesOf(hunk);
+				const [startLine, endLine] = !range || hunk.modified.isEmpty ? lines : within({ startLine: range.startLineNumber, endLine: range.endLineNumber, removesLines }, lines);
+				// What the same lines were changed for before is over. The reasons for what is next to them still hold.
+				const old = isRemoval ? [] : reasons.filter(other => {
+					const place = this._placeOf(other);
+					return !other.removesLines && place && place.startLine <= endLine && startLine <= place.endLine;
+				});
 				this.modified.deltaDecorations(old.map(({ decorationId }) => decorationId), []);
 				reasons = reasons.filter(other => !old.includes(other));
 				if (reason) {
-					reasons = [...reasons, this._reasonAt(this._linesOf(hunk), reason, false)];
+					reasons = [...reasons, this._addReason({ startLine, endLine, text: reason, ...(isRemoval ? { removesLines: true } : {}) })];
 				}
 			}
 			this.modified.deltaDecorations([...decorationIds], []);
@@ -236,9 +264,15 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._reasons.set(reasons, tx);
 	}
 
-	private _reasonAt([startLine, endLine]: readonly [number, number], text: string, isDismissed: boolean): IReason {
+	private _addReason({ id = ++this._lastReason, startLine, endLine, text, isDismissed, removesLines }: IKnownReason): IReason {
 		const range = this.modified.validateRange(new Range(startLine, 1, endLine, Number.MAX_SAFE_INTEGER));
-		return { decorationId: this.modified.deltaDecorations([], [{ range, options: reasonDecoration }])[0], text, isDismissed };
+		return { decorationId: this.modified.deltaDecorations([], [{ range, options: reasonDecoration }])[0], id, text, isDismissed: !!isDismissed, removesLines: !!removesLines };
+	}
+
+	/** Where `reason` is now. */
+	private _placeOf({ decorationId, id, text, isDismissed, removesLines }: IReason): IKnownReason | undefined {
+		const range = this.modified.getDecorationRange(decorationId);
+		return range ? { id, startLine: range.startLineNumber, endLine: range.endLineNumber, text, ...(isDismissed ? { isDismissed } : {}), ...(removesLines ? { removesLines } : {}) } : undefined;
 	}
 
 	/** Removed lines are not in the text: the line below them stands for them. */
@@ -247,57 +281,56 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		return [first, Math.max(first, modified.endLineNumberExclusive - 1)];
 	}
 
-	private _isAt(decorationId: string, hunk: DetailedLineRangeMapping): boolean {
-		const range = this.modified.getDecorationRange(decorationId);
-		const [first, last] = this._linesOf(hunk);
-		return !!range && range.startLineNumber <= last && first <= range.endLineNumber;
+	/** The reasons of `hunk` from the top, with their lines in it. */
+	private _findReasons(hunk: DetailedLineRangeMapping, reader?: IReader): { readonly reason: IReason; readonly place: IKnownReason }[] {
+		const lines = this._linesOf(hunk);
+		return this._reasons.read(reader).flatMap(reason => {
+			const place = this._placeOf(reason);
+			if (!place || !isReasonOf(place, lines, hunk.modified.isEmpty)) {
+				return [];
+			}
+			const [startLine, endLine] = within(place, lines);
+			return [{ reason, place: { ...place, startLine, endLine } }];
+		}).sort((a, b) => a.place.startLine - b.place.startLine);
 	}
 
-	private _findReason(hunk: DetailedLineRangeMapping, reader?: IReader): IReason | undefined {
-		return this._reasons.read(reader).findLast(({ decorationId }) => this._isAt(decorationId, hunk));
+	reasonsOf(hunk: DetailedLineRangeMapping, reader?: IReader): readonly string[] {
+		return distinct(this._findReasons(hunk, reader).filter(({ reason }) => !reason.isDismissed).map(({ reason }) => reason.text));
 	}
 
-	reasonOf(hunk: DetailedLineRangeMapping, reader?: IReader): string | undefined {
-		const reason = this._findReason(hunk, reader);
-		return reason?.isDismissed ? undefined : reason?.text;
+	dismissReasons(hunk: DetailedLineRangeMapping): void {
+		const dismissed = this._findReasons(hunk).map(({ reason }) => reason);
+		dismissed.forEach(({ id }) => this._dismissed.add(id));
+		this._reasons.set(this._reasons.get().map(reason => dismissed.includes(reason) ? { ...reason, isDismissed: true } : reason), undefined);
 	}
 
-	dismissReason(hunk: DetailedLineRangeMapping): void {
-		const dismissed = this._findReason(hunk);
-		if (dismissed) {
-			this._reasons.set(this._reasons.get().map(reason => reason === dismissed ? { ...reason, isDismissed: true } : reason), undefined);
+	/** Takes away the reasons of changes that are being decided. */
+	private _dropReasons(hunks: readonly DetailedLineRangeMapping[]): void {
+		const dropped = new Set(hunks.flatMap(hunk => this._findReasons(hunk)).map(({ reason }) => reason));
+		if (dropped.size) {
+			this.modified.deltaDecorations([...dropped].map(({ decorationId }) => decorationId), []);
+			this._reasons.set(this._reasons.get().filter(reason => !dropped.has(reason)), undefined);
 		}
+	}
+
+	private _readReasons(reader?: IReader): IKnownReason[] {
+		return this._hunks.read(reader).flatMap(hunk => this._findReasons(hunk, reader).map(({ place }) => place));
 	}
 
 	/** The reasons of the changes that wait, for the text as it is now. */
 	getReasons(reader?: IReader): IAiReviewReason[] {
-		return this._hunks.read(reader).flatMap(hunk => {
-			const reason = this._findReason(hunk, reader);
-			const [startLine, endLine] = this._linesOf(hunk);
-			return reason ? [{ startLine, endLine, text: reason.text, ...(reason.isDismissed ? { isDismissed: true } : {}) }] : [];
-		});
+		return withoutIds(this._readReasons(reader));
 	}
 
 	setReasons(reasons: readonly IAiReviewReason[]): void {
 		this._removeReasonDecorations();
-		this._reasons.set(reasons.map(({ startLine, endLine, text, isDismissed }) => this._reasonAt([startLine, endLine], text, !!isDismissed)), undefined);
+		this._reasons.set(reasons.map(reason => this._addReason(reason)), undefined);
 	}
 
-	/** Puts reasons back at the lines of their changes, after a change of the text that replaced more than those lines. */
-	private _moveReasons(reasons: readonly IAiReviewReason[]): void {
-		const isAt = ({ decorationId, text }: IReason, { startLine, endLine, text: meant }: IAiReviewReason) => {
-			const range = this.modified.getDecorationRange(decorationId);
-			return text === meant && range?.startLineNumber === startLine && range.endLineNumber === endLine;
-		};
-		const current = [...this._reasons.get()];
-		const missing = reasons.filter(reason => !current.some(other => isAt(other, reason)));
-		for (const { startLine, endLine, text, isDismissed } of missing) {
-			const index = current.findIndex(other => other.text === text && !reasons.some(reason => isAt(other, reason)));
-			const [old] = index < 0 ? [] : current.splice(index, 1);
-			this.modified.deltaDecorations(old ? [old.decorationId] : [], []);
-			current.push(this._reasonAt([startLine, endLine], text, !!isDismissed || !!old?.isDismissed));
-		}
-		this._reasons.set(current, undefined);
+	/** Puts the reasons at the lines of their changes, after a change of the text that replaced more than those lines. */
+	private _moveReasons(reasons: readonly IKnownReason[]): void {
+		this.modified.deltaDecorations(this._reasons.get().map(({ decorationId }) => decorationId), []);
+		this._reasons.set(reasons.map(reason => this._addReason({ ...reason, isDismissed: reason.isDismissed || this._dismissed.has(reason.id ?? 0) })), undefined);
 	}
 
 	private _removeReasonDecorations(): void {
@@ -347,7 +380,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 * What changed in the file since `edit` led from the original to it, for example by a git pull while no
 	 * window was open, counts as changed by the user.
 	 */
-	takeOver(edit: StringEdit, reasons: readonly IAiReviewReason[] = []): void {
+	takeOver(edit: StringEdit, reasons: readonly IKnownReason[] = []): void {
 		const original = this.original.getValue();
 		const text = this.modified.getValue();
 		const before: IReviewedText = { text: edit.apply(original), original, edit, isNew: this._isNew.get() };
@@ -357,7 +390,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		this._moveReasons(movedReasons(reasons, before.text, text, found));
 		// A new file waits as a whole, whatever is in it now.
 		if (rest && !before.isNew) {
-			this._onDidLose.fire({ reviewed: rest, reasons });
+			this._onDidLose.fire({ reviewed: rest, reasons: withoutIds(reasons) });
 		}
 	}
 
@@ -376,7 +409,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		if (added.length) {
 			const toOriginal = new StringEdit([...waiting, ...added.map(({ back }) => back)].sort((a, b) => a.replaceRange.start - b.replaceRange.start || a.replaceRange.endExclusive - b.replaceRange.endExclusive));
 			this.adopt({ text, original: toOriginal.apply(text), edit: toOriginal.inverse(text), isNew: lost.isNew && !waiting.length });
-			const back = movedReasons(reasons, lost.text, text, added).map(({ startLine, endLine, text, isDismissed }) => this._reasonAt([startLine, endLine], text, !!isDismissed));
+			const back = movedReasons(reasons, lost.text, text, added).map(reason => this._addReason(reason));
 			this._reasons.set([...this._reasons.get(), ...back], undefined);
 		}
 		return rest && { reviewed: rest, reasons };
@@ -423,6 +456,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		}
 		const { originalRange, modifiedRange } = this._rangesOf(hunk);
 		const acceptedRange = this._offsetsIn(this.original, originalRange);
+		this._dropReasons([hunk]);
 		this._forgetAccepted(acceptedRange);
 		this._edit = this._edit.decomposeSplit(({ replaceRange }) => acceptedRange.containsRange(replaceRange)).e2;
 		this.original.applyEdits([EditOperation.replace(originalRange, this.modified.getValueInRange(modifiedRange))]);
@@ -433,6 +467,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	acceptAll(): void {
+		this._dropReasons(this._hunks.get());
 		this._forgetAccepted(new OffsetRange(0, this.original.getValueLength()));
 		this._setOriginal(this.modified.getValue());
 		this._isNew.set(false, undefined);
@@ -457,6 +492,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const original = this.original.getLinesContent();
 		const modified = this.modified.getLinesContent();
 		const before = this._version;
+		this._dropReasons(hunks);
 		this._applyToModified(hunks.map(hunk => {
 			const { originalRange, modifiedRange } = hunk.toRangeMapping2(original, modified);
 			return { range: modifiedRange, text: this.original.getValueInRange(originalRange) };
@@ -570,7 +606,10 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 				if (own) {
 					this._storeState();
 				}
-				this._moveReasons(this._reasonsOfVersions.get(this._version) ?? []);
+				const reasons = this._reasonsOfVersions.get(this._version);
+				if (reasons) {
+					this._moveReasons(reasons);
+				}
 				this._updateDiff();
 				return;
 			}
@@ -706,7 +745,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			this._takeNewEdits(hunks, tx);
 			this._hunks.set(hunks, tx);
 		});
-		this._knownReasons = this.getReasons();
+		this._knownReasons = this._readReasons();
 		const version = this.modified.getAlternativeVersionId();
 		this._reasonsOfVersions.delete(version);
 		this._reasonsOfVersions.set(version, this._knownReasons);
@@ -717,13 +756,30 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 }
 
 /** The reasons of the changes `found`, by their lines in `after` instead of those in `before`. */
-function movedReasons(reasons: readonly IAiReviewReason[], before: string, after: string, found: readonly IFoundChange[]): IAiReviewReason[] {
+function movedReasons(reasons: readonly IKnownReason[], before: string, after: string, found: readonly IFoundChange[]): IKnownReason[] {
 	return found.flatMap(({ range, back }) => {
-		const [first, last] = linesOf(before, range);
-		const reason = reasons.find(({ startLine, endLine }) => startLine <= last && first <= endLine);
-		const [startLine, endLine] = linesOf(after, back.replaceRange);
-		return reason ? [{ ...reason, startLine, endLine }] : [];
+		const lines = linesOf(before, range);
+		const [first] = linesOf(after, back.replaceRange);
+		return reasons.filter(reason => isReasonOf(reason, lines, range.isEmpty)).map(reason => {
+			const [startLine, endLine] = within(reason, lines);
+			return { ...reason, startLine: first + startLine - lines[0], endLine: first + endLine - lines[0] };
+		});
 	});
+}
+
+/** Without the numbers that only hold here. */
+function withoutIds(reasons: readonly IKnownReason[]): IAiReviewReason[] {
+	return reasons.map(({ id: _id, ...reason }) => reason);
+}
+
+/** Whether `reason` is one of the change at the lines from `first` to `last`. When that removes lines at its end, the one below them comes after it, unless it has no lines of its own. */
+function isReasonOf({ startLine, endLine, removesLines }: Pick<IAiReviewReason, 'startLine' | 'endLine' | 'removesLines'>, [first, last]: readonly [number, number], isEmpty: boolean): boolean {
+	return startLine <= last + (removesLines && !isEmpty ? 1 : 0) && first <= endLine;
+}
+
+/** The lines of `reason` that belong to the change from `first` to `last`. */
+function within({ startLine, endLine, removesLines }: Pick<IAiReviewReason, 'startLine' | 'endLine' | 'removesLines'>, [first, last]: readonly [number, number]): [number, number] {
+	return removesLines ? [startLine, endLine] : [Math.max(first, startLine), Math.min(last, endLine)];
 }
 
 /** The first and the last line that `range` of `text` is in. */

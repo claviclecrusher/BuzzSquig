@@ -36,6 +36,8 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 	constructor(
 		private readonly _options: IModelDecorationOptions,
 		private readonly _modelService: IModelService,
+		/** Lines that the user types at an end of an item become a part of it. */
+		private readonly _growsByHand = false,
 	) {
 		super();
 		this._register(this._modelService.onModelAdded(model => this._watch(model)));
@@ -133,10 +135,12 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 	}
 
 	/** `version` is the version of the text before the change. */
-	private _onDidChangeContent(model: ITextModel, { changes, isUndoing, isRedoing }: IModelContentChangedEvent, version: number, cuts: Cuts): void {
+	private _onDidChangeContent(model: ITextModel, { changes, isUndoing, isRedoing, detailedReasons }: IModelContentChangedEvent, version: number, cuts: Cuts): void {
+		const isByHand = this._growsByHand && detailedReasons.length > 0 && detailedReasons.every(({ metadata }) => handSources.has(metadata.source));
 		const cutLines = isUndoing || isRedoing ? cuts.get(model.getAlternativeVersionId()) : undefined;
 		const placed = this._items.get().filter(({ id }) => this._decorations.get(id)?.model === model);
-		if (placed.some(item => changes.some(({ range }) => isAcrossEnd(range, item)))) {
+		const changesEnd = placed.some(item => changes.some(change => isAcrossEnd(change, item)));
+		if (changesEnd) {
 			cuts.set(version, new Map(placed.map(item => [item.id, item])));
 		}
 		for (const item of this._items.get()) {
@@ -155,7 +159,7 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 			};
 			const change = changes.find(({ range }) => isAround(range, item));
 			if (!change) {
-				this._keepEnds(model, item, decoration.id, changes, textOf);
+				this._keepEnds(model, item, decoration.id, changes, textOf, isByHand);
 				continue;
 			}
 			// The decoration cannot tell where the code is in a text that replaced more than it, or that it is gone.
@@ -169,6 +173,9 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 			}
 		}
 		this._readDecorations();
+		if (changesEnd) {
+			cuts.set(model.getAlternativeVersionId(), new Map(this._items.get().filter(({ id }) => this._decorations.get(id)?.model === model).map(item => [item.id, item])));
+		}
 		if (changes.some(({ range, text }) => range.startLineNumber !== range.endLineNumber || text.includes('\n'))) {
 			this._find(model);
 		}
@@ -177,15 +184,32 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 	/**
 	 * A file that is loaded again is one change, from its first to its last line that is different. When an end of
 	 * the item is among the replaced lines, the decoration leaves out all of them, also those that are as before.
+	 * What the user types at an end belongs to the item. What somebody else adds there does not.
 	 */
-	private _keepEnds(model: ITextModel, item: T, decoration: string, changes: readonly IModelContentChange[], textOf: (change: IModelContentChange) => ILines): void {
+	private _keepEnds(model: ITextModel, item: T, decoration: string, changes: readonly IModelContentChange[], textOf: (change: IModelContentChange) => ILines, isByHand: boolean): void {
 		const atStart = changes.find(({ range, text }) => text.trim() && range.startLineNumber < item.startLine && range.endLineNumber >= item.startLine);
 		const atEnd = changes.find(({ range, text }) => text.trim() && range.startLineNumber <= item.endLine && range.endLineNumber > item.endLine);
-		const range = atStart || atEnd ? model.getDecorationRange(decoration) : undefined;
+		const within = changes.filter(change => change !== atStart && change !== atEnd && change.text && change.range.startLineNumber <= item.endLine && change.range.endLineNumber >= item.startLine);
+		const range = atStart || atEnd || within.length ? model.getDecorationRange(decoration) : undefined;
 		if (!range) {
 			return;
 		}
 		let { startLineNumber: startLine, endLineNumber: endLine } = range;
+		for (const change of within) {
+			const text = textOf(change);
+			if (isByHand) {
+				startLine = Math.min(startLine, text.startLine);
+				endLine = Math.max(endLine, text.endLine);
+			} else if (!Range.isEmpty(change.range) && change.text.trim()) {
+				// The decoration ends before the text that took the place of its last line, and starts after the one of its first.
+				if (change.range.startLineNumber === item.startLine && startLine > text.startLine) {
+					startLine = lineOf(model, item.firstLine, text, 'first') ?? text.startLine;
+				}
+				if (change.range.endLineNumber === item.endLine && endLine < text.endLine) {
+					endLine = lineOf(model, item.lastLine, text, 'last') ?? text.endLine;
+				}
+			}
+		}
 		if (atStart) {
 			const text = textOf(atStart);
 			startLine = nearestLine(model, item.firstLine, text, text.endLine - (atStart.range.endLineNumber - item.startLine));
@@ -194,7 +218,7 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 			const text = textOf(atEnd);
 			endLine = nearestLine(model, item.lastLine, text, text.startLine + item.endLine - atEnd.range.startLineNumber);
 		}
-		if (startLine <= endLine) {
+		if (startLine <= endLine && (startLine !== range.startLineNumber || endLine !== range.endLineNumber || atStart || atEnd)) {
 			this._place(model, item.id, { startLine, endLine });
 		}
 	}
@@ -225,14 +249,24 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 /** Where items were before a change took away their first or last lines, by the version of the text. Undo brings the lines back, but not into the decoration. */
 type Cuts = Map<number, ReadonlyMap<string, ILines>>;
 
-/** Whether a change goes over the start or the end of an item. */
-function isAcrossEnd(range: IRange, { startLine, endLine }: ILines): boolean {
-	return range.startLineNumber !== range.endLineNumber && (range.startLineNumber <= startLine && range.endLineNumber >= startLine || range.startLineNumber <= endLine && range.endLineNumber >= endLine);
+/** Changes of the user at the cursor. */
+const handSources: ReadonlySet<string> = new Set(['cursor', 'snippet', 'suggest']);
+
+/** Whether a change adds or takes away lines at the start or the end of an item. */
+function isAcrossEnd({ range, text }: IModelContentChange, { startLine, endLine }: ILines): boolean {
+	return (range.startLineNumber !== range.endLineNumber || text.includes('\n')) && (range.startLineNumber <= startLine && range.endLineNumber >= startLine || range.startLineNumber <= endLine && range.endLineNumber >= endLine);
 }
 
 /** Whether a change took away all lines of an item and more. */
 function isAround(range: IRange, { startLine, endLine }: ILines): boolean {
 	return range.startLineNumber < startLine && range.endLineNumber >= endLine || range.startLineNumber === startLine && range.startColumn === 1 && range.endLineNumber > endLine;
+}
+
+/** The first or last line in `text` that reads `anchor`. */
+function lineOf(model: ITextModel, anchor: string, { startLine, endLine }: ILines, which: 'first' | 'last'): number | undefined {
+	const lines = Array.from({ length: endLine - startLine + 1 }, (_, index) => startLine + index);
+	const isAnchor = (line: number) => !!anchor && anchorOf(model.getLineContent(line)) === anchor;
+	return which === 'first' ? lines.find(isAnchor) : lines.findLast(isAnchor);
 }
 
 /** The line in `text` that reads `anchor` and is the nearest to `expected`, or else `expected` itself. */

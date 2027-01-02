@@ -37,7 +37,7 @@ const markDecoration = ModelDecorationOptions.register({
 	linesDecorationsClassName: 'core-view-mark-line',
 	overviewRuler: { color: themeColorFromId(coreMarkColor), position: OverviewRulerLane.Left },
 	minimap: { color: themeColorFromId(coreMarkColor), position: MinimapPosition.Gutter },
-	stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
+	stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
 });
 
 /** A larger file is not read to find out whether it is one that was moved. */
@@ -74,7 +74,7 @@ export class CoreMarksService extends Disposable implements ICoreMarksService {
 		@IWorkspaceTrustManagementService private readonly _trustService: IWorkspaceTrustManagementService,
 	) {
 		super();
-		this._tracked = this._register(new TrackedLines(markDecoration, modelService));
+		this._tracked = this._register(new TrackedLines(markDecoration, modelService, true));
 		this.marks = this._tracked.items;
 		this._movedFiles = new MovedFiles(this._fileService);
 		this._ready = this._readAll();

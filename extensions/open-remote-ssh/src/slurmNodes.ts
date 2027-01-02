@@ -123,12 +123,14 @@ function describeUse({ gpus, cpus }: SlurmNode): string {
 
 /** A terminal on the node: `ssh` on the host, so that it goes on without the connection of the editor, like the other terminals. */
 export function nodeTerminal({ name, address, user }: RunLocation): { readonly name: string; readonly shellPath: string; readonly shellArgs: string[] } {
-    const remote = 'cd "$1" || echo "This folder is not on this node."; exec "${SHELL:-/bin/bash}" -l';
+    // The folder can be on a disk that hangs
+    const remote = '{ sleep 10; echo "The folder does not answer yet."; } & waiting=$!; disown; cd "$1" || echo "This folder is not on this node."; kill $waiting; exec "${SHELL:-/bin/bash}" -l';
     return {
         name: user ? `${user}@${name}` : name,
         shellPath: '/bin/bash',
+        // Without a connection ssh ends with 255. What it says about that has to stay readable.
         // Quoted on the host: once for bash on the node, and once more for the shell that the node starts for the user
-        shellArgs: ['-c', `printf -v folder %q "$PWD"; exec ssh -t -- "$0" "bash -c "${quote(quote(remote))}" bash $folder"`, address],
+        shellArgs: ['-c', `printf -v folder %q "$PWD"; ssh -t -o ConnectTimeout=10 -- "$0" "bash -c "${quote(quote(remote))}" bash $folder"; code=$?; [ $code = 255 ] || exit $code; read -rsp ${quote(`There is no connection to ${name}. Press Enter to close this terminal.`)}`, address],
     };
 }
 
@@ -184,10 +186,16 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
             }
         })));
 
-        this._register(vscode.workspace.registerFileSystemProvider(NODE_SCHEME, new NodeFiles(async node => {
+        const files = new NodeFiles(async node => {
             await this.ready;
             return (await this.connect(await this.find(node))).sftp;
-        }), { isCaseSensitive: true }));
+        });
+        this._register(vscode.workspace.registerFileSystemProvider(NODE_SCHEME, files, { isCaseSensitive: true }));
+        this._register(vscode.window.onDidChangeWindowState(({ focused }) => focused && files.checkOpened(async node => {
+            // A new connection can ask for a password
+            const connection = await this.connections.get(node)?.catch(() => undefined);
+            return !!connection && !connection.ssh.isClosed;
+        })));
         this._register(vscode.workspace.registerResourceLabelFormatter({
             scheme: NODE_SCHEME,
             formatting: { label: '${authority}:${path}', separator: '/', workspaceSuffix: '' }
@@ -484,6 +492,13 @@ export class SlurmNodes extends Disposable implements vscode.TreeDataProvider<It
         if (!stdout.includes('nazar-ok') && this.runLocation?.name === name) {
             const openTerminal = 'Open Terminal';
             const reason = stderr.trim().split('\n').at(-1);
+            if (reason && /timed out|no route to host|connection refused/i.test(reason)) {
+                const choose = 'Choose Where to Run';
+                if (await vscode.window.showWarningMessage(`${name} does not answer. Terminals and commands of AI Assist that run there will fail. ssh says: ${reason}`, choose) === choose) {
+                    await this.chooseRunLocation();
+                }
+                return;
+            }
             const answer = await vscode.window.showWarningMessage(`${this.host} cannot log in to ${name}${user ? ` as ${user}` : ''} without asking you. Terminals ask for what is missing, but the commands of AI Assist will fail.${reason ? ` ssh says: ${reason}` : ''}`, openTerminal, CHANGE_ACCOUNT);
             if (answer === CHANGE_ACCOUNT) {
                 await this.changeAccount(await this.find(name));

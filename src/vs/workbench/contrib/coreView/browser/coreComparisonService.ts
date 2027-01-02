@@ -17,7 +17,7 @@ import { CommandsRegistry, ICommandService } from '../../../../platform/commands
 import { FileOperation, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ITextFileService, TextFileEditorModelState } from '../../../services/textfile/common/textfiles.js';
 import { codeHash, comparisonPath, IRuleBlock, IRuleItem, IRulePlace, IRuleRecord, isSamePlace, isVerdict, matchRecords, parseComparison, parseRules, placeAt, rulesPath, serializeComparison, withResult } from '../common/comparison.js';
 import { CoreProject } from '../common/coreProject.js';
@@ -87,8 +87,13 @@ interface ITrackedPlace extends ITrackedLines {
 	readonly path: string;
 }
 
+/** Where rules are: an opened folder, or the folder of the chosen project in one. Each keeps which code belongs to its own rules. */
+interface IRulesFolder {
+	readonly uri: URI;
+}
+
 interface IFolderState {
-	readonly folder: IWorkspaceFolder;
+	readonly folder: IRulesFolder;
 	rules: readonly IRuleItem[];
 	records: readonly IRuleRecord<IPlace>[];
 	/** What the file says as far as it is known, to tell the changes of others from the own ones. */
@@ -152,9 +157,17 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			this._updateSoon.schedule();
 		}));
 		this._ready = this.refresh();
+		let projectUri = this._projectService.current.get().uri;
+		this._register(autorun(reader => {
+			const { uri } = this._projectService.current.read(reader);
+			if (uri !== projectUri) {
+				projectUri = uri;
+				this._ready = this.refresh();
+			}
+		}));
 		this._register(this._workspaceService.onDidChangeWorkspaceFolders(() => this._ready = this.refresh()));
 		this._register(this._fileService.onDidFilesChange(event => {
-			for (const folder of this._workspaceService.getWorkspace().folders) {
+			for (const folder of this._rulesFolders()) {
 				if (event.contains(joinPath(folder.uri, comparisonPath)) || event.contains(joinPath(folder.uri, rulesPath))) {
 					this._queue.queue(() => this._tryRead(folder));
 				}
@@ -176,11 +189,13 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		// The code moves; where it is is saved together with it.
 		this._register(this._textFileService.files.onDidSave(({ model }) => {
 			this._tracked.keep(model.resource);
-			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
-			if (folder && isEqual(model.resource, joinPath(folder.uri, rulesPath))) {
-				this._queue.queue(() => this._tryRead(folder));
-			} else if (folder && this._tracked.items.get().some(({ uri }) => isEqual(uri, model.resource))) {
-				this._queue.queue(() => this._trySave(folder));
+			for (const folder of this._rulesFolders()) {
+				const state = this._folders.get(folder.uri.toString());
+				if (isEqual(model.resource, joinPath(folder.uri, rulesPath))) {
+					this._queue.queue(() => this._tryRead(folder));
+				} else if (state && placesOf(state).some(({ path }) => isEqual(joinPath(folder.uri, path), model.resource))) {
+					this._queue.queue(() => this._trySave(folder));
+				}
 			}
 		}));
 	}
@@ -190,8 +205,9 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 
 	async refresh(): Promise<void> {
-		const { folders } = this._workspaceService.getWorkspace();
-		for (const key of [...this._folders.keys()]) {
+		const folders = this._rulesFolders();
+		for (const key of this._progress.get() ? [] : [...this._folders.keys()]) {
+			// The answers of a running check still go to the project that it is about.
 			if (!folders.some(folder => folder.uri.toString() === key)) {
 				this._folders.delete(key);
 			}
@@ -221,14 +237,27 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		});
 	}
 
+	private _rulesFolders(): readonly IRulesFolder[] {
+		const { folders } = this._workspaceService.getWorkspace();
+		const { uri } = this._projectService.current.get();
+		return uri === undefined || folders.some(folder => folder.uri.toString() === uri) ? folders : [{ uri: URI.parse(uri) }, ...folders];
+	}
+
+	/** Whether code of `uri` can belong to the rules of `folder`. */
+	private _isIn(uri: URI, folder: IRulesFolder): boolean {
+		const around = this._workspaceService.getWorkspaceFolder(uri);
+		const isOpened = this._workspaceService.getWorkspace().folders.some(other => isEqual(other.uri, folder.uri));
+		return isOpened ? isEqual(around?.uri, folder.uri) : !!around && isEqualOrParent(uri, folder.uri);
+	}
+
 	// --- the files
 
 	/** Without a connection, for example, what is known stays. */
-	private async _tryRead(folder: IWorkspaceFolder): Promise<void> {
+	private async _tryRead(folder: IRulesFolder): Promise<void> {
 		await this._read(folder).catch(error => this._logService.warn('[coreView] could not read the rules', error));
 	}
 
-	private async _read(folder: IWorkspaceFolder): Promise<IFolderState> {
+	private async _read(folder: IRulesFolder): Promise<IFolderState> {
 		const [rules, text] = await Promise.all([rulesPath, comparisonPath].map(path => this._readFile(joinPath(folder.uri, path))));
 		const key = folder.uri.toString();
 		let state = this._folders.get(key);
@@ -297,7 +326,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 
 	/** Saves what moved. When that fails it is saved with the next change. */
-	private async _trySave(folder: IWorkspaceFolder): Promise<void> {
+	private async _trySave(folder: IRulesFolder): Promise<void> {
 		try {
 			const state = await this._read(folder);
 			if (!state.isBroken) {
@@ -309,7 +338,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 
 	/** Changes the records and saves them. When that fails they are as before. */
-	private _change(folder: IWorkspaceFolder, change: (state: IFolderState) => readonly IRuleRecord<IPlace>[]): Promise<boolean> {
+	private _change(folder: IRulesFolder, change: (state: IFolderState) => readonly IRuleRecord<IPlace>[]): Promise<boolean> {
 		return this._queue.queue(async () => {
 			let state: IFolderState | undefined;
 			let before: readonly IRuleRecord<IPlace>[] = [];
@@ -421,7 +450,9 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 
 	private _update(): void {
 		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
-		this._rules.set([...this._folders.values()].flatMap(({ folder, rules, records }) => {
+		const order = this._rulesFolders().map(({ uri }) => uri.toString());
+		const states = [...this._folders].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b)).map(([, state]) => state);
+		this._rules.set(states.flatMap(({ folder, rules, records }) => {
 			const found = matchRecords(rules, records);
 			return rules.map((rule): IComparedRule => {
 				const record = found.get(rule);
@@ -462,10 +493,10 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 
 	// --- changes by the user
 
-	private _find(id: string): { readonly rule: IComparedRule; readonly folder: IWorkspaceFolder } | undefined {
+	private _find(id: string): { readonly rule: IComparedRule; readonly folder: IRulesFolder } | undefined {
 		const rule = this._rules.get().find(rule => rule.id === id);
-		const folder = rule && this._workspaceService.getWorkspaceFolder(rule.uri);
-		return folder ? { rule, folder } : undefined;
+		const state = rule && this._folders.get(folderOf(rule).toString());
+		return state ? { rule, folder: state.folder } : undefined;
 	}
 
 	async link(id: string, uri: URI, startLine: number, endLine: number): Promise<boolean> {
@@ -500,10 +531,10 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 
 	/** Lines of files as places of `folder`, with what the code is now. Those outside of the folder or of the text are left out. */
-	private async _placesOf(folder: IWorkspaceFolder, places: readonly ILinesOfFile[]): Promise<IPlace[]> {
+	private async _placesOf(folder: IRulesFolder, places: readonly ILinesOfFile[]): Promise<IPlace[]> {
 		const found = await Promise.all(places.map(async ({ uri: components, startLine, endLine }): Promise<IPlace | undefined> => {
 			const uri = URI.revive(components);
-			const path = this._workspaceService.getWorkspaceFolder(uri)?.uri.toString() === folder.uri.toString() ? relativePath(folder.uri, uri) : undefined;
+			const path = this._isIn(uri, folder) ? relativePath(folder.uri, uri) : undefined;
 			const reference = path ? await this._textModelService.createModelReference(uri).catch(() => undefined) : undefined;
 			if (!path || !reference) {
 				return undefined;
@@ -637,11 +668,15 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			this._checkedPlaces.clear();
 			this._progress.set(undefined, undefined);
 			following.dispose();
+			if ([...this._folders.values()].some(({ folder }) => !this._rulesFolders().some(({ uri }) => isEqual(uri, folder.uri)))) {
+				// Another project was chosen meanwhile.
+				this._ready = this.refresh();
+			}
 		}
 	}
 
 	private _requestOf(rule: IComparedRule, isPartial: boolean): IRuleRequest {
-		const { id, uri, text, section, blocks } = rule;
+		const { id, text, section, blocks } = rule;
 		const { folder } = this._find(id)!;
 		const state = this._folders.get(folder.uri.toString())!;
 		const tracked = new Map(this._tracked.items.get().map(item => [item.id, item]));
@@ -649,7 +684,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		const record = item && matchRecords(state.rules, state.records).get(item);
 		return {
 			id,
-			folder: this._workspaceService.getWorkspaceFolder(uri)!.uri,
+			folder: folder.uri,
 			rule: text,
 			...(section ? { section } : {}),
 			isPartial,
@@ -717,9 +752,14 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 	}
 }
 
-/** The rules for a project, those of the opened folder that it is in, without the blocks whose code is in other projects. */
+/** The folder whose rules file `rule` is in. */
+export function folderOf({ uri }: IComparedRule): URI {
+	return joinPath(uri, '../..');
+}
+
+/** The rules for a project, its own and those of the opened folder that it is in, without the blocks whose code is in other projects. */
 export function rulesInProject(rules: readonly IComparedRule[], project: CoreProject): readonly IComparedRule[] {
-	return project.uri === undefined ? rules : rules.filter(({ uri }) => project.touches(joinPath(uri, '../..').toString())).map(rule => {
+	return project.uri === undefined ? rules : rules.filter(rule => project.touches(folderOf(rule).toString())).map(rule => {
 		const blocks = rule.blocks.filter(({ places }) => !places.length || places.some(({ uri }) => project.contains(uri.toString())));
 		return blocks.length === rule.blocks.length ? rule : { ...rule, blocks };
 	});

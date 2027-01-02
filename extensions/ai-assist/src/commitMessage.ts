@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import type { API, GitExtension, Repository, Status } from '../../git/src/api/git';
 import { complete, friendly, isCancellation } from './model';
 import { commitMessage, commitPrompt } from './prompts';
-import { readRules } from './rules';
+import { readRules, rulesFolders } from './rules';
 import { Settings } from './settings';
 import { cleanOutput, shortenDiff } from './textEdits';
 
@@ -74,9 +74,9 @@ async function write(settings: Settings, repository: Repository, token: vscode.C
 	const pick = await settings.resolve('edit');
 	const before = repository.inputBox.value;
 	const root = repository.rootUri.toString();
-	const folder = vscode.workspace.getWorkspaceFolder(repository.rootUri) ?? { uri: repository.rootUri, name: '', index: 0 };
+	const folders = vscode.workspace.getWorkspaceFolder(repository.rootUri) ? rulesFolders(repository.rootUri) : [{ uri: repository.rootUri }];
 	const [rules, recent] = await Promise.all([
-		readRules([folder], settings.globalRules, uri => vscode.workspace.asRelativePath(uri)),
+		readRules(folders, settings.globalRules, uri => vscode.workspace.asRelativePath(uri)),
 		// A repository without commits has no log.
 		repository.log({ maxEntries: recentMessages, maxParents: 1 }).catch(() => []),
 	]);

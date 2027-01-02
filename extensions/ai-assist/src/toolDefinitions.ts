@@ -134,14 +134,14 @@ const editTools: ToolDefinition[] = [
 
 const commandTool: ToolDefinition = {
 	name: 'run_command',
-	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the workspace folder: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (the user reviews changes made by a command too, but without your reasons). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
+	description: 'Run a shell command in the workspace, such as a test, a build, a linter or git, and get its output and exit code. The user can be asked before it runs and can say no. Edits made before are saved, so the command sees them. Each call starts a new shell in the folder of the current project: cd and variables do not carry over, so chain with the shell what belongs together. Nobody can answer prompts of the command. Do not use it to read, search or change files (the user reviews changes made by a command too, but without your reasons). Set background for what runs long or does not end by itself, such as a training run, a dev server or a watcher; do not use & or nohup for that.',
 	input_schema: {
 		type: 'object',
 		properties: {
 			command: { type: 'string', description: 'The command line.' },
 			background: { type: 'boolean', description: 'Let the command go on in the background. The call returns after a few seconds with a number for check_command and stop_command, and what it printed until then. Default false.' },
 			timeout_seconds: { type: 'integer', description: `When to end the command if it still runs. Default 120, at most ${maxCommandSeconds}. Not for background commands: they have no limit.` },
-			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the workspace folder.' },
+			folder: { type: 'string', description: 'Folder to run in, relative to the workspace. Default: the folder of the current project.' },
 			decision: decisionProperty,
 		},
 		required: ['command'],

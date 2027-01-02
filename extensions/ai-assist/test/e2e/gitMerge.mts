@@ -101,6 +101,8 @@ for (const name of ['trainer', 'other']) {
 	// The app makes a merge commit itself.
 	at(name).git('config', 'user.name', 'Test');
 	at(name).git('config', 'user.email', 'test@example.com');
+	// A rebase goes on with what the machine of the test says about that.
+	at(name).git('config', 'commit.gpgsign', 'false');
 }
 const push = (files: Record<string, string>, message: string) => {
 	Object.entries(files).forEach(([name, text]) => other.write(name, text));
@@ -256,6 +258,36 @@ try {
 	await button(bar, 'Merge').click();
 	await button(bar, 'Undo Merge').waitFor();
 	check([here.read('config.py'), here.git('status', '--porcelain'), here.git('log', '-1', '--format=%P').trim().split(' ').length], ['lr = 0.5\nmax_steps = 20_000\n', '', 2], 'the merge is finished');
+	await button(bar, 'Close').click();
+	await tab.waitFor({ state: 'detached' });
+
+	console.log('A rebase with conflicts in two commits');
+	here.git('push', '-q', 'origin', 'HEAD:main');
+	other.git('pull', '-q', 'origin', 'main');
+	push({ 'config.py': 'lr = 0.7\nmax_steps = 20_000\n', 'README.md': '# remote\n' }, 'Theirs');
+	for (const [name, text] of [['config.py', 'lr = 0.8\nmax_steps = 20_000\n'], ['README.md', '# mine\n']]) {
+		here.write(name, text);
+		here.git('commit', '-q', '-a', '-m', `Own ${name}`);
+	}
+	here.git('fetch', '-q');
+	try {
+		here.git('rebase', '-q', 'origin/main');
+	} catch {
+		// It stops at the first conflict.
+	}
+	await merge.waitFor({ timeout: 60_000 });
+	await merge.click();
+	for (const name of ['config.py', 'README.md']) {
+		await editor.until(`the conflict in ${name}`, async () => await cards.count() === 1 && (await cards.first().innerText()).includes(name));
+		await button(cards.first(), 'Only Mine').click();
+		await button(bar, 'Merge').click();
+		await button(bar, 'Continue').waitFor();
+		check((await bar.locator('.git-merge-status').innerText()).startsWith('Merged. The rebase is not finished yet.'), true, 'it says what comes next');
+		await shot(`5-rebase-${name}`);
+		await button(bar, 'Continue').click();
+	}
+	await editor.until('the rebase is finished', async () => (await bar.locator('.git-merge-status').innerText()) === 'The rebase is finished.');
+	check([here.read('config.py'), here.read('README.md'), here.git('status', '--porcelain'), here.git('log', '-3', '--format=%s').trim().split('\n')], ['lr = 0.8\nmax_steps = 20_000\n', '# mine\n', '', ['Own README.md', 'Own config.py', 'Theirs']], 'the own commits are on top');
 	failed = false;
 	console.log('\nAll passed.');
 } catch (error) {

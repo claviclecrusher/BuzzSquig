@@ -118,6 +118,28 @@ suite('CoreComparisonService', () => {
 		assert.deepStrictEqual([await shown(), (await saved()).map(({ rule }: { rule: string }) => rule)], [['Keep the number at 2: Keep the number at 2 kept 3-4'], ['Keep the number at 2']]);
 	});
 
+	test('the rules of the chosen project hold next to those of the opened folder', async () => {
+		const { service, write, project, fileService, shown } = await setup('- One', rule => [{ ...found(rule, 1, 2), places: [{ uri: at('inner/b.py'), startLine: 1, endLine: 2 }] }]);
+		await write('inner/b.py', code);
+		await write('inner/.nazar/rules.md', '- Inner');
+		const states = [await shown()];
+		project.set(new CoreProject(at('inner').toString(), 'inner', new Set()), undefined);
+		await service.whenReady();
+		states.push(await shown());
+		await service.check();
+		states.push(await shown());
+		const linked = await service.link(idOf(service, 'Inner'), at('a.py'), 1, 1);
+		const saved = JSON.parse((await fileService.readFile(at('inner/.nazar/view/comparison.json'))).value.toString()).rules.length;
+		project.set(new CoreProject(undefined, 'project', new Set()), undefined);
+		await service.whenReady();
+		states.push(await shown());
+		assert.deepStrictEqual({ states, linked, saved }, {
+			states: [['One (new): '], ['Inner (new): ', 'One (new): '], ['Inner: Inner kept 1-2', 'One: One kept 1-2'], ['One: One kept 1-2']],
+			linked: false,
+			saved: 1,
+		});
+	});
+
 	test('code can be linked by hand and taken out', async () => {
 		const { service, shown, requests, saved } = await setup('- One', () => [found('is one', 3, 4), found('import', 1, 1)]);
 		assert.strictEqual(await service.link(idOf(service, 'One'), at('a.py'), 6, 7), true);

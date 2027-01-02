@@ -56,10 +56,10 @@ export interface IAiReviewFile {
 	readonly pending: IObservable<boolean>;
 	/** Who made the last change, for example `AI (claude-opus-5-6)`. */
 	readonly by: string;
-	/** Why the AI made `hunk`, in one line. Undefined when it did not say or the user closed the reason. */
-	reasonOf(hunk: DetailedLineRangeMapping, reader?: IReader): string | undefined;
-	/** Closes the reason of `hunk` for good. The change goes on waiting. */
-	dismissReason(hunk: DetailedLineRangeMapping): void;
+	/** Why the AI made `hunk`, one line for each edit that is a part of it. Empty when it did not say or the user closed the reasons. */
+	reasonsOf(hunk: DetailedLineRangeMapping, reader?: IReader): readonly string[];
+	/** Closes the reasons of `hunk` for good. The change goes on waiting. */
+	dismissReasons(hunk: DetailedLineRangeMapping): void;
 }
 
 /** Why the AI made a change, as plain data. */
@@ -69,6 +69,8 @@ export interface IAiReviewReason {
 	readonly endLine: number;
 	readonly text: string;
 	readonly isDismissed?: boolean;
+	/** Lines were only removed: the line is the one below them. */
+	readonly removesLines?: boolean;
 }
 
 /** A change an AI wants to make: `newText` in place of `oldText` at `range`. */
@@ -134,9 +136,9 @@ export interface IAiReviewService {
 
 	/**
 	 * Makes what a command of the AI did to `uri` wait for review. `before` is the file before the command, `reason` names
-	 * the command. Refused when the file has unsaved changes, which the editor does not replace by what is on disk.
+	 * the command and `since` when it started. Refused when the file has unsaved changes, which the editor does not replace by what is on disk.
 	 */
-	adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }>;
+	adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string, since?: number): Promise<{ readonly ok: boolean }>;
 
 	/** What `uri` is now, for going back to it with `restore`. */
 	snapshot(uri: URI): Promise<IAiReviewSnapshot>;

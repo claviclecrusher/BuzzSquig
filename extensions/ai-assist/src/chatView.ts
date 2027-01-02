@@ -22,12 +22,12 @@ import { PendingEdits, ReviewSnapshot } from './pendingEdits';
 import { choosePlace, runsOnServer } from './place';
 import { Projects, Said, Scope } from './projects';
 import { chatPrompt } from './prompts';
-import { readRules, Rules, RulesFolder } from './rules';
+import { readRules, Rules, rulesFolders } from './rules';
 import { followRunLocation, runLocation } from './runLocation';
 import { Provider, Settings } from './settings';
 import { duration, keepEnds, plainOutput } from './textEdits';
 import { SymbolMap } from './symbolMap';
-import { appendToLog } from './tempFiles';
+import { appendToLog, exists } from './tempFiles';
 import { toolsFor } from './toolDefinitions';
 import { ToolLog, WorkspaceTools } from './tools';
 
@@ -66,6 +66,7 @@ export type CommandAnswer = 'run' | 'always' | 'skip';
 type FromView =
 	| { readonly type: 'ready' }
 	| { readonly type: 'send'; readonly text: string }
+	| { readonly type: 'typed'; readonly text: string }
 	| { readonly type: 'stop' }
 	| { readonly type: 'continue' }
 	| { readonly type: 'sendQueued' }
@@ -102,6 +103,16 @@ const maxShownOutput = 8000;
 /** A background command that ran longer than this is not stopped by a single click. */
 const askBeforeStopping = 10 * 60 * 1000;
 const modeKey = 'aiAssist.chat.mode';
+const renamesKey = 'aiAssist.renames';
+/** More than that between a message and going back to before it is not followed. */
+const maxRenames = 1000;
+
+/** A file or folder that got another address, for going back to before that. */
+interface Rename {
+	readonly from: string;
+	readonly to: string;
+	readonly at: number;
+}
 
 export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
@@ -112,6 +123,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private history: ChatMessage[] = [];
 	private readonly loaded: Promise<void>;
 	private references: Reference[] = [];
+	/** What is in the input box. */
+	private typed = '';
+	private keptDraft = '';
 	private useActiveFile = true;
 	/** Also the answer that is being written goes by it, from its next step on. */
 	private mode: Mode;
@@ -151,6 +165,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			projects.onDidChange(() => this.postProject()),
 			followRunLocation(() => this.post({ type: 'runsOn', name: this.runsOn() })),
 			background.onDidChange(() => this.post({ type: 'background', commands: this.backgroundCommands() })),
+			vscode.workspace.onDidRenameFiles(({ files }) => this.keepRenames(files)),
+			vscode.window.onDidChangeWindowState(({ focused }) => focused && this.background.refresh()),
 			vscode.window.onDidChangeActiveTextEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
 			vscode.window.onDidChangeActiveNotebookEditor(() => this.post({ type: 'activeFile', path: this.activeFile() })),
 		);
@@ -165,6 +181,24 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			this.history = await this.store.load<ChatMessage>(this.chat) ?? [];
 		}
 		await this.context.workspaceState.update(historyKey, undefined);
+		const draft = await this.store.loadDraft();
+		if (draft) {
+			this.keptDraft = JSON.stringify(draft);
+			this.typed = [draft.text, this.typed].filter(text => text).join('\n\n');
+			this.references = [...draft.references, ...this.references];
+		}
+	}
+
+	/** Keeps what was not sent yet, for when the window closes: the input, what is attached, and the messages that wait for the assistant. */
+	private async keepDraft(): Promise<void> {
+		await this.loaded;
+		const { text, references } = joinDrafts([...this.running?.queue ?? [], ...(this.typed.trim() || this.references.length ? [{ text: this.typed, references: this.references }] : [])]);
+		const draft: Draft | undefined = text.trim() || references.length ? { text, references } : undefined;
+		const kept = draft ? JSON.stringify(draft) : '';
+		if (kept !== this.keptDraft) {
+			this.keptDraft = kept;
+			await this.store.saveDraft(draft);
+		}
 	}
 
 	dispose(): void {
@@ -198,6 +232,11 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 </body>
 </html>`;
 		view.webview.onDidReceiveMessage((message: FromView) => this.onMessage(message));
+		view.onDidChangeVisibility(() => {
+			if (view.visible) {
+				this.background.refresh();
+			}
+		});
 		view.onDidDispose(() => {
 			if (this.view === view) {
 				this.view = undefined;
@@ -344,6 +383,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.chat = chat;
 		this.history = history;
 		this.references = [];
+		this.keepDraft();
 		this.marks.clear();
 		await this.context.workspaceState.update(currentKey, chat);
 		await this.postState();
@@ -358,7 +398,14 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private giveBack(draft: Draft): void {
 		this.references = [...draft.references, ...this.references];
 		this.post({ type: 'references', references: this.references });
-		this.post({ type: 'draft', text: draft.text });
+		this.returnText(draft.text);
+	}
+
+	/** Puts `text` before what is in the input. */
+	private returnText(text: string): void {
+		this.typed = [text, this.typed.trim()].filter(part => part).join('\n\n');
+		this.keepDraft();
+		this.post({ type: 'draft', text });
 	}
 
 	/** Lets the user pick an earlier conversation, or delete some. */
@@ -442,6 +489,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (reference.kind === 'image' || reference.kind === 'terminal' || !this.references.some(isSame)) {
 			this.references.push(reference);
 		}
+		this.keepDraft();
 		this.post({ type: 'references', references: this.references });
 	}
 
@@ -450,8 +498,16 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			case 'ready':
 				this.shown = [];
 				await this.postState();
+				if (this.typed) {
+					this.post({ type: 'typed', text: this.typed });
+				}
+				break;
+			case 'typed':
+				this.typed = message.text;
+				await this.keepDraft();
 				break;
 			case 'send':
+				this.typed = '';
 				await this.send(message.text);
 				break;
 			case 'stop':
@@ -464,6 +520,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				// Stops the work and starts again with what was written meanwhile.
 				const run = this.running;
 				const drafts = run?.queue.splice(0) ?? [];
+				this.keepDraft();
 				if (run && drafts.length) {
 					run.source.cancel();
 					await run.end;
@@ -520,6 +577,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				break;
 			case 'removeReference':
 				this.references.splice(message.index, 1);
+				this.keepDraft();
 				this.post({ type: 'references', references: this.references });
 				break;
 			case 'open':
@@ -716,6 +774,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	}
 
 	private postQueue(): void {
+		this.keepDraft();
 		this.post({ type: 'queue', queue: this.running?.queue.map(draft => draft.text) ?? [] });
 	}
 
@@ -746,7 +805,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	/** What the editor adds to a message by itself. */
 	private async messageContext(scope: Scope): Promise<string | undefined> {
 		const editor = this.editorContext(scope);
-		await this.background.ready;
+		await this.background.refresh();
 		const commands = this.background.list().map(command => describeBackground({ ...command, command: command.command.replace(/\s+/g, ' ').slice(0, 300) }).replace('\n', ' '));
 		return [...(editor ? [editor] : []), ...(commands.length ? [`<background_commands>\n${commands.join('\n')}\n</background_commands>`] : [])].join('\n') || undefined;
 	}
@@ -765,6 +824,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			return;
 		}
 		this.history.push(message);
+		this.keepDraft();
 		await this.run(message);
 	}
 
@@ -823,7 +883,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			run.answer.model = pick.model;
 			const withCommands = canRunCommands(this.context);
 			const scope = await run.scope;
-			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(scope), readRules(rulesFolders(scope), this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage(scope, this.activeFolder())]);
+			const [workspace, rules, symbolMap] = await Promise.all([this.tools.describe(scope), readRules(rulesFolders(scope.current), this.settings.globalRules, uri => this.tools.display(uri)), this.symbols.forMessage(scope, this.activeFolder())]);
 			this.showRules(run, rules);
 			await agentLoop({
 				pick,
@@ -899,6 +959,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			return undefined;
 		}
 		const draft = joinDrafts(run.queue.splice(0));
+		this.keepDraft();
 		this.complete(run);
 		// Files attached now are only named: the model is at work and can read them.
 		const references = draft.references.filter(reference => reference.text !== undefined || reference.image);
@@ -1016,7 +1077,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		if (!messageId || snapshots.some(snapshot => snapshot.uri === uri.toString())) {
 			return async () => { };
 		}
-		const snapshot: FileSnapshot = { uri: uri.toString(), state: before ?? await this.pending.snapshot(uri) };
+		const snapshot: FileSnapshot = { uri: uri.toString(), at: Date.now(), state: before ?? await this.pending.snapshot(uri) };
 		snapshots.push(snapshot);
 		await this.store.saveCheckpoint(run.chat, messageId, snapshots);
 		return async () => {
@@ -1123,6 +1184,24 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 
 	// --- going back
 
+	private async keepRenames(files: readonly { readonly oldUri: vscode.Uri; readonly newUri: vscode.Uri }[]): Promise<void> {
+		const at = Date.now();
+		const renames = this.context.workspaceState.get<Rename[]>(renamesKey, []);
+		await this.context.workspaceState.update(renamesKey, [...renames, ...files.map(({ oldUri, newUri }): Rename => ({ from: oldUri.toString(), to: newUri.toString(), at }))].slice(-maxRenames));
+	}
+
+	/** Where the file is now that was at `uri` at the time `at`. */
+	private async follow(uri: string, at: number | undefined): Promise<string> {
+		let now = uri;
+		for (const rename of at === undefined ? [] : this.context.workspaceState.get<Rename[]>(renamesKey, [])) {
+			if (rename.at >= at! && (now === rename.from || now.startsWith(`${rename.from}/`))) {
+				now = `${rename.to}${now.slice(rename.from.length)}`;
+			}
+		}
+		// It can have been moved back by something that does not tell, such as git.
+		return now !== uri && !await exists(vscode.Uri.parse(now)) && await exists(vscode.Uri.parse(uri)) ? uri : now;
+	}
+
 	/** Puts files and conversation back to before the user message at `index` and returns the message to the input. */
 	async restore(index: number, confirmed = false): Promise<void> {
 		await this.loaded;
@@ -1134,8 +1213,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		const files = new Map<string, FileSnapshot>();
 		for (const { role, id } of this.history.slice(index)) {
 			for (const file of role === 'user' && id ? await this.store.loadCheckpoint(this.chat, id) : []) {
-				if (!files.has(file.uri)) {
-					files.set(file.uri, file);
+				const uri = await this.follow(file.uri, file.at);
+				if (!files.has(uri)) {
+					files.set(uri, file);
 				}
 			}
 		}
@@ -1153,8 +1233,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			}
 		}
 		const failed: string[] = [];
-		for (const file of files.values()) {
-			const uri = vscode.Uri.parse(file.uri);
+		for (const [now, file] of files) {
+			const uri = vscode.Uri.parse(now);
 			try {
 				await this.pending.restore(uri, file.state);
 			} catch (error) {
@@ -1170,15 +1250,8 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 		this.references = [...message.references ?? [], ...this.references];
 		await (index ? this.save() : this.store.delete(this.chat));
 		await this.postState();
-		this.post({ type: 'draft', text: message.content });
+		this.returnText(message.content);
 	}
-}
-
-/** The project has its own rules. Those of the opened folder are about everything in it, except what other tools read there. */
-function rulesFolders({ current }: Scope): RulesFolder[] {
-	const folders = vscode.workspace.workspaceFolders ?? [];
-	const around = current && vscode.workspace.getWorkspaceFolder(current);
-	return !current || !around ? [...folders] : around.uri.path === current.path ? [around] : [{ uri: current }, { uri: around.uri, isOwnOnly: true }];
 }
 
 function newLog(): ToolLog {
