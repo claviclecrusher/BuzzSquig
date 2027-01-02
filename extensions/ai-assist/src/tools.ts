@@ -8,14 +8,15 @@ import * as vscode from 'vscode';
 import { openCurrent } from './documents';
 import { runLocation } from './runLocation';
 import { BackgroundCommands, describeBackground } from './background';
-import { runCommand } from './commands';
+import { CommandResult, runCommand } from './commands';
+import { CommandChanges, CommandWatcher, describeChanges, WatchedCommand } from './commandChanges';
 import { Action } from './decisionLog';
 import { editorGlobs, literalGlob, splitGlobs } from './globs';
 import { Mark, Marks } from './marks';
 import { ToolInput, ToolOutcome } from './model';
 import { planName, tempPath } from './modes';
 import { isNotebook, notebookRefusal } from './notebooks';
-import { EditResult, PendingEdits } from './pendingEdits';
+import { EditResult, PendingEdits, ReviewSnapshot } from './pendingEdits';
 import { Projects, Scope } from './projects';
 import { protectedReason } from './protectedFiles';
 import { exists, tempFolder, writeTempFile } from './tempFiles';
@@ -74,6 +75,10 @@ export interface ToolCall {
 	ask(question: Question): Promise<string | undefined>;
 	/** The plan that was saved last in this conversation. */
 	readonly plan: string | undefined;
+	/** Called with each file that a command changed or deleted, before that waits for review, with what it was before the command. */
+	didChange(uri: vscode.Uri, before: ReviewSnapshot): Promise<void>;
+	/** What a command did to files. */
+	onChanges(changes: CommandChanges): void;
 	/** What a running command printed so far. */
 	onOutput(output: string): void;
 	/** Writes decisions with their reasons into the log. Returns why it cannot be done. */
@@ -129,7 +134,69 @@ export class WorkspaceTools {
 		/** Looks up `query` in the symbol map, `within` a file or folder. */
 		private readonly findSymbols: (query: string, within: string | undefined, scope: Scope) => Promise<string>,
 		private readonly projects: Projects,
-	) { }
+		private readonly watcher: CommandWatcher,
+	) {
+		// A moment later, so that an answer that waits for the end comes first: its changes belong to what one can go back from.
+		background.onDidChange(() => setTimeout(() => this.reviewEnded(), 1000));
+		// What commands of an earlier window do from now on.
+		background.ready.then(() => background.list().filter(({ state }) => state === 'running').forEach(({ id, command }) => this.watch(id, this.watcher.start(command, 'AI'))));
+	}
+
+	/** The background commands that run, or whose changes do not wait for review yet. */
+	private readonly watched = new Map<number, { readonly watched: Promise<WatchedCommand>; work: Promise<unknown> }>();
+
+	/** What ended background commands changed, until the assistant looks at them. */
+	private readonly untold = new Map<number, CommandChanges>();
+	/** The text that each plan got here, by the address of its file. */
+	private readonly plans = new Map<string, string>();
+
+	private watch(id: number, watched: Promise<WatchedCommand>): void {
+		this.watched.set(id, { watched, work: Promise.resolve() });
+		this.reviewEnded();
+	}
+
+	/** Puts up for review what ended background commands changed while nobody looked at them. */
+	private reviewEnded(): void {
+		for (const id of this.watched.keys()) {
+			this.reviewBackground(id, true).then(changes => changes && this.untold.set(id, changes)).catch(error => console.error('[ai-assist] could not review the changes of a background command', error));
+		}
+	}
+
+	/** Puts up for review what a background command changed so far. */
+	private async reviewBackground(id: number, onlyWhenEnded: boolean, call?: ToolCall): Promise<CommandChanges | undefined> {
+		const entry = this.watched.get(id);
+		const isRunning = () => ['running', 'stopping'].includes(this.background.get(id)?.state ?? '');
+		if (!entry || onlyWhenEnded && isRunning()) {
+			return undefined;
+		}
+		const work = entry.work.then(async () => {
+			if (this.watched.get(id) !== entry) {
+				return undefined;
+			}
+			const watched = await entry.watched;
+			const isLast = !isRunning();
+			const changes = await this.watcher.review(watched, async (uri, before) => call?.didChange(uri, before));
+			if (isLast) {
+				this.watched.delete(id);
+				this.watcher.end(watched);
+			}
+			return changes;
+		});
+		entry.work = work.catch(() => undefined);
+		return work;
+	}
+
+	/** Shows what a command did to files, and returns it for the model. */
+	private tellChanges(changes: CommandChanges | undefined, call: ToolCall): string {
+		if (!changes || !changes.files.length && !changes.notes.length) {
+			return '';
+		}
+		for (const { uri } of changes.files) {
+			call.log.edited.set(this.display(uri), uri);
+		}
+		call.onChanges(changes);
+		return describeChanges(changes, uri => this.display(uri));
+	}
 
 	private get folders(): readonly vscode.WorkspaceFolder[] {
 		return vscode.workspace.workspaceFolders ?? [];
@@ -602,6 +669,10 @@ export class WorkspaceTools {
 		}
 		const folder = typeof input.folder === 'string' && input.folder.trim() ? this.resolve(input.folder) : this.folders[0].uri;
 		const label = folder.path === this.folders[0].uri.path ? '' : this.display(folder);
+		if (!await exists(folder)) {
+			// The shell would be what is said to be missing.
+			return { ok: false, text: `There is no folder ${input.folder ?? '.'}. Paths start at the workspace folder.` };
+		}
 		// The one the user is asked about, also when they change the place meanwhile
 		const node = runLocation()?.node;
 		const other = this.projects.namedIn(command, call.scope);
@@ -612,16 +683,32 @@ export class WorkspaceTools {
 			await call.act(input.decision, { command });
 		}
 		if (input.background) {
-			const { id } = await this.background.start(command, folder, label, node);
+			const watched = await this.watcher.start(command, call.by);
+			let id: number;
+			try {
+				({ id } = await this.background.start(command, folder, label, node));
+			} catch (error) {
+				this.watcher.end(watched);
+				throw error;
+			}
+			this.watch(id, Promise.resolve(watched));
 			call.log.started.add(id);
 			return this.look(id, firstLookSeconds, defaultOutputLines, call);
 		}
 		const seconds = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : undefined;
-		const result = await runCommand(command, folder, node, seconds, call.token, output => call.onOutput(output));
+		const watched = await this.watcher.start(command, call.by);
+		let changes: CommandChanges;
+		let result: CommandResult;
+		try {
+			result = await runCommand(command, folder, node, seconds, call.token, output => call.onOutput(output));
+			changes = await this.watcher.review(watched, (uri, before) => call.didChange(uri, before));
+		} finally {
+			this.watcher.end(watched);
+		}
 		// It can have changed files that the checkers look at.
 		this.lastChange = Date.now();
 		const end = result.timedOut ? 'Ended: it took too long. The output so far:' : result.exitCode === undefined ? 'Ended before it finished.' : `Exit code ${result.exitCode}.`;
-		return { ok: result.exitCode === 0 && !result.timedOut, text: `${end}\n${result.output || '(no output)'}` };
+		return { ok: result.exitCode === 0 && !result.timedOut, text: `${end}\n${result.output || '(no output)'}${this.tellChanges(changes, call)}` };
 	}
 
 	private async checkCommand(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
@@ -644,9 +731,12 @@ export class WorkspaceTools {
 		}
 		const text = await output();
 		call.onOutput(text);
+		const found = await this.reviewBackground(id, false, call);
+		const changes = this.tellChanges(found ?? this.untold.get(id), call);
+		this.untold.delete(id);
 		return {
 			ok: command.state !== 'lost' && !command.exitCode,
-			text: `${describeBackground(command)}\nThe whole output is in ${command.log}\n${text ? `The last lines of it (at most ${lines}):\n${text}` : '(no output yet)'}`,
+			text: `${describeBackground(command)}\nThe whole output is in ${command.log}\n${text ? `The last lines of it (at most ${lines}):\n${text}` : '(no output yet)'}${changes}`,
 		};
 	}
 
@@ -698,13 +788,17 @@ export class WorkspaceTools {
 	private async savePlan(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {
 		const folder = this.folder();
 		const before = input.new_plan || !call.plan ? undefined : this.resolve(call.plan);
-		let name = before && path.posix.basename(before.path);
+		// What the user wrote into the plan must not go without a word.
+		const isEdited = !!before && await exists(before) && (await openCurrent(before)).getText() !== this.plans.get(before.toString());
+		let name = isEdited ? undefined : before && path.posix.basename(before.path);
 		for (let count = 1; !name; count++) {
 			const candidate = planName(new Date(), count);
 			name = await exists(vscode.Uri.joinPath(folder, tempFolder, candidate)) ? undefined : candidate;
 		}
 		const file = await this.writeTempFile(name, String(input.content), call);
-		return { ok: true, path: file, text: `Saved as ${file}.` };
+		const uri = vscode.Uri.joinPath(folder, tempFolder, name);
+		this.plans.set(uri.toString(), (await openCurrent(uri)).getText());
+		return { ok: true, path: file, text: `Saved as ${file}.${isEdited ? ` ${call.plan} can have edits of the user, so it stays as it is. Tell the user that the plan is in a new file. If you have not read their edits yet, read them and save the plan again with them.` : ''}` };
 	}
 
 	private async writeTemp(input: ToolInput, call: ToolCall): Promise<ToolOutcome> {

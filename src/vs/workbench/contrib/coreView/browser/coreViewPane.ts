@@ -18,6 +18,7 @@ import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMa
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -42,7 +43,7 @@ import { codeLineHeight, ProjectButton, renderReviewGroup } from './coreViewTool
 import { CoreChanges } from './coreChanges.js';
 import { blockLayer, CoreViewLines, IBox, ILine, ISelectedLine, relationDepth } from './coreViewLines.js';
 import { ProjectViewPane } from './projectViewPane.js';
-import { CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
+import { changesIn, CoreRegions, ICoreNote, ICoreRegion } from './coreRegions.js';
 
 const margin = 32;
 /** The buttons and the wheel stop here, unless the diagram only fits into the window when it is smaller. */
@@ -130,13 +131,14 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
-		@IAiReviewService private readonly _reviewService: IAiReviewService,
+		@IAiReviewService reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
+		@ICommandService commandService: ICommandService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 	) {
-		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService);
+		super(CoreViewPane.ID, group, telemetryService, themeService, _storageService, editorService, reviewService, commandService);
 		this._showsRelations = _storageService.getBoolean(relationsKey, StorageScope.PROFILE, false);
 		const arrangement = _storageService.get(arrangementKey, StorageScope.PROFILE);
 		this._arrangement = arrangements.find(({ id }) => id === arrangement)?.id ?? 'flow';
@@ -413,7 +415,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 					added: changesOf.get(id)?.added ?? 0,
 					removed: changesOf.get(id)?.removed ?? 0,
 					important: inside.filter(region => region.marks.length).length,
-					aiChanges: inside.reduce((sum, region) => sum + region.hunks.length, 0),
+					aiChanges: inside.reduce((sum, region) => sum + changesIn(region), 0),
 					uncommitted: inside.filter(region => region.own.length).length,
 				});
 			} else {
@@ -849,7 +851,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		if (this._regions?.notShown) {
 			append(tools, $('span.core-view-hint')).textContent = localize('notShown', "{0} more changed files are not shown", this._regions.notShown);
 		}
-		const changes = this._regions?.regions.reduce((sum, region) => sum + region.hunks.length, 0) ?? 0;
+		const changes = this._regions?.regions.reduce((sum, region) => sum + changesIn(region), 0) ?? 0;
 		renderReviewGroup(this._toolbar, changes, direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 

@@ -73,7 +73,7 @@ test('the variables of SendEnv arrive as they are', { skip: process.platform !==
 	});
 	const start = script.slice(0, script.indexOf('TMP_DIR='));
 	const names = Object.keys(sendEnvVars);
-	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(0, -1), Object.values(sendEnvVars));
+	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(1, -1), Object.values(sendEnvVars));
 });
 
 test('a folder for the server can have a space in its name, and the server that runs there is found again', { skip: process.platform !== 'linux' }, async () => {
@@ -159,6 +159,26 @@ test('a server that was not built with the editor or is incomplete is not instal
 		});
 	} finally {
 		downloads.close();
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+});
+
+test('an installation that waits for the server from this computer ends with the connection', { skip: process.platform !== 'linux', timeout: 20_000 }, async () => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-gone-'));
+	const script = generateBashInstallScript({
+		id: 'test', quality: 'stable', version: '1.0.0', commit: 'e'.repeat(40), extensionIds: [], envVariables: [], sendEnvVars: {}, useSocketPath: false,
+		serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: 'https://localhost/none', customInstallPath: home,
+		serverValidation: 'strict', localServerDownload: 'always', serverPlatform: 'linux', serverArch: 'x64', scriptPreventExit: false,
+	});
+	const child = spawn('bash', ['-c', script], { env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home }, stdio: ['ignore', 'pipe', 'ignore'] });
+	try {
+		const ended = new Promise(resolve => child.on('exit', resolve));
+		let output = '';
+		await new Promise<void>(resolve => child.stdout.setEncoding('utf8').on('data', chunk => (output += chunk).includes('local-download-request-end') && resolve()));
+		child.stdout.destroy();
+		await ended;
+	} finally {
+		child.kill();
 		fs.rmSync(home, { recursive: true, force: true });
 	}
 });

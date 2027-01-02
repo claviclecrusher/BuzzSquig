@@ -15,6 +15,7 @@ import { idsOf, MapSymbol, SymbolModel } from './symbolModel';
 import { FileSummaries, findText, generatedMark, listText, Made, mapFiles, promptText } from './symbolText';
 import { Part, SummaryStore } from './summaryStore';
 import type { ParseAnswer, ParseRequest } from './symbolWorker';
+import { exists, moveOver, writeWhole } from './tempFiles';
 
 // The symbol map of the workspace: classes, functions and how classes relate. It is made at the first message
 // or when the structure view asks for it, follows the files from then on, and is written to `.nazar/symbols`
@@ -259,10 +260,13 @@ export class SymbolMap implements vscode.Disposable {
 	async without(originals: readonly { readonly uri: vscode.Uri; readonly text?: string }[]): Promise<readonly FileEntry[]> {
 		await this.ready();
 		const before = new Map<string, RawFile | undefined>();
+		const known = new Map<string, vscode.Uri>();
 		for (const { uri, text } of originals) {
 			const language = languageOf(uri.path);
 			const name = this.workspace.display(uri);
-			if (language && this.uris.has(name)) {
+			// A deleted file is not in the map.
+			if (language && (this.uris.has(name) || text !== undefined)) {
+				known.set(name, uri);
 				before.set(name, text === undefined ? undefined : (await this.parser.parse({ language, text })).file);
 			}
 		}
@@ -272,14 +276,14 @@ export class SymbolMap implements vscode.Disposable {
 		// The map is changed and changed back at once, without anything in between that could see it.
 		const now = new Map([...before.keys()].map(name => [name, this.model.rawFiles.get(name)]));
 		const changed = new Set([...this.model.update(before), ...this.calls.update(this.model, before.keys())]);
-		const entries = [...changed].map(name => this.entry(name));
+		const entries = [...changed].map(name => this.entry(name, known.get(name)));
 		this.model.update(now);
 		this.calls.update(this.model, now.keys());
 		return entries;
 	}
 
-	private entry(path: string): FileEntry {
-		return { uri: this.uris.get(path)!, symbols: this.model.files.get(path), calls: this.calls.of(path) };
+	private entry(path: string, uri = this.uris.get(path)!): FileEntry {
+		return { uri, symbols: this.model.files.get(path), calls: this.calls.of(path) };
 	}
 
 	/** Waits until the map has every change of the files that is known. */
@@ -580,7 +584,7 @@ export class SymbolMap implements vscode.Disposable {
 				store.keep(current.get(store) ?? new Map());
 				const symbols = await this.symbolFolder(folder);
 				if (symbols) {
-					await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(symbols, summaryFile), new TextEncoder().encode(store.toText()));
+					await writeWhole(vscode.Uri.joinPath(symbols, summaryFile), store.toText());
 				}
 			}
 		}
@@ -712,7 +716,7 @@ export class SymbolMap implements vscode.Disposable {
 		try {
 			await fs.promises.mkdir(path.dirname(file.fsPath), { recursive: true });
 			await fs.promises.writeFile(`${file.fsPath}.new`, JSON.stringify({ version: cacheVersion, files: [...this.versions] }));
-			await fs.promises.rename(`${file.fsPath}.new`, file.fsPath);
+			await moveOver(`${file.fsPath}.new`, file.fsPath);
 		} catch (error) {
 			console.warn('[ai-assist] could not keep the symbol map', error);
 		}
@@ -760,7 +764,7 @@ export class SymbolMap implements vscode.Disposable {
 			if (this.written.get(uri.toString()) !== text) {
 				const before = await readText(uri);
 				if (before !== text && (before === undefined || before.startsWith(generatedMark))) {
-					await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+					await writeWhole(uri, text);
 				}
 				this.written.set(uri.toString(), text);
 			}
@@ -819,8 +823,4 @@ async function readText(uri: vscode.Uri): Promise<string | undefined> {
 
 async function isFolder(uri: vscode.Uri): Promise<boolean> {
 	return vscode.workspace.fs.stat(uri).then(({ type }) => !!(type & vscode.FileType.Directory), () => false);
-}
-
-async function exists(uri: vscode.Uri): Promise<boolean> {
-	return vscode.workspace.fs.stat(uri).then(() => true, () => false);
 }

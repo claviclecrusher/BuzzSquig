@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Server installation script
 
+# What login files can set: to end at the first error or unknown variable, and not to overwrite files
+set +euC
+echo "%%SCRIPT_ID%%: running"
+
 %%SEND_ENV_VAR_LINES%%
 
 TMP_DIR="${XDG_RUNTIME_DIR:-"/tmp"}"
@@ -96,9 +100,22 @@ checksum() {
 }
 
 await_local_download() {
-  local deadline=$((SECONDS + 900))
+  local deadline=$((SECONDS + 900)) stalled= size= last=
   while (( SECONDS < deadline )); do
     [[ -f $DOWNLOAD_MARKER ]] && return 0
+    # Ends this script when the connection is gone: it would keep the lock, and the next one would wait for it
+    echo || exit 1
+    # The connection can also be gone without a word. Then what was copied so far does not grow any more
+    if [[ -f vscode-server.tar.gz ]]; then
+      size="$(wc -c < vscode-server.tar.gz)"
+      if [[ $size != "$last" ]]; then
+        last="$size"
+        stalled=$((SECONDS + 60))
+        deadline=$((SECONDS + 900))
+      elif (( SECONDS > stalled )); then
+        return 1
+      fi
+    fi
     sleep 0.5 || sleep 1
   done
   return 1
@@ -345,12 +362,25 @@ if [[ "$MODIFY_PRODUCT_JSON" == "true" ]]; then
   fi
 fi
 
+# The processes of this machine, with their ids. Small containers often have no ps.
+list_processes() {
+  if command -v ps >/dev/null 2>&1; then
+    ps -o pid,args -A 2>/dev/null || ps -o pid,args
+  else
+    local file
+    for file in /proc/[0-9]*/cmdline; do
+      echo "${file//[!0-9]/} $(tr '\0' ' ' < "$file")"
+    done 2>/dev/null
+  fi
+}
+
 # Try to find if server is already running
-if [[ -f "$SERVER_PIDFILE" ]]; then
+# The file is empty if the disk was full
+if [[ -s "$SERVER_PIDFILE" ]]; then
   SERVER_PID="$(cat "$SERVER_PIDFILE")"
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A 2>/dev/null || ps -o pid,args) | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT" )"
+  SERVER_RUNNING_PROCESS="$(list_processes | grep -E "^ *$SERVER_PID " | grep -F -- "$SERVER_SCRIPT")"
 else
-  SERVER_RUNNING_PROCESS="$( (ps -o pid,args -A || ps -o pid,args) | grep -F -- "$SERVER_SCRIPT" | grep -v grep )"
+  SERVER_RUNNING_PROCESS="$(list_processes | grep -F -- "$SERVER_SCRIPT" | grep -v grep)"
 fi
 
 if [[ -z $SERVER_RUNNING_PROCESS ]]; then
@@ -369,7 +399,11 @@ if [[ -z $SERVER_RUNNING_PROCESS ]]; then
     echo "Error: cannot make a connection token from /dev/urandom"
     fail_and_exit 1
   fi
-  echo $SERVER_CONNECTION_TOKEN > "$SERVER_TOKENFILE"
+  # Most often the disk or the quota is full: show what bash says
+  if ! WRITE_ERROR="$( (echo "$SERVER_CONNECTION_TOKEN" > "$SERVER_TOKENFILE") 2>&1)"; then
+    echo "Error: cannot write to the server folder $SERVER_DATA_DIR: ${WRITE_ERROR##*: }"
+    fail_and_exit 1
+  fi
 
   # The server must not keep the install lock (descriptor 9) after this script
   "$SERVER_SCRIPT" --start-server --host=127.0.0.1 "$SERVER_LISTEN_FLAG" ${SERVER_DATA_DIR_FLAG:+"$SERVER_DATA_DIR_FLAG"} $SERVER_VALIDATION_FLAG $SERVER_INITIAL_EXTENSIONS --connection-token-file "$SERVER_TOKENFILE" --telemetry-level off --enable-remote-auto-shutdown --accept-server-license-terms &> "$SERVER_LOGFILE" 9>&- &

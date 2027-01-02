@@ -47,6 +47,7 @@ const claudeScripts = {
 					: 'echo "out ${VSCODE_PID:-clean}"; echo err >&2; pwd; exit 3',
 			} },
 			{ tool: 'run_command', input: { command: isWindows ? 'New-Item skipped' : 'touch skipped' } },
+			{ tool: 'run_command', input: { command: 'echo no', folder: 'gone' } },
 		],
 		[{ tool: 'run_command', input: { command: isWindows ? 'cmd /c "ping -n 60 127.0.0.1 > nul"' : 'sleep 60 & sleep 60', timeout_seconds: 1 } }],
 		[{ text: 'Done.' }],
@@ -121,6 +122,11 @@ const claudeScripts = {
 		],
 		[{ text: 'Done.' }],
 	],
+	'Change files by a script': [
+		[{ tool: 'propose_edit', input: { path: 'one.txt', find: 'a\n', replace: 'A\n' } }],
+		[{ tool: 'run_command', input: { command: 'node change.js' } }],
+		[{ text: 'Done.' }],
+	],
 	'Follow the rules': [
 		[{ text: 'Followed.' }],
 	],
@@ -159,6 +165,10 @@ const claudeScripts = {
 		[{ tool: 'save_plan', input: { content: '# Plan\n\nSay Hi to all.\n' } }],
 		[{ tool: 'save_plan', input: { content: '# Other\n', new_plan: true } }],
 		[{ text: 'Planned.' }],
+	],
+	'Change the plan': [
+		[{ tool: 'save_plan', input: { content: '# Changed\n' } }],
+		[{ text: 'Changed.' }],
 	],
 	'Ask me something': [
 		[

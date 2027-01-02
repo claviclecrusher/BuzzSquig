@@ -38,6 +38,7 @@ interface IStoredState {
 	readonly originalVersion: number;
 	readonly isNew: boolean;
 	readonly isEdited: boolean;
+	readonly hasOwnText: boolean;
 }
 
 const maxStoredStates = 200;
@@ -86,8 +87,9 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	readonly isNew: IObservable<boolean> = this._isNew;
 
 	private _isEdited = false;
+	private _hasOwnText = false;
 
-	readonly pending = derived(this, reader => this._isNew.read(reader) || this._hunks.read(reader).length > 0);
+	readonly pending = derived(this, reader => this.isDeleted || this._isNew.read(reader) || this._hunks.read(reader).length > 0);
 
 	/** Turns the original into the modified text. Until the next diff is known it can be coarser than the diff. */
 	private _edit = StringEdit.empty;
@@ -131,6 +133,8 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		readonly modified: ITextModel,
 		isNew: boolean,
 		public by: string,
+		/** Set when the file is deleted: `modified` is an empty text then. */
+		private readonly _deleted: URI | undefined,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
 	) {
 		super();
@@ -146,7 +150,11 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	}
 
 	get uri(): URI {
-		return this.modified.uri;
+		return this._deleted ?? this.modified.uri;
+	}
+
+	get isDeleted(): boolean {
+		return !!this._deleted;
 	}
 
 	/** Resolves when `hunks` describes the current text. */
@@ -173,6 +181,23 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 		const newRange = Range.fromPositions(this.modified.getPositionAt(start), this.modified.getPositionAt(start + text.length));
 		this._newEdits.push({ decorationIds: this._trackEdit(oldText, newRange), reason });
 		return newRange;
+	}
+
+	/** Makes wait what a command of the AI made of the text `before` outside of the editor. `original` is the file without all changes that wait. */
+	adoptChange(before: string, original: string, isNew: boolean, by: string, reason: string): void {
+		this.by = by;
+		const eol = this.modified.getEOL();
+		const text = this.modified.getValue();
+		original = original.replace(/\r\n|\r|\n/g, eol);
+		const changed = linesDiffComputers.getDefault().computeDiff(before.split(/\r\n|\r|\n/), this.modified.getLinesContent(), { ignoreTrimWhitespace: false, computeMoves: false, maxComputationTimeMs: 1000 }).changes;
+		for (const hunk of changed) {
+			const [first, last] = this._linesOf(hunk);
+			const range = new Range(first, 1, last, this.modified.getLineMaxColumn(last));
+			const [changedId, wholeId] = this.modified.deltaDecorations([], [range, range].map(range => ({ range, options: reasonDecoration })));
+			this._newEdits.push({ decorationIds: [changedId, wholeId], reason });
+		}
+		const edit = original === text ? StringEdit.empty : StringEdit.single(new StringReplacement(new OffsetRange(0, original.length), text).removeCommonSuffixPrefix(original));
+		this.adopt({ text, original, edit, isNew });
 	}
 
 	// --- why the AI made the changes
@@ -294,6 +319,15 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	markEdited(): void {
 		this._isEdited = true;
+	}
+
+	/** The user wrote something inside of the changes that wait. It goes with them when they are rejected. */
+	get hasOwnText(): boolean {
+		return this._hasOwnText;
+	}
+
+	markOwnText(): void {
+		this._hasOwnText = true;
 	}
 
 	/** Turns the original into the text of the file. */
@@ -531,6 +565,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 				this._setOriginal(toOriginal.apply(modified));
 				this._isNew.set(stored.isNew, undefined);
 				this._isEdited = stored.isEdited;
+				this._hasOwnText = stored.hasOwnText;
 				this._edit = toOriginal.inverse(modified);
 				if (own) {
 					this._storeState();
@@ -568,6 +603,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 	 */
 	private _applyUserEdit(userEdit: StringReplacement): void {
 		const { edit, onOriginal } = applyUserEdit({ original: this.original.getValue(), edit: this._edit }, userEdit);
+		this._hasOwnText ||= onOriginal.isEmpty() && !!userEdit.newText.trim();
 		this.original.applyEdits(offsetEditToEditOperations(onOriginal, this.original));
 		this._edit = edit;
 	}
@@ -603,7 +639,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 
 	private _storeIn(states: Map<number, IStoredState>, version: number): void {
 		states.delete(version);
-		states.set(version, { differences: this._differences(), originalVersion: this.original.getVersionId(), isNew: this._isNew.get(), isEdited: this._isEdited });
+		states.set(version, { differences: this._differences(), originalVersion: this.original.getVersionId(), isNew: this._isNew.get(), isEdited: this._isEdited, hasOwnText: this._hasOwnText });
 		if (states.size > maxStoredStates) {
 			states.delete(states.keys().next().value!);
 		}
@@ -660,6 +696,7 @@ export class AiReviewFile extends Disposable implements IAiReviewFile {
 			return new StringReplacement(this._offsetsIn(this.original, originalRange), this.modified.getValueInRange(modifiedRange));
 		}));
 		this._originalIsStale = !hunks.length && !this._isNew.get();
+		this._hasOwnText &&= hunks.length > 0;
 		this._hunksDiffId = diffId;
 		if (this._storedStates.has(this.modified.getAlternativeVersionId())) {
 			// Now known in more detail.

@@ -6,13 +6,20 @@
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import Module, { createRequire } from 'node:module';
+import path from 'node:path';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
-loader._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
-const { detectPlatform } = require('../out/serverSetup.js');
+const vscode = {
+	version: '1.0.0',
+	env: { appRoot: path.join(import.meta.dirname, '../../..') },
+	workspace: { getConfiguration: () => ({ get: (_key: string, value: unknown) => value }) },
+};
+loader._load = (request, ...rest) => request === 'vscode' ? vscode : load(request, ...rest);
+const { detectPlatform, installCodeServer } = require('../out/serverSetup.js');
+const { bashCommand } = require('../out/ssh/bashCommand.js');
 
 /** What is found on a host where `exec` runs the commands, and how many it takes. */
 async function detect(exec: (command: string) => { stdout: string; stderr: string }, platform?: string) {
@@ -30,7 +37,7 @@ const uname = (command: string, kernel: string, machine: string) => command.repl
 
 /** A POSIX shell, after `banner`, which a login file prints. */
 const posix = (kernel: string, machine: string, banner = '') => (command: string) =>
-	({ stdout: banner + uname(command, kernel, machine).replace('$PSHOME', '').slice('echo "'.length, -1) + '\n', stderr: '' });
+	({ stdout: banner + /echo "(?<text>.*)"/.exec(uname(command, kernel, machine).replace('$PSHOME', ''))!.groups!.text + '\n', stderr: '' });
 
 test('the platform of a host, with one command where the shell allows it', async () => {
 	assert.deepStrictEqual({
@@ -55,9 +62,25 @@ test('the platform of a host, with one command where the shell allows it', async
 	});
 });
 
-for (const [shell, ...args] of [['sh'], ['bash'], ['dash'], ['zsh'], ['ksh'], ['fish'], ['busybox', 'sh']]) {
+for (const [shell, ...args] of [['sh'], ['bash'], ['dash'], ['zsh'], ['ksh'], ['fish'], ['busybox', 'sh'], ['tcsh'], ['bsd-csh']]) {
 	test(`the platform of this computer, asked with ${shell}`, { skip: process.platform !== 'linux' || !!spawnSync(shell, [...args, '-c', 'true']).error }, async () => {
 		const found = await detect(command => spawnSync(shell, [...args, '-c', command], { encoding: 'utf8' }));
-		assert.match(found, /^linux (x64|arm64) bash 1$/);
+		assert.match(found, /csh/.test(shell) ? /^linux (x64|arm64) bash 4$/ : /^linux (x64|arm64) bash 1$/);
+		const command = bashCommand('for word; do\n\techo "$(echo "$word")!"\ndone', { args: `'a b' c` });
+		assert.strictEqual(spawnSync(shell, [...args, '-c', command], { encoding: 'utf8' }).stdout, 'a b!\nc!\n');
 	});
 }
+
+test('a login file that replaces bash with another shell does not keep the server from starting', async () => {
+	const shells: (string | undefined)[] = [];
+	const { listeningOn } = await installCodeServer({
+		exec: async (command: string) => posix('Linux', 'x86_64')(command),
+		execPartial: async (command: string) => {
+			const { script, shell } = /^echo (?<script>.*) \| tr -d ' ' \| base64 -d \| (?<shell>.*)$/.exec(command)!.groups!;
+			shells.push(shell);
+			const id = /echo "(?<id>\w+): running"/.exec(Buffer.from(script.replaceAll(' ', ''), 'base64').toString())!.groups!.id;
+			return { stdout: shell === 'bash' ? `${id}: running\n${id}: start\nexitCode==0==\nlisteningOn==1234==\n${id}: end\n` : '', stderr: '' };
+		},
+	}, { extensionIds: [], envVariables: [], sendEnvVars: {}, serverVersion: 'match', useSocketPath: false, localServerDownload: 'off' }, { trace() { }, info() { } }, () => { });
+	assert.deepStrictEqual({ shells, listeningOn }, { shells: ['bash -l', 'bash'], listeningOn: 1234 });
+});

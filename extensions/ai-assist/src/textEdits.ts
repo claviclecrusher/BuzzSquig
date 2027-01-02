@@ -45,7 +45,10 @@ export function sameLinesAtStart(before: string, after: string): number {
 	return different < 0 ? 0 : different;
 }
 
-/** Removes one enclosing code fence and leading or trailing blank lines from a model answer. A fence that `original` has as well stays. */
+/**
+ * Removes one enclosing code fence and leading or trailing blank lines from a model answer. A fence that `original`
+ * has as well stays, and so do the blank lines around `original`, which models leave out.
+ */
 export function cleanOutput(value: string, original = ''): string {
 	let text = value;
 	const fenced = /^\s*```[\w+#.-]*\n(?<body>[\s\S]*?)\n?```\s*$/;
@@ -53,7 +56,11 @@ export function cleanOutput(value: string, original = ''): string {
 	if (fence?.groups && (!fenced.test(original.replace(/\r\n/g, '\n')) || fenced.test(fence.groups.body))) {
 		text = fence.groups.body;
 	}
-	return text.replace(/^\n+|\n+$/g, '');
+	text = text.replace(/^\n+|\n+$/g, '');
+	if (!text || !original.trim()) {
+		return text;
+	}
+	return original.match(/^(?:[ \t]*\r?\n)*/)![0] + text + original.slice(original.trimEnd().length).replace(/^[^\r\n]+/, '');
 }
 
 /**
@@ -256,7 +263,7 @@ export function fitCompletion(answer: string, linePrefix: string, lineSuffix: st
 		if (text.trimEnd().endsWith(end) && !opensBracket(text.trimEnd().slice(0, -end.length))) {
 			text = text.trimEnd().slice(0, -end.length);
 		}
-	} else if (nextLine.trim().length > 2) {
+	} else if (nextLine.trim().length > 2 || /^\s*[)\]}]/.test(nextLine)) {
 		// … or to go on with what follows the cursor.
 		const lines = text.split('\n');
 		// Brackets alone are in many places: only those at the same depth are the ones that follow.

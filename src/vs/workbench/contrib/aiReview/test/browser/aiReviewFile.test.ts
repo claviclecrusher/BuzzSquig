@@ -34,7 +34,7 @@ suite('AiReviewFile', () => {
 				return { identical: !result.changes.length, quitEarly: result.hitTimeout, changes: result.changes, moves: result.moves };
 			}
 		};
-		const file = store.add(new AiReviewFile(originalModel, modifiedModel, isNew, 'AI', worker));
+		const file = store.add(new AiReviewFile(originalModel, modifiedModel, isNew, 'AI', undefined, worker));
 		return { file, model: modifiedModel };
 	}
 

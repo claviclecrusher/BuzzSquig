@@ -400,6 +400,17 @@ button.pending-file {
 	color: var(--vscode-gitDecoration-deletedResourceForeground);
 }
 
+.command-changes {
+	margin-top: 4px;
+	max-height: 200px;
+	overflow-y: auto;
+}
+
+.command-changes .pending-file {
+	padding: 2px 6px 2px 0;
+	width: 100%;
+}
+
 /* --- background commands: a list like that of the files --- */
 
 .background .pending-files {

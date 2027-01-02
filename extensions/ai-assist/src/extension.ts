@@ -9,6 +9,7 @@ import { setApiKey } from './apiKey';
 import { BackgroundCommands } from './background';
 import { ChatView } from './chatView';
 import { generateCommitMessage } from './commitMessage';
+import { CommandWatcher } from './commandChanges';
 import { Completion } from './completion';
 import { FixWithAi } from './fixWithAi';
 import { inlineEdit, selectModel } from './inlineEdit';
@@ -59,7 +60,8 @@ function start(context: vscode.ExtensionContext): void {
 	});
 	const projects = new Projects(() => symbols.currentFiles());
 	symbols.findProjects = files => projects.take(files);
-	const tools: WorkspaceTools = new WorkspaceTools(pending, marks, background, (query, within, scope) => symbols.find(query, within, scope), projects);
+	const watcher = new CommandWatcher(pending, uri => tools.display(uri));
+	const tools: WorkspaceTools = new WorkspaceTools(pending, marks, background, (query, within, scope) => symbols.find(query, within, scope), projects, watcher);
 	const chat = new ChatView(context, settings, tools, pending, marks, background, symbols, projects);
 
 	const summarizer = new Summarizer(settings, symbols, projects);
@@ -70,7 +72,7 @@ function start(context: vscode.ExtensionContext): void {
 	const keys = new KeysPanel(context, settings, () => chat.refresh());
 
 	context.subscriptions.push(
-		pending, marks, background, projects, symbols, summarizer, chat, completion, ruleChecker, mergeAssist, keys,
+		pending, marks, background, watcher, projects, symbols, summarizer, chat, completion, ruleChecker, mergeAssist, keys,
 		vscode.languages.registerCodeActionsProvider({ pattern: '**' }, new FixWithAi(), FixWithAi.metadata),
 		vscode.window.registerWebviewViewProvider(ChatView.viewId, chat, { webviewOptions: { retainContextWhenHidden: true } }),
 		vscode.commands.registerCommand('aiAssist.openChat', () => chat.show()),

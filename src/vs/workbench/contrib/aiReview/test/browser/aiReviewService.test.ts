@@ -9,6 +9,7 @@ import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { derived, waitForState } from '../../../../../base/common/observable.js';
+import { isWindows } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -582,6 +583,108 @@ suite('AiReviewService', () => {
 			{ rejected: false, questions: 2, exists: true },
 			{ questions: 3, exists: false },
 		]);
+	});
+
+	test('what the user wrote inside of the changes is rejected only after a question', async () => {
+		const { inWindow, instantiationService } = setup();
+		const fileService = instantiationService.get(IFileService);
+		await fileService.writeFile(uri, VSBuffer.fromString(text));
+		let questions = 0;
+		let answer = false;
+		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
+			override async confirm() {
+				questions++;
+				return { confirmed: answer };
+			}
+		});
+		const outcome: object[] = [];
+		const write = (service: AiReviewService, line: number, own: string) => {
+			service.getFile(uri)!.modified.pushEditOperations(null, [{ range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 }, text: own }], () => null);
+			return instantiationService.get(ITextFileService).save(uri);
+		};
+		const note = (service: AiReviewService) => outcome.push({ questions, waiting: service.getFile(uri)?.hunks.get().length ?? 0 });
+		await inWindow(async service => {
+			// Text outside of the changes stays, so there is nothing to ask.
+			await edit(service, 2, 'two', 'TWO');
+			await write(service, 1, 'outside ');
+			await service.rejectFile(uri);
+			note(service);
+
+			await edit(service, 2, 'two', 'TWO');
+			await write(service, 2, 'mine ');
+			await edit(service, 4, 'four', 'FOUR');
+			await service.rejectFile(uri);
+			note(service);
+		});
+		// Also after a restart.
+		await inWindow(async service => {
+			await service.rejectAll();
+			note(service);
+			answer = true;
+			await service.rejectAll();
+			note(service);
+		});
+		assert.deepStrictEqual(outcome, [
+			{ questions: 0, waiting: 0 },
+			{ questions: 1, waiting: 2 },
+			{ questions: 2, waiting: 2 },
+			{ questions: 3, waiting: 0 },
+		]);
+	});
+
+	test('what a command changed, created and deleted waits for review', async () => {
+		const { inWindow, instantiationService, files } = setup();
+		const fileService = instantiationService.get(IFileService);
+		const [changed, pending, created, deleted, empty, back] = ['changed', 'pending', 'created', 'deleted', 'empty', 'back'].map(name => uri.with({ path: `/${name}.txt` }));
+		const write = (file: URI, content: string) => fileService.writeFile(file, VSBuffer.fromString(content));
+		const read = async (file: URI) => await fileService.exists(file) ? (await fileService.readFile(file)).value.toString() : undefined;
+		const all = [changed, pending, created, deleted, empty, back];
+		const summary = (service: AiReviewService) => service.summary().map(({ uri, isNew, isDeleted, hunks, linesAdded, linesRemoved }) => [uri.path, isNew ? 'new' : isDeleted ? 'deleted' : 'changed', hunks, `+${linesAdded}`, `-${linesRemoved}`].join(' ')).sort();
+		// The line breaks that are not those of the system.
+		const deletedText = text.replaceAll('\n', isWindows ? '\n' : '\r\n');
+		await Promise.all([changed, pending, back].map(file => write(file, text)));
+		await write(deleted, deletedText);
+		await write(empty, '');
+
+		const waiting = await inWindow(async service => {
+			await service.applyEdit(pending, { range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 4 }, oldText: 'one', newText: 'ONE', by: 'AI', reason: 'loud' });
+			const before = await Promise.all(all.map(file => service.snapshot(file)));
+			await write(changed, text.replace('two', 'TWO'));
+			await write(pending, text.replace('one', 'ONE').replace('five', 'FIVE'));
+			await write(created, 'new\n');
+			await Promise.all([deleted, empty, back].map(file => fileService.del(file)));
+			for (const [index, file] of all.entries()) {
+				await service.adoptChange(file, before[index], 'AI', 'ran it');
+			}
+			await write(back, text.replace('three', 'THREE'));
+			await timeout(50);
+			return { summary: summary(service), reasons: service.getFile(pending)!.getReasons().map(({ startLine, text }) => `${startLine} ${text}`) };
+		});
+		const next = await inWindow(async service => {
+			const restored = summary(service);
+			const snapshot = await service.snapshot(deleted);
+			files.isReadonly = false;
+			await service.rejectAll();
+			const rejected = await Promise.all(all.map(read));
+			await service.restore(deleted, snapshot);
+			const again = summary(service);
+			const isThere = await read(deleted);
+			await service.acceptAll();
+			return { restored, rejected, again, isThere, accepted: [summary(service), await read(deleted)] };
+		});
+		assert.deepStrictEqual({ waiting, next }, {
+			waiting: {
+				summary: ['/back.txt changed 1 +1 -1', '/changed.txt changed 1 +1 -1', '/created.txt new 1 +1 -0', '/deleted.txt deleted 1 +0 -5', '/empty.txt deleted 0 +0 -0', '/pending.txt changed 2 +2 -2'],
+				reasons: ['1 loud', '5 ran it'],
+			},
+			next: {
+				restored: waiting.summary,
+				rejected: [text, text, undefined, deletedText, '', text],
+				again: ['/deleted.txt deleted 1 +0 -5'],
+				isThere: undefined,
+				accepted: [[], undefined],
+			},
+		});
 	});
 
 	test('changes in a notebook from before the AI only read those are left in it', async () => {

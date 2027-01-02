@@ -233,7 +233,8 @@ export class AiReviewController extends Disposable implements IEditorContributio
 		if (!inDiffEditor) {
 			const decorations: IModelDeltaDecoration[] = [];
 			for (const hunk of hunks) {
-				const range = hunk.modified.toInclusiveRange();
+				// The one line of an empty text is not new.
+				const range = file.isDeleted ? undefined : hunk.modified.toInclusiveRange();
 				if (range) {
 					decorations.push({ range, options: lineAddDecoration });
 					decorations.push({ range, options: isNew || hunk.original.isEmpty ? addedRuler : modifiedRuler });

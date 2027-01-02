@@ -51,6 +51,8 @@ const riskyUses: readonly RegExp[] = [
 	/\bfind\b.*\s-delete\b/,
 	/\b(?:npm|pnpm|yarn|cargo|gem|poetry|uv|vsce)\b.*\s(?:publish|unpublish)\b/,
 	/\b(?:docker|podman)\b.*\s(?:prune|kill|push|down|rmi)\b/,
+	/\b(?:docker|podman)(?:-compose)?(?:\s+(?:compose|container|-\S+(?:[ =]\S+\.ya?ml)?))*\s+(?:stop|restart)(?:\s|$)/,
+	/\b(?:hadoop|hdfs)\b.*\s-rmr?\b/,
 	/\bkubectl\b.*\s(?:delete|apply|drain)\b/,
 	/\bterraform\b.*\s(?:apply|destroy)\b/,
 	// Sends files or data
@@ -87,6 +89,7 @@ const riskyUses: readonly RegExp[] = [
 	/\btmux\b.*\s(?:respawn-(?:pane|window)\b.*\s-\w*k|send(?:-keys)?\b.*\s(?:C-|\^)[cdz\\])/i,
 	/\bscreen\b.*\s-X\s+(?:quit|kill)\b/,
 	/\bfuser\b.*\s-\w*k/,
+	/\bray\s+stop\b|\bscontrol\s+(?:requeue(?:hold)?|suspend)\b/,
 	/\b(?:conda|mamba|micromamba)\b.*\s(?:env\s+remove\b|remove\b.*\s--all\b)/,
 	/\bwandb\b.*\s(?:sync|delete|artifact\s+put)\b/,
 	/\b(?:hf|huggingface-cli)\b.*\s(?:upload|upload-large-folder|delete)\b/,

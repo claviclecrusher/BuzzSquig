@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as crypto from 'crypto';
-import { promises as fs } from 'fs';
+import { promises as fs, Stats } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -111,6 +111,14 @@ interface State {
 	readonly preview: string;
 }
 
+/** A file as it was on disk, without an object when there was none. */
+interface RawFile {
+	readonly path: string;
+	readonly oid?: string;
+	readonly isLink?: boolean;
+	readonly permissions?: number;
+}
+
 interface Undo {
 	readonly before: string;
 	readonly after: string;
@@ -121,12 +129,13 @@ interface Undo {
 	/** The entries that the index had for `paths`. */
 	readonly index: string;
 	/** Files as they were in the middle of a merge, where markers are in them, as blobs of their bytes, or of the target of a link. */
-	readonly raw?: readonly { readonly path: string; readonly oid?: string; readonly isLink?: boolean; readonly permissions?: number }[];
+	readonly raw?: readonly RawFile[];
 	/** Files with which git remembers the merge. */
 	readonly mergeState?: readonly { readonly name: string; readonly text: string }[];
 }
 
-const nullOid = '0'.repeat(40);
+/** What git takes for no object: as long as the other names, which are longer in a repository with SHA-256. */
+const nullOid = (like: string) => '0'.repeat(like.length);
 const maxTextSize = 5_000_000;
 /** Largest untracked file that the AI can look at. */
 const maxUntrackedSize = 500_000;
@@ -140,8 +149,13 @@ const isRegular = (blob: Blob) => blob.mode.startsWith('100');
 const splitZero = (output: Buffer) => output.toString('utf8').split('\0').filter(part => part);
 const linesOf = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
+/** Whether it cannot be merged line by line. */
+function isBinary(content: Buffer): boolean {
+	return content.length > maxTextSize || content.includes(0) || content.subarray(0, 40).toString('latin1').startsWith('version https://git-lfs');
+}
+
 function textOf(content: Buffer): string | undefined {
-	if (content.length > maxTextSize || content.includes(0) || content.subarray(0, 40).toString('latin1').startsWith('version https://git-lfs')) {
+	if (isBinary(content)) {
 		return undefined;
 	}
 	const text = content.toString('utf8');
@@ -296,6 +310,7 @@ export class RemoteMerge {
 			stages.set(file, blobs);
 		}
 		const markerSizes = await this.markerSizes([...stages.keys()]);
+		const kinds = await this.attributes('merge', [...stages.keys()]);
 		const entries = await inParallel([...stages], async ([file, blobs]): Promise<Entry> => {
 			const [mine, remote] = isSwapped ? [blobs[3], blobs[2]] : [blobs[2], blobs[3]];
 			const entry: Entry = { path: file, removes: [], mine, remote };
@@ -303,6 +318,10 @@ export class RemoteMerge {
 				return entry;
 			}
 			const text = await fs.readFile(path.join(this.root, file)).then(textOf, () => undefined);
+			if (['unset', 'binary'].includes(kinds.get(file)!) && text === textOf(await this.blob(blobs[2]!.oid))) {
+				// Git writes no markers into such a file, so that it looks as if it was solved.
+				return entry;
+			}
 			const parts = text === undefined ? undefined : parseConflicts(text, markerSizes.get(file) ?? 7);
 			return parts ? { ...entry, parts: isSwapped ? swapSides(parts) : parts, mode: mine.mode } : entry;
 		});
@@ -319,11 +338,13 @@ export class RemoteMerge {
 
 	/** How long the conflict markers are that git wrote into the files for which the attributes say that. */
 	private async markerSizes(files: readonly string[]): Promise<ReadonlyMap<string, number>> {
-		const fields = (await this.git(['check-attr', '-z', '--stdin', 'conflict-marker-size'], { input: files.map(file => `${file}\0`).join('') })).toString('utf8').split('\0');
-		return new Map(files.flatMap((file, index): [string, number][] => {
-			const size = parseInt(fields[3 * index + 2], 10);
-			return size > 0 ? [[file, size]] : [];
-		}));
+		return new Map([...await this.attributes('conflict-marker-size', files)].map(([file, value]): [string, number] => [file, parseInt(value, 10)]).filter(([, size]) => size > 0));
+	}
+
+	/** What `.gitattributes` says about the files for the attribute `name`. */
+	private async attributes(name: string, files: readonly string[]): Promise<ReadonlyMap<string, string>> {
+		const fields = (await this.git(['check-attr', '-z', '--stdin', name], { input: files.map(file => `${file}\0`).join('') })).toString('utf8').split('\0');
+		return new Map(files.map((file, index) => [file, fields[3 * index + 2]]));
 	}
 
 	/**
@@ -337,13 +358,17 @@ export class RemoteMerge {
 		if (incoming.some(({ before, after, from, to }) => before && after && from !== to && byPath.has(to) && byOrigin.has(from) && byOrigin.get(from) !== byPath.get(to))) {
 			return undefined;
 		}
+		const kinds = await this.attributes('merge', incoming.map(({ to }) => to));
+		const drivers = new Set(splitZero(await this.git(['config', '-z', '--name-only', '--get-regexp', '^merge\\..*\\.driver$'], { codes: [0, 1] })).map(name => name.slice('merge.'.length, -'.driver'.length)));
+		/** Whether lines of both sides together would break it, such as a file that a program writes, or git has a command of its own for it. */
+		const isWhole = (file: string) => ['unset', 'binary'].includes(kinds.get(file)!) || drivers.has(kinds.get(file)!);
 		const entries = (await inParallel(incoming, async ({ before, after, from, to }): Promise<Entry | undefined> => {
 			const own = before ? byOrigin.get(from) : byPath.get(to);
 			if (!own) {
 				// It is at its old place here, or, when it is new there, not here at all.
 				const inTheWay = after && to !== from ? byPath.get(to) : undefined;
 				return inTheWay
-					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!)
+					? this.mergeFile(to, from !== to && before ? [from] : [], undefined, inTheWay.after!, after!, isWhole(to), kinds.get(to) === 'union')
 					: { path: to, removes: from !== to && before ? [from] : [], mine: before, remote: after, merged: { blob: after, isMixed: false } };
 			}
 			if (isSame(own.after, after) && (!after || own.to === to)) {
@@ -356,13 +381,13 @@ export class RemoteMerge {
 					: { path: to, removes: [], remote: after };
 			}
 			const target = own.to !== from ? own.to : to;
-			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after);
+			return this.mergeFile(target, [from, own.to, to].filter(file => file !== target && (file !== to || own.to !== to)), before, own.after, after, isWhole(to), kinds.get(to) === 'union');
 		})).filter(entry => !!entry);
 		const paths = entries.flatMap(({ path: file, removes }) => [file, ...removes]);
 		return withRenames && new Set(paths).size < paths.length ? undefined : entries;
 	}
 
-	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob): Promise<Entry> {
+	private async mergeFile(file: string, removes: readonly string[], base: Blob | undefined, mine: Blob, remote: Blob, isWhole: boolean, isUnion: boolean): Promise<Entry> {
 		const entry = { path: file, removes: [...new Set(removes)], mine, remote };
 		const mode = base && mine.mode === base.mode ? remote.mode : mine.mode;
 		if (mine.oid === remote.oid) {
@@ -375,27 +400,28 @@ export class RemoteMerge {
 			return { ...entry, merged: { blob: { mode, oid: base.oid === mine.oid ? remote.oid : mine.oid }, isMixed: true } };
 		}
 		const contents = await Promise.all([mine, base, remote].map(async blob => blob ? this.blob(blob.oid) : Buffer.alloc(0)));
-		if (contents.some(content => textOf(content) === undefined)) {
+		if (isWhole || contents.some(isBinary)) {
 			return entry;
 		}
-		const text = await this.mergeTexts(contents);
-		const parts = parseConflicts(text, markerSize);
-		if (!parts) {
-			return entry;
-		}
-		return parts.every(part => isText(part))
-			? { ...entry, merged: { blob: { mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }, isMixed: true } }
-			: { ...entry, parts, mode };
+		const { parts, oid } = await this.mergeTexts(contents, isUnion);
+		return oid ? { ...entry, merged: { blob: { mode, oid }, isMixed: true } } : parts ? { ...entry, parts, mode } : entry;
 	}
 
-	/** Merges `[mine, base, remote]`, with markers of `markerSize` where that is not possible. */
-	private async mergeTexts(contents: readonly Buffer[]): Promise<string> {
+	/** Merges `[mine, base, remote]`. Gives the blob when that is possible, or with `isUnion` takes the lines of both sides where it is not, else the parts if the text can be shown. */
+	private async mergeTexts(contents: readonly Buffer[], isUnion: boolean): Promise<{ readonly oid?: string; readonly parts?: MergePart[] }> {
+		// Other encodings, such as EUC-KR, can be merged but not shown.
+		const encoding = contents.some(content => textOf(content) === undefined) ? 'latin1' : 'utf8';
 		const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'nazar-merge-'));
 		try {
 			const files = ['mine', 'base', 'remote'].map(name => path.join(folder, name));
 			await Promise.all(files.map((file, index) => fs.writeFile(file, contents[index], { mode: 0o600 })));
 			// The exit code is the number of conflicts, at most 127.
-			return (await this.git(['merge-file', '-p', '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString('utf8');
+			const merged = (await this.git(['merge-file', '-p', isUnion ? '--union' : '--diff3', `--marker-size=${markerSize}`, ...files], { codes: Array.from({ length: 128 }, (_, code) => code) })).toString(encoding);
+			const parts = parseConflicts(merged, markerSize);
+			if (parts?.every(part => isText(part))) {
+				return { oid: await this.write(Buffer.from(parts.map(part => isText(part) ? part.text : '').join(''), encoding)) };
+			}
+			return encoding === 'utf8' ? { parts } : {};
 		} finally {
 			await fs.rm(folder, { recursive: true, force: true });
 		}
@@ -518,10 +544,10 @@ export class RemoteMerge {
 			await this.checkout(result, fileChanges);
 			await this.git(['update-ref', '-m', `merge ${session.upstream}`, 'HEAD', commit, head]);
 		} catch (error) {
-			await this.checkout(mine, await this.changes(result, mine, false)).catch(() => undefined);
+			const isBack = await this.changes(result, mine, false).then(changes => this.checkout(mine, changes)).then(() => true, () => false);
 			await this.setIndex(paths, undo.index).catch(() => undefined);
 			await this.dropUndo();
-			throw error;
+			throw isBack ? error : notPutBack(error, mine);
 		}
 		await this.git(['update-ref', 'ORIG_HEAD', head]).catch(() => undefined);
 		await this.refreshIndex();
@@ -572,13 +598,8 @@ export class RemoteMerge {
 			return undefined;
 		}
 		const contents = await Promise.all([merged, edited, committed].map(({ oid }) => this.blob(oid)));
-		if (contents.some(content => textOf(content) === undefined)) {
-			return undefined;
-		}
-		const parts = parseConflicts(await this.mergeTexts(contents), markerSize);
-		return parts?.every(part => isText(part))
-			? { mode: committed.mode, oid: await this.write(parts.map(part => isText(part) ? part.text : '').join('')) }
-			: undefined;
+		const { oid } = contents.some(isBinary) ? {} : await this.mergeTexts(contents, false);
+		return oid ? { mode: committed.mode, oid } : undefined;
 	}
 
 	private async applyWithin(state: State, results: ReadonlyMap<string, MergeResult>): Promise<MergeOutcome> {
@@ -611,28 +632,46 @@ export class RemoteMerge {
 		// Of the other files only those without uncommitted edits go into the commit.
 		const added = (await inParallel(paths, async file => entries.some(entry => entry.path === file)
 			|| index.includes(`\t${file}\0`) && (await this.git(['diff', '--name-only', '--', `:(literal)${file}`])).length === 0 ? [`:(literal)${file}`] : [])).flat();
-		for (const content of contents) {
-			const file = path.join(this.root, content.file);
-			if (!content.isSide) {
-				if (content.after && !content.before?.equals(content.after)) {
-					await fs.writeFile(file, content.after);
+		const changed = new Set<string>();
+		try {
+			for (const content of contents) {
+				const file = path.join(this.root, content.file);
+				if (!content.isSide) {
+					if (content.after && !content.before?.equals(content.after)) {
+						changed.add(content.file);
+						await fs.writeFile(file, content.after);
+					}
+					continue;
 				}
-			} else if (content.blob) {
-				await this.setIndex([content.file], `${content.blob.mode} ${content.blob.oid} 0\t${content.file}\0`);
-				await this.git(['checkout-index', '-f', '-z', '--stdin'], { input: `${content.file}\0` });
-			} else {
-				await fs.rm(file, { force: true });
+				changed.add(content.file);
+				if (content.blob) {
+					await this.setIndex([content.file], `${content.blob.mode} ${content.blob.oid} 0\t${content.file}\0`);
+					await this.git(['checkout-index', '-f', '-z', '--stdin'], { input: `${content.file}\0` });
+				} else {
+					await fs.rm(file, { force: true });
+				}
 			}
+			await this.git(['add', '-A', '--', ...added]);
+			if (session.kind === 'stash') {
+				// The edits were not committed before either.
+				await this.git(['reset', '-q', '--', ...added], { codes: [0, 1] });
+			}
+		} catch (error) {
+			// Most often the disk is full, and a file can be cut off. What is larger now makes room for the others.
+			let left: readonly RawFile[] = raw.filter(({ path: file }) => changed.has(file));
+			for (let round = 0; round < 2 && left.length; round++) {
+				left = (await inParallel(left, file => this.putBack(file).then(() => [], () => [file]))).flat();
+			}
+			await this.setIndex(paths, index).catch(() => undefined);
+			await this.dropUndo();
+			throw left.length ? notPutBack(error, mine) : error;
 		}
-		await this.git(['add', '-A', '--', ...added]);
 		let commitError: string | undefined;
-		if (session.kind === 'stash') {
-			// The edits were not committed before either.
-			await this.git(['reset', '-q', '--', ...added], { codes: [0, 1] });
-		} else if (session.kind === 'merge') {
+		if (session.kind === 'merge') {
 			await this.git(['commit', '--no-edit', '-q'], { env: { GIT_EDITOR: 'true' } }).catch(error => commitError = error.stderr || error.message);
 		}
-		await saveUndo();
+		// The files are merged, also if there is no room left to remember how to undo it.
+		await saveUndo().catch(() => this.dropUndo());
 		const after = await this.commit('HEAD');
 		return { commit: after === head ? undefined : after, included: [], commitError };
 	}
@@ -671,6 +710,26 @@ export class RemoteMerge {
 		}
 	}
 
+	private async putBack({ path: relative, oid, isLink, permissions }: RawFile): Promise<void> {
+		const file = path.join(this.root, relative);
+		// What is written to a link goes into the file to which it leads.
+		if (!oid || isLink || await fs.lstat(file).then(stat => stat.isSymbolicLink(), () => false)) {
+			await fs.rm(file, { force: true });
+		}
+		if (!oid) {
+			return;
+		}
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		if (isLink) {
+			await fs.symlink((await this.blob(oid)).toString('utf8'), file);
+			return;
+		}
+		await fs.writeFile(file, await this.blob(oid));
+		if (permissions !== undefined) {
+			await fs.chmod(file, permissions);
+		}
+	}
+
 	/** Makes the branch and the files what they were before the last merge. Later edits in other files stay. */
 	async undo(): Promise<void> {
 		const undo = await this.readUndo();
@@ -686,28 +745,21 @@ export class RemoteMerge {
 			}
 		}
 		if (undo.raw) {
-			for (const { path: relative, oid, isLink, permissions } of undo.raw) {
-				const file = path.join(this.root, relative);
-				// What is written to a link goes into the file to which it leads.
-				if (!oid || isLink || await fs.lstat(file).then(stat => stat.isSymbolicLink(), () => false)) {
-					await fs.rm(file, { force: true });
+			try {
+				for (const file of undo.raw) {
+					await this.putBack(file);
 				}
-				if (oid) {
-					await fs.mkdir(path.dirname(file), { recursive: true });
-					if (isLink) {
-						await fs.symlink((await this.blob(oid)).toString('utf8'), file);
-					} else {
-						await fs.writeFile(file, await this.blob(oid));
-						if (permissions !== undefined) {
-							await fs.chmod(file, permissions);
-						}
-					}
-				}
+			} catch (error) {
+				throw notPutBack(error, undo.mine);
 			}
 		} else {
 			const changes = await this.changes(undo.result, undo.mine, false);
 			await this.checkPlaces(new Map(changes.map(({ to, after }) => [to, after])));
-			await this.checkout(undo.mine, changes);
+			try {
+				await this.checkout(undo.mine, changes);
+			} catch (error) {
+				throw notPutBack(error, undo.mine);
+			}
 		}
 		await this.git(['update-ref', '-m', 'undo merge', 'HEAD', undo.before, undo.after]);
 		await this.setIndex(undo.paths, undo.index);
@@ -784,7 +836,7 @@ export class RemoteMerge {
 	 * files of `updates`. Git would remove it without a word. `added` are paths at which no file is known.
 	 */
 	private async checkPlaces(updates: ReadonlyMap<string, Blob | undefined>, added: readonly string[] = []): Promise<void> {
-		const stat = (file: string) => fs.lstat(path.join(this.root, file)).catch(() => undefined);
+		const stat = (file: string) => this.stat(file);
 		const isGone = (file: string) => updates.has(file) && !updates.get(file);
 		const firstLeft = async (folder: string): Promise<string | undefined> => {
 			for (const entry of await fs.readdir(path.join(this.root, folder), { withFileTypes: true })) {
@@ -816,6 +868,16 @@ export class RemoteMerge {
 		}
 	}
 
+	/** What is on disk at a path of the project. What is behind a link to a folder is not in the project, as for git. */
+	private async stat(file: string): Promise<Stats | undefined> {
+		for (let folder = path.dirname(file); folder !== '.'; folder = path.dirname(folder)) {
+			if ((await fs.lstat(path.join(this.root, folder)).catch(() => undefined))?.isSymbolicLink()) {
+				return undefined;
+			}
+		}
+		return fs.lstat(path.join(this.root, file)).catch(() => undefined);
+	}
+
 	private async withIndex<T>(run: (env: Record<string, string>, file: string) => Promise<T>): Promise<T> {
 		const folder = await fs.mkdtemp(path.join(this.gitDir, 'nazar-merge-'));
 		try {
@@ -842,8 +904,16 @@ export class RemoteMerge {
 				await this.git(['update-index', '--no-assume-unchanged', '-z', '--stdin'], { env, input: overlooked.map(({ file }) => `${file}\0`).join('') });
 				await this.git(['update-index', '--no-skip-worktree', '-z', '--stdin'], { env, input: overlooked.map(({ file }) => `${file}\0`).join('') });
 			}
+			// The commit that a submodule is at here counts only once it is staged, as for git: it stays there when the remote has another one.
+			const submodules = splitZero(await this.git(['ls-files', '-s', '-z'], { env })).filter(line => /^160000 \w+ 0\t/.test(line));
 			await this.git(['add', '-u'], { env });
-			const extra = (await inParallel(others, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() || stat.isSymbolicLink(), () => false) ? [other] : [])).flat();
+			if (submodules.length) {
+				await this.git(['update-index', '-z', '--index-info'], { env, input: submodules.map(line => `${line}\0`).join('') });
+			}
+			const extra = (await inParallel(others, async other => {
+				const stat = await this.stat(other);
+				return stat?.isFile() || stat?.isSymbolicLink() ? [other] : [];
+			})).flat();
 			if (withUntracked) {
 				const untracked = splitZero(await this.git(['ls-files', '--others', '--exclude-standard', '-z'])).slice(0, maxUntrackedFiles);
 				extra.push(...(await inParallel(untracked, async other => await fs.lstat(path.join(this.root, other)).then(stat => stat.isFile() && stat.size <= maxUntrackedSize, () => false) ? [other] : [])).flat());
@@ -859,7 +929,7 @@ export class RemoteMerge {
 		return this.withIndex(async env => {
 			await this.git(['read-tree', tree], { env });
 			// First what goes away: a folder can take the place of a file.
-			const lines = [...updates].sort(([, a], [, b]) => Number(!!a) - Number(!!b)).map(([file, blob]) => blob ? `${blob.mode} ${blob.oid} 0\t${file}\0` : `0 ${nullOid}\t${file}\0`);
+			const lines = [...updates].sort(([, a], [, b]) => Number(!!a) - Number(!!b)).map(([file, blob]) => blob ? `${blob.mode} ${blob.oid} 0\t${file}\0` : `0 ${nullOid(tree)}\t${file}\0`);
 			if (lines.length) {
 				await this.git(['update-index', '-z', '--index-info'], { env, input: lines.join('') });
 			}
@@ -903,7 +973,8 @@ export class RemoteMerge {
 	private async setIndex(paths: readonly string[], entries: string): Promise<void> {
 		if (paths.length) {
 			const overlooked = [...await this.overlooked(paths, true), ...await this.overlooked(paths, false)];
-			await this.git(['update-index', '-z', '--index-info'], { input: paths.map(file => `0 ${nullOid}\t${file}\0`).join('') + entries });
+			const none = nullOid(await this.commit('HEAD'));
+			await this.git(['update-index', '-z', '--index-info'], { input: paths.map(file => `0 ${none}\t${file}\0`).join('') + entries });
 			for (const flag of ['--assume-unchanged', '--skip-worktree']) {
 				const files = overlooked.filter(({ file, flags }) => flags.includes(flag) && entries.includes(`\t${file}\0`));
 				if (files.length) {
@@ -939,6 +1010,11 @@ export class RemoteMerge {
 			});
 		}
 	}
+}
+
+/** For files that stay changed after a merge that failed. `tree` has them as they were. */
+function notPutBack(error: Error, tree: string): Error {
+	return new Error(`${error.message.trim()}\nSome files could not be put back. Their text is not lost: once there is room on the disk, run "git restore --source=${tree} -- ." in the repository.`);
 }
 
 /** `text` with Windows line ends when `like` has only those. */

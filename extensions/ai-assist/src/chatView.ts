@@ -18,7 +18,7 @@ import { Marks } from './marks';
 import { agentLoop, ChatImage, ChatTurn, describeProblem, friendly, ImageType, imageTypes, isCancellation, ToolInput, ToolOutcome } from './model';
 import { isRiskyCommand, Mode, toMode } from './modes';
 import { isNotebook } from './notebooks';
-import { PendingEdits } from './pendingEdits';
+import { PendingEdits, ReviewSnapshot } from './pendingEdits';
 import { choosePlace, runsOnServer } from './place';
 import { Projects, Said, Scope } from './projects';
 import { chatPrompt } from './prompts';
@@ -273,6 +273,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			uri: file.uri.toString(),
 			path: this.tools.display(file.uri),
 			isNew: file.isNew,
+			isDeleted: file.isDeleted,
 			linesAdded: file.linesAdded,
 			linesRemoved: file.linesRemoved,
 		}));
@@ -528,6 +529,9 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 				const file = this.pending.list().find(file => file.uri.toString() === message.uri);
 				if (file && message.action === 'open') {
 					await this.pending.reveal(file.uri, false);
+				} else if (message.action === 'open') {
+					// It was decided since.
+					await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(message.uri));
 				} else if (file) {
 					await this.pending.decideFile(message.action === 'accept' ? 'aiReview.acceptFile' : 'aiReview.rejectFile', file.uri);
 				}
@@ -946,6 +950,14 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			log: run.log,
 			token: run.source.token,
 			willChange: uri => this.keepSnapshot(run, uri),
+			didChange: async (uri, before) => {
+				await this.keepSnapshot(run, uri, before);
+			},
+			onChanges: ({ files, notes }) => {
+				step.changes = files.map(({ uri, kind }) => ({ uri: uri.toString(), path: this.tools.display(uri), kind }));
+				step.notes = notes;
+				update();
+			},
 			approve: async ({ kind, command, folder, node, reason, text }) => {
 				step.command = command;
 				step.kind = kind;
@@ -999,12 +1011,12 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 	 * Keeps `uri` as it is before the first change that comes from the current user message. Returns how to
 	 * forget it when the change was not made: going back would take away what the user does in the file.
 	 */
-	private async keepSnapshot(run: Run, uri: vscode.Uri): Promise<() => Promise<void>> {
+	private async keepSnapshot(run: Run, uri: vscode.Uri, before?: ReviewSnapshot): Promise<() => Promise<void>> {
 		const { messageId, snapshots } = run;
 		if (!messageId || snapshots.some(snapshot => snapshot.uri === uri.toString())) {
 			return async () => { };
 		}
-		const snapshot: FileSnapshot = { uri: uri.toString(), state: await this.pending.snapshot(uri) };
+		const snapshot: FileSnapshot = { uri: uri.toString(), state: before ?? await this.pending.snapshot(uri) };
 		snapshots.push(snapshot);
 		await this.store.saveCheckpoint(run.chat, messageId, snapshots);
 		return async () => {
@@ -1133,7 +1145,7 @@ export class ChatView implements vscode.WebviewViewProvider, vscode.Disposable {
 			const picked = await vscode.window.showWarningMessage(vscode.l10n.t("Go back to before this message?"), {
 				modal: true,
 				detail: names.length
-					? vscode.l10n.t("These files become what they were before it. Changes you made in them since are lost, too:\n{0}\n\nWhat commands did is not undone. The message returns to the input box.", names.slice(0, 15).join('\n') + (names.length > 15 ? '\n…' : ''))
+					? vscode.l10n.t("These files become what they were before it. Changes you made in them since are lost, too:\n{0}\n\nFiles that commands created stay, and what they did elsewhere is not undone. The message returns to the input box.", names.slice(0, 15).join('\n') + (names.length > 15 ? '\n…' : ''))
 					: vscode.l10n.t("The assistant changed no files since. The message returns to the input box."),
 			}, go);
 			if (picked !== go || this.running || this.history[index] !== message) {

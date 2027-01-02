@@ -50,6 +50,8 @@ export interface IAiReviewFile {
 	readonly hunks: IObservable<readonly DetailedLineRangeMapping[]>;
 	/** The AI created the file and that was not decided yet. Rejecting deletes it. */
 	readonly isNew: IObservable<boolean>;
+	/** A command of the AI deleted the file and that was not decided yet. `modified` is an empty text with an address of its own. Rejecting creates the file again. */
+	readonly isDeleted: boolean;
 	/** Whether anything waits for review. */
 	readonly pending: IObservable<boolean>;
 	/** Who made the last change, for example `AI (claude-opus-5-6)`. */
@@ -88,7 +90,7 @@ export type AiReviewEditResult =
 export interface IAiReviewSnapshot {
 	/** Undefined when the file did not exist. */
 	readonly text: string | undefined;
-	/** The file without the changes that waited for review, when there were any. */
+	/** The file without the changes that waited for review, when there were any. Without `text` its deletion waited. */
 	readonly original: string | undefined;
 	readonly isNew: boolean;
 	/** Somebody other than the AI changed the new file as well. */
@@ -101,6 +103,7 @@ export interface IAiReviewSnapshot {
 export interface IAiReviewFileSummary {
 	readonly uri: UriComponents;
 	readonly isNew: boolean;
+	readonly isDeleted: boolean;
 	readonly by: string;
 	readonly hunks: number;
 	readonly linesAdded: number;
@@ -123,11 +126,17 @@ export interface IAiReviewService {
 
 	readonly onDidAccept: Event<IAiReviewAccepted>;
 
-	/** The changes of `uri`, also when all of them were decided. */
+	/** The changes of `uri`, also when all of them were decided. For a deleted file `uri` can be the address of its empty text, too. */
 	getFile(uri: URI, reader?: IReader): IAiReviewFile | undefined;
 
 	applyEdit(uri: URI, edit: IAiReviewEdit): Promise<AiReviewEditResult>;
 	createFile(uri: URI, content: string, by: string, reason?: string): Promise<AiReviewEditResult>;
+
+	/**
+	 * Makes what a command of the AI did to `uri` wait for review. `before` is the file before the command, `reason` names
+	 * the command. Refused when the file has unsaved changes, which the editor does not replace by what is on disk.
+	 */
+	adoptChange(uri: URI, before: IAiReviewSnapshot, by: string, reason: string): Promise<{ readonly ok: boolean }>;
 
 	/** What `uri` is now, for going back to it with `restore`. */
 	snapshot(uri: URI): Promise<IAiReviewSnapshot>;

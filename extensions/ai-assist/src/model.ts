@@ -9,6 +9,7 @@ import OpenAI from 'openai';
 import * as vscode from 'vscode';
 import { runsOnServer } from './place';
 import { ModelPick, Provider, providerNames, ServerModel } from './settings';
+import { ThoughtFilter, withoutThoughts } from './thoughts';
 
 // Calls to the models: a one-shot completion (inline edit) and the tool loop of the chat.
 // Claude goes through the Anthropic SDK; OpenAI, the local server and the Connector through the OpenAI SDK.
@@ -97,9 +98,15 @@ class NoKeyError extends Error {
 	}
 }
 
+/** Sends a request without halves of characters. A text that was cut in the middle of an emoji ends with one, and every request with it would be refused. */
+const fetchWellFormed: typeof fetch = (input, init) => fetch(input, typeof init?.body === 'string'
+	// JSON has whole characters as they are, and only halves in this form.
+	? { ...init, body: init.body.replace(/\\(?:ud[89a-f][0-9a-f]{2}|.)/g, found => found.length > 2 ? '\\ufffd' : found) }
+	: init);
+
 function anthropicClient(pick: ModelPick): Anthropic {
 	// Without a stored key the SDK finds its own credentials (environment, `ant auth login`).
-	return pick.key ? new Anthropic({ apiKey: pick.key }) : new Anthropic();
+	return new Anthropic({ ...(pick.key ? { apiKey: pick.key } : {}), fetch: fetchWellFormed });
 }
 
 function openaiClient(pick: ModelPick): OpenAI {
@@ -108,6 +115,7 @@ function openaiClient(pick: ModelPick): OpenAI {
 	}
 	return new OpenAI({
 		apiKey: pick.key || 'local',
+		fetch: fetchWellFormed,
 		...(pick.baseUrl ? { baseURL: pick.baseUrl } : {}),
 		// The Connector takes a tab in a tool input for a broken LaTeX command unless told otherwise.
 		...(pick.provider === 'connector' ? { defaultHeaders: { 'X-Connector-Allow-Tabs': '1' } } : {}),
@@ -165,13 +173,19 @@ export function describeProblem(err: unknown, provider: Provider | undefined = e
 	if (err instanceof Anthropic.AuthenticationError || err instanceof OpenAI.AuthenticationError) {
 		return { kind: 'badKey', message: vscode.l10n.t("{0} did not accept the API key. Change it with \"AI Assist: Set API Key…\".", name) };
 	}
-	if (err instanceof Anthropic.RateLimitError || err instanceof OpenAI.RateLimitError) {
+	if (provider === 'connector' && err instanceof OpenAI.RateLimitError) {
+		// The limit of a subscription can last for hours. Its message says until when.
+		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment: {1}", name, err.message.replace(/^429 /, '').slice(0, 500)) };
+	}
+	// OpenAI answers the same when the money is used up, and waiting does not help then. Its message says it.
+	if (err instanceof Anthropic.RateLimitError || (err instanceof OpenAI.RateLimitError && err.code !== 'insufficient_quota')) {
 		return { kind: 'other', message: vscode.l10n.t("{0} allows no more requests at the moment. Try again in a minute.", name) };
 	}
 	if (err instanceof Anthropic.NotFoundError || err instanceof OpenAI.NotFoundError) {
 		return { kind: 'noModel', message: vscode.l10n.t("{0} does not know this model. Pick another one below, or correct the list of models in the settings.", name) };
 	}
-	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError) {
+	// `terminated` is what an answer ends with that was cut off in the middle.
+	if (err instanceof Anthropic.APIConnectionError || err instanceof OpenAI.APIConnectionError || (err instanceof TypeError && err.message === 'terminated')) {
 		if (provider === 'local') {
 			return { kind: 'unreachable', message: runsOnServer() ? vscode.l10n.t("No local model server answers. AI Assist runs on the SSH server, so \"localhost\" in the address means that server.") : vscode.l10n.t("No local model server answers. Check that it is running, and its address in the settings.") };
 		}
@@ -250,6 +264,10 @@ export async function hasClaudeCredentials(): Promise<boolean> {
 	return !!(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) || !!await loadConfig().catch(() => null);
 }
 
+function answerOf({ provider }: ModelPick, content: string | null | undefined): string {
+	return provider === 'local' ? withoutThoughts(content ?? '') : content ?? '';
+}
+
 /** One request, one answer, no tools. */
 export function complete(pick: ModelPick, system: string, user: string, token: vscode.CancellationToken): Promise<string> {
 	return withSignal(token, async signal => {
@@ -282,7 +300,7 @@ export function complete(pick: ModelPick, system: string, user: string, token: v
 		if (choice.finish_reason === 'length') {
 			throw new QuietError(vscode.l10n.t("The answer was cut off (too long). Try a shorter selection."));
 		}
-		return choice.message.content ?? '';
+		return answerOf(pick, choice.message.content);
 	});
 }
 
@@ -320,7 +338,7 @@ export function completeCode(pick: ModelPick, system: string, user: string, toke
 			...connectorEffort(pick, 'low'),
 		}, options);
 		const choice = answer.choices[0];
-		return { text: choice?.message?.content ?? '', cutOff: choice?.finish_reason === 'length' };
+		return { text: answerOf(pick, choice?.message?.content), cutOff: choice?.finish_reason === 'length' };
 	});
 }
 
@@ -520,6 +538,15 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 		}, { signal });
 		let content = '';
 		let finish: string | null = null;
+		const thoughts = request.pick.provider === 'local' ? new ThoughtFilter() : undefined;
+		const addText = (delta: string) => {
+			if (delta) {
+				const piece = !content && text && !text.endsWith('\n') ? `\n\n${delta}` : delta;
+				content += delta;
+				text += piece;
+				request.onText(piece);
+			}
+		};
 		const calls: { readonly index: number | undefined; id: string; name: string; arguments: string }[] = [];
 		for await (const chunk of stream) {
 			if (chunk.usage) {
@@ -532,10 +559,7 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 			finish = choice.finish_reason ?? finish;
 			const delta = choice.delta;
 			if (delta?.content) {
-				const piece = !content && text && !text.endsWith('\n') ? `\n\n${delta.content}` : delta.content;
-				content += delta.content;
-				text += piece;
-				request.onText(piece);
+				addText(thoughts ? thoughts.push(delta.content) : delta.content);
 			}
 			for (const call of delta?.tool_calls ?? []) {
 				// Some local servers give every call the same index, or none. Then another id starts another call.
@@ -549,6 +573,11 @@ async function openaiLoop(request: LoopRequest, signal: AbortSignal): Promise<vo
 				slot.name = call.function?.name || slot.name;
 				slot.arguments += call.function?.arguments ?? '';
 			}
+		}
+		addText(thoughts?.finish() ?? '');
+		if (!content && !calls.length && !finish) {
+			// Not an answer of a model, such as the page of a proxy.
+			throw new QuietError(vscode.l10n.t("The model returned no answer."));
 		}
 		messages.push({
 			role: 'assistant',

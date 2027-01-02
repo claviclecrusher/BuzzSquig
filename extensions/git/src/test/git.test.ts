@@ -13,6 +13,31 @@ import { LogOutputChannel, window } from 'vscode';
 import { isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
+	suite('getRepositoryRoot', () => {
+		test('keeps a symbolic link in the path, also with a git older than 2.31', async function () {
+			if (process.platform === 'win32') {
+				this.skip();
+			}
+
+			const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'git-repository-root-')));
+			const link = path.join(folder, 'link');
+			try {
+				const foundGit = await findGit([], () => true, window.createOutputChannel('git-repository-root-test', { log: true }));
+				const roots = async (version: string) => {
+					const git = new Git({ gitPath: foundGit.path, userAgent: 'git-repository-root-test', version });
+					return [await git.getRepositoryRoot(link), await git.getRepositoryRoot(path.join(link, 'a', 'b'))];
+				};
+				fs.mkdirSync(path.join(folder, 'repo', 'a', 'b'), { recursive: true });
+				fs.symlinkSync(path.join(folder, 'repo'), link);
+				await new Git({ gitPath: foundGit.path, userAgent: 'git-repository-root-test', version: foundGit.version }).init(path.join(folder, 'repo'));
+
+				assert.deepStrictEqual(await roots('2.25.1'), [link, link]);
+			} finally {
+				fs.rmSync(folder, { recursive: true, force: true });
+			}
+		});
+	});
+
 	suite('Git process input', () => {
 		let git: Git;
 		let logger: LogOutputChannel;

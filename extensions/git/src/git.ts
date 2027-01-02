@@ -532,13 +532,18 @@ export class Git {
 
 		// Handle symbolic links and UNC paths
 		// Git 2.31 added the `--path-format` flag to rev-parse which
-		// allows us to get the relative path of the repository root
+		// allows us to get the relative path of the repository root.
+		// Before that, `--show-cdup` tells the same, except on a UNC path
 		if (!pathEquals(pathInsidePossibleRepository, repositoryRootPath) &&
 			!isDescendant(repositoryRootPath, pathInsidePossibleRepository) &&
-			!isDescendant(pathInsidePossibleRepository, repositoryRootPath) &&
-			this.compareGitVersionTo('2.31.0') !== -1) {
-			const relativePathResult = await this.exec(pathInsidePossibleRepository, ['rev-parse', '--path-format=relative', '--show-toplevel',]);
-			return path.resolve(pathInsidePossibleRepository, relativePathResult.stdout.trimStart().replace(/[\r\n]+$/, ''));
+			!isDescendant(pathInsidePossibleRepository, repositoryRootPath)) {
+			if (this.compareGitVersionTo('2.31.0') !== -1) {
+				const relativePathResult = await this.exec(pathInsidePossibleRepository, ['rev-parse', '--path-format=relative', '--show-toplevel',]);
+				return path.resolve(pathInsidePossibleRepository, relativePathResult.stdout.trimStart().replace(/[\r\n]+$/, ''));
+			} else if (!isWindows) {
+				const upResult = await this.exec(pathInsidePossibleRepository, ['rev-parse', '--show-cdup']);
+				return path.resolve(pathInsidePossibleRepository, upResult.stdout.trim());
+			}
 		}
 
 		if (isWindows) {

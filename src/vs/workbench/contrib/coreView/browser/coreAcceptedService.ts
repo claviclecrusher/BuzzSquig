@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { Sequencer } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { joinPath, relativePath } from '../../../../base/common/resources.js';
@@ -15,6 +14,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { acceptedChangesPath, IAcceptedChange, viewFolder } from '../common/coreMarks.js';
 import { ICoreAcceptedService } from '../common/coreView.js';
+import { writeWhole } from '../common/writeWhole.js';
 import { hasLink } from './agentFolder.js';
 
 /** Where the changes were kept until the end of December 2026. */
@@ -129,9 +129,9 @@ export class CoreAcceptedService extends Disposable implements ICoreAcceptedServ
 		}
 		const ignore = joinPath(folder.uri, ignorePath);
 		if (!await this._fileService.exists(ignore)) {
-			await this._fileService.writeFile(ignore, VSBuffer.fromString(ignoreText));
+			await writeWhole(ignore, ignoreText, this._fileService);
 		}
-		await this._fileService.writeFile(joinPath(folder.uri, acceptedChangesPath), VSBuffer.fromString(JSON.stringify({ version: 1, accepted: changes }) + '\n'));
+		await writeWhole(joinPath(folder.uri, acceptedChangesPath), JSON.stringify({ version: 1, accepted: changes }) + '\n', this._fileService);
 	}
 }
 

@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import { RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../base/common/resources.js';
@@ -23,6 +22,7 @@ import { ITextFileService, TextFileEditorModelState } from '../../../services/te
 import { codeHash, comparisonPath, IRuleBlock, IRuleItem, IRulePlace, IRuleRecord, isSamePlace, isVerdict, matchRecords, parseComparison, parseRules, placeAt, rulesPath, serializeComparison, withResult } from '../common/comparison.js';
 import { CoreProject } from '../common/coreProject.js';
 import { IComparedBlock, IComparedPlace, IComparedRule, IComparisonProgress, ICoreComparisonService, ICoreProjectService, RuleState } from '../common/coreView.js';
+import { writeWhole } from '../common/writeWhole.js';
 import { hasLink } from './agentFolder.js';
 import { ITrackedLines, TrackedLines } from './trackedLines.js';
 
@@ -175,6 +175,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 		this._register(this._textFileService.files.onDidChangeOrphaned(() => this._updateSoon.schedule()));
 		// The code moves; where it is is saved together with it.
 		this._register(this._textFileService.files.onDidSave(({ model }) => {
+			this._tracked.keep(model.resource);
 			const folder = this._workspaceService.getWorkspaceFolder(model.resource);
 			if (folder && isEqual(model.resource, joinPath(folder.uri, rulesPath))) {
 				this._queue.queue(() => this._tryRead(folder));
@@ -289,7 +290,7 @@ export class CoreComparisonService extends Disposable implements ICoreComparison
 			if (await hasLink(state.folder.uri, comparisonPath, this._fileService)) {
 				throw new Error(localize('link', "{0} leads elsewhere through a symbolic link.", comparisonPath));
 			}
-			await this._fileService.writeFile(joinPath(state.folder.uri, comparisonPath), VSBuffer.fromString(text));
+			await writeWhole(joinPath(state.folder.uri, comparisonPath), text, this._fileService);
 			state.text = text;
 		}
 		state.unsaved.splice(0, answers);

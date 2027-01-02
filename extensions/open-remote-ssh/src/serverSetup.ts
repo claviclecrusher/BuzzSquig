@@ -195,9 +195,19 @@ export function parseMachineArch(stdout: string): Architecture {
  * which is before the marks. Without the marks in the answer, as when the shell reports an error, returns nothing.
  */
 async function echoValues(conn: Pick<SSHClient, 'exec'>, ...values: string[]): Promise<{ values: string[] | undefined; stdout: string; stderr: string }> {
-    const { stdout, stderr } = await conn.exec(`echo "nazar==${values.join('~')}==nazar"`);
+    const answer = await conn.exec(`echo "nazar==${values.join('~')}==nazar"`);
+    return { ...answer, values: valuesOf(answer.stdout, values.length) };
+}
+
+function valuesOf(stdout: string, count: number): string[] | undefined {
     const found = /nazar==(?<values>.*?)==nazar/.exec(stdout.replace(/\r?\n/g, ' '))?.groups?.values.split('~').map(value => value.trim());
-    return { values: found?.length === values.length ? found : undefined, stdout, stderr };
+    return found?.length === count ? found : undefined;
+}
+
+/** Runs `uname`. Shells such as csh do not know `$(uname)`, but all pass it on to another one. */
+async function askUname(conn: Pick<SSHClient, 'exec'>, option: '-s' | '-m'): Promise<{ value: string | undefined; stdout: string; stderr: string }> {
+    const answer = await conn.exec(`sh -c 'echo "nazar==$(uname ${option})==nazar"'`);
+    return { ...answer, value: valuesOf(answer.stdout, 1)?.[0] };
 }
 
 export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: RemotePlatform | undefined, logger: ILogger): Promise<DetectedPlatform> {
@@ -227,10 +237,10 @@ export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: Re
             detectedShell = 'powershell';
             detectedPlatform = /^[A-Za-z]:\\/.test(pshome) ? 'windows' : 'linux';
         } else if (!platform) {
-            const { values, stdout, stderr } = await echoValues(conn, '$(uname -s)');
+            const { value, stdout, stderr } = await askUname(conn, '-s');
 
-            if (values?.[0]) {
-                detectedPlatform = parseKernelName(values[0]);
+            if (value) {
+                detectedPlatform = parseKernelName(value);
             } else if (stderr) {
                 throw new ServerInstallError(`Cannot execute "uname -s", yields: ${stderr}`);
             } else {
@@ -254,10 +264,10 @@ export async function detectPlatform(conn: Pick<SSHClient, 'exec'>, platform: Re
     } else if (machine) {
         detectedArch = parseMachineArch(machine);
     } else {
-        const { values, stdout, stderr } = await echoValues(conn, '$(uname -m)');
+        const { value, stdout, stderr } = await askUname(conn, '-m');
 
-        if (values?.[0]) {
-            detectedArch = parseMachineArch(values[0]);
+        if (value) {
+            detectedArch = parseMachineArch(value);
         } else if (stderr) {
             throw new ServerInstallError(`Cannot execute "uname -m", yields: ${stderr}`);
         } else {
@@ -355,16 +365,23 @@ async function runInstallScript(
         logger.trace('Server install command:', withoutValues(installServerScript, installOptions.sendEnvVars));
         // Use base64 encoding to avoid shell quoting issues across different login shells (bash, csh, tcsh, fish).
         // csh cannot handle multi-line strings inside single quotes with -c, so piping via base64 is the most portable approach.
-        const base64Script = Buffer.from(installServerScript).toString('base64');
+        // The one of Debian takes only short words.
+        const base64Script = Buffer.from(installServerScript).toString('base64').replace(/.{900}/g, '$& ');
         let transfer: Promise<void> | undefined;
         let transferError: Error | undefined;
-        const output = await conn.execPartial(`echo ${base64Script} | base64 -d | bash -l`, (stdout: string) => {
+        const run = (shell: string) => conn.execPartial(`echo ${base64Script} | tr -d ' ' | base64 -d | ${shell}`, (stdout: string) => {
             const request = transfer ? undefined : parseLocalDownloadMarker(stdout, installOptions.id);
             if (request) {
                 transfer = transferServer(conn, installOptions, request, logger, onProgress).catch(e => { transferError = e; });
             }
             return stdout.includes(`${installOptions.id}: end`);
         });
+        let output = await run('bash -l');
+        if (!output.stdout.includes(`${installOptions.id}: running`)) {
+            // A login file can end bash, or replace it with a shell that does not understand the script, such as `exec fish`
+            logger.info('The login files of the host did not let the install script run. Trying again without them.', withoutValues(output.stderr.trim(), installOptions.sendEnvVars));
+            output = await run('bash');
+        }
         if (transferError) {
             if (/\b404\b/.test(transferError.message)) {
                 throw new ServerInstallError(describeMissingServer(installOptions));

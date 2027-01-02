@@ -58,6 +58,15 @@ export interface ICoreRegion {
 	/** What `own` is compared with. */
 	readonly committed: ITextModel | undefined;
 	readonly isNewFile: boolean;
+	/** The file is deleted, and that waits for review. `model` is an empty text then. */
+	readonly isDeletedFile?: boolean;
+	/** An empty file that is new or deleted waits for review: there is no change to show in its text. */
+	readonly isWholeFile?: boolean;
+}
+
+/** How many AI changes wait in `region`. An empty file that is new or deleted is one. */
+export function changesIn({ hunks, isWholeFile }: ICoreRegion): number {
+	return isWholeFile ? 1 : hunks.length;
 }
 
 /** A mark whose code is not there any more. */
@@ -218,8 +227,10 @@ export class CoreRegions extends Disposable {
 		}
 		for (const [key, uri] of wanted) {
 			let file = this._files.get(key);
-			if (!file) {
-				file = this._instantiationService.createInstance(CoreFile, uri, () => this._updateRegions.schedule());
+			const review = this._reviewService.getFile(uri);
+			const textUri = review?.isDeleted ? review.modified.uri : uri;
+			if (!file || !isEqual(file.textUri, textUri)) {
+				file = this._instantiationService.createInstance(CoreFile, uri, textUri, () => this._updateRegions.schedule());
 				this._files.set(key, file);
 			}
 			file.setUncommitted(changed.has(key), changed.get(key));
@@ -280,6 +291,10 @@ export class CoreRegions extends Disposable {
 		for (const hunk of hunks) {
 			addChange(hunk, { hunks: [hunk] }, hunk.modified.isEmpty ? removed.find(symbol => hunk.original.contains(symbol.startLine)) : undefined);
 		}
+		if (review && !hunks.length) {
+			// An empty file that is new or deleted.
+			add(1, 1, 0, {});
+		}
 		for (const own of file.ownChanges()) {
 			// A change on top of it by the AI is what is to be decided first.
 			if (!hunks.some(hunk => touches(hunk.modified, own.modified))) {
@@ -333,6 +348,8 @@ export class CoreRegions extends Disposable {
 				own: part.own,
 				committed: file.committed,
 				isNewFile: file.isNewFile || !!review?.isNew.get(),
+				...(review?.isDeleted ? { isDeletedFile: true } : {}),
+				...(review && !hunks.length ? { isWholeFile: true } : {}),
 			};
 		});
 	}
@@ -371,6 +388,8 @@ class CoreFile extends Disposable {
 
 	constructor(
 		readonly uri: URI,
+		/** Of a deleted file it is the address of an empty text. */
+		readonly textUri: URI,
 		private readonly _didChange: () => void,
 		@ITextModelService private readonly _textModelService: ITextModelService,
 		@IQuickDiffService private readonly _quickDiffService: IQuickDiffService,
@@ -410,7 +429,7 @@ class CoreFile extends Disposable {
 		this._isMissing = false;
 		let reference: IReference<IResolvedTextEditorModel>;
 		try {
-			reference = await this._textModelService.createModelReference(this.uri);
+			reference = await this._textModelService.createModelReference(this.textUri);
 		} catch (error) {
 			// Deleted, or not text.
 			this._isMissing = true;

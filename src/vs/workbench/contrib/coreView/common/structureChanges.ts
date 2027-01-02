@@ -18,7 +18,7 @@ export interface IChangedStructure {
 	readonly files: ReadonlyMap<string, readonly ISymbolEntry[]>;
 	/** With the calls that are removed. A call with more places than before is there twice: as it was, and what is added. */
 	readonly calls: ReadonlyMap<string, readonly ISymbolCall[]>;
-	/** By the id of the class or function, or by the address of a file that is new. */
+	/** By the id of the class or function, or by the address of a file that is new or deleted. */
 	readonly changes: ReadonlyMap<string, StructureChange>;
 }
 
@@ -35,6 +35,8 @@ export function withChanges(files: ReadonlyMap<string, readonly ISymbolEntry[]>,
 		const oldSymbols = old.symbols ?? [];
 		if (!old.symbols) {
 			changes.set(file, 'added');
+		} else if (!files.has(file)) {
+			changes.set(file, 'removed');
 		}
 		const oldIds = new Set(oldSymbols.map(({ id }) => id));
 		for (const { id } of symbols) {

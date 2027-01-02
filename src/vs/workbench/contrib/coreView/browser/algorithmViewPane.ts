@@ -25,7 +25,7 @@ import { hunkLines } from '../../aiReview/browser/aiReviewController.js';
 import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { columnCount, inShownOrder, IShownPiece, neighbourChange, refillColumns } from '../common/algorithmLayout.js';
 import { algorithmViewEditorId, ICoreMarksService, ICoreProjectService, ICoreSymbolMapService } from '../common/coreView.js';
-import { CoreRegions, ICoreRegion } from './coreRegions.js';
+import { changesIn, CoreRegions, ICoreRegion } from './coreRegions.js';
 import { ProjectViewPane } from './projectViewPane.js';
 import { addButton, estimateEditorHeight, IRegionHost, regionHeaderHeight, RegionView, renderNote } from './coreViewBlocks.js';
 import { AlgorithmViewInput, ICoreViewOptions } from './coreViewInput.js';
@@ -93,16 +93,16 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 		@ICoreSymbolMapService private readonly _symbolMapService: ICoreSymbolMapService,
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
-		@IAiReviewService private readonly _reviewService: IAiReviewService,
+		@IAiReviewService reviewService: IAiReviewService,
 		@IEditorService editorService: IEditorService,
 		@IHoverService private readonly _hoverService: IHoverService,
-		@ICommandService private readonly _commandService: ICommandService,
+		@ICommandService commandService: ICommandService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@IDialogService private readonly _dialogService: IDialogService,
 		@INotificationService private readonly _notificationService: INotificationService,
 	) {
-		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService);
+		super(AlgorithmViewPane.ID, group, telemetryService, themeService, storageService, editorService, reviewService, commandService);
 		const pane = this;
 		this._host = {
 			get overflowNode() { return pane._overflow; },
@@ -413,7 +413,7 @@ export class AlgorithmViewPane extends ProjectViewPane<RegionView> {
 			this._addRecommendButton(this._toolbar, 'text', localize('recommend', "Recommend"), store);
 		}
 		append(this._toolbar, $('.core-view-space'));
-		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + region.hunks.length, 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
+		renderReviewGroup(this._toolbar, regions.reduce((sum, region) => sum + changesIn(region), 0), direction => this.goToChange(direction), this._reviewService, this._projectService, store, this._hoverService);
 	}
 
 	/** There is neither important code nor an AI change in the project, also none that is still loaded or was lost. Code in files that another branch has does not count. */

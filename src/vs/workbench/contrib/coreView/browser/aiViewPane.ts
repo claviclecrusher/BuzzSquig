@@ -13,6 +13,7 @@ import { safeIntl } from '../../../../base/common/date.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -23,6 +24,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IEditorOpenContext } from '../../../common/editor.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { actionLabel, connected, findInText, hasText, ILogPlace, ILogRequest, oneLine } from '../common/aiLog.js';
 import { aiViewEditorId, ICoreProjectService } from '../common/coreView.js';
 import { AiLogReader } from './aiLogReader.js';
@@ -67,6 +69,7 @@ export class AiViewPane extends ProjectViewPane {
 	private _reader: AiLogReader | undefined;
 	private readonly _contentStore = this._register(new DisposableStore());
 	private _isOutdated = true;
+	private _emptyText = '';
 	private _graphs: IGraph[] = [];
 	/** What gets the focus again when the blocks are made anew. */
 	private readonly _focusable = new Map<string, HTMLElement>();
@@ -86,8 +89,10 @@ export class AiViewPane extends ProjectViewPane {
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICoreProjectService private readonly _projectService: ICoreProjectService,
 		@IOpenerService private readonly _openerService: IOpenerService,
+		@IAiReviewService reviewService: IAiReviewService,
+		@ICommandService commandService: ICommandService,
 	) {
-		super(AiViewPane.ID, group, telemetryService, themeService, storageService, editorService);
+		super(AiViewPane.ID, group, telemetryService, themeService, storageService, editorService, reviewService, commandService);
 	}
 
 	protected createEditor(parent: HTMLElement): void {
@@ -103,6 +108,7 @@ export class AiViewPane extends ProjectViewPane {
 		this._register(addDisposableListener(this._scroller, EventType.SCROLL, () => {
 			if (this.isVisible()) {
 				this._scrollTop = this._scroller.scrollTop;
+				this._scheduleRender();
 			}
 		}));
 		this._register(addDisposableListener(this._scroller, EventType.CLICK, event => {
@@ -163,6 +169,7 @@ export class AiViewPane extends ProjectViewPane {
 			this._data.value = new DisposableStore();
 			this._reader = this._data.value.add(this._instantiationService.createInstance(AiLogReader));
 			this._data.value.add(this._reader.onDidChange(() => this._refill()));
+			this._addWaitingSection(this._data.value, this._content, this._instantiationService);
 		}
 		this._schedule();
 	}
@@ -183,6 +190,8 @@ export class AiViewPane extends ProjectViewPane {
 	// --- the blocks
 
 	protected _update(): void {
+		this._waiting?.update();
+		this._showMessage();
 		if (!this._isOutdated || !this._reader) {
 			return;
 		}
@@ -196,10 +205,10 @@ export class AiViewPane extends ProjectViewPane {
 			const today = requests.filter(({ time }) => daysAgo(time) === 0);
 			this._summary.textContent = localize('today', "Today: decisions {0}, reasons {1}", count(today, 'decisions'), count(today, 'reasons'));
 		}
-		this._message.textContent = !isReady || isSearching || requests.length ? ''
+		this._emptyText = !isReady || isSearching || requests.length ? ''
 			: this._query ? localize('notFound', "No decision or reason has \"{0}\".", this._query)
 				: localize('nothing', "No decisions about this project yet. What AI Assist decides while it works, and its reasons, will be here.");
-		this._message.classList.toggle('empty', !this._message.textContent);
+		this._showMessage();
 
 		const active = this._root.ownerDocument.activeElement;
 		const focused = isHTMLElement(active) && this._content.contains(active) ? active.dataset.key : undefined;
@@ -236,6 +245,12 @@ export class AiViewPane extends ProjectViewPane {
 		if (focused) {
 			this._focusable.get(focused)?.focus({ preventScroll: true });
 		}
+	}
+
+	/** The suggestions take its place. */
+	private _showMessage(): void {
+		this._message.textContent = this._waiting?.isEmpty === false ? '' : this._emptyText;
+		this._message.classList.toggle('empty', !this._message.textContent);
 	}
 
 	private _sections(): HTMLElement[] {
@@ -367,6 +382,7 @@ export class AiViewPane extends ProjectViewPane {
 	// --- the arrows
 
 	protected _render(): void {
+		this._waiting?.render();
 		for (const graph of this._graphs) {
 			this._drawArrows(graph);
 		}

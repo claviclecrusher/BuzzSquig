@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { hasLink, protectedReason } from './protectedFiles';
 
@@ -47,9 +48,41 @@ async function ignoredFile(folder: vscode.Uri, own: string, relative: string): P
 }
 
 /** Throws when what is written there would arrive in another place, such as the code of the project. */
-async function checkPlace(folder: vscode.Uri, path: string): Promise<void> {
-	if (await hasLink(folder, path) || await protectedReason(vscode.Uri.joinPath(folder, path))) {
-		throw new Error(`${path} cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.`);
+async function checkPlace(folder: vscode.Uri, relative: string): Promise<void> {
+	if (await hasLink(folder, relative) || await protectedReason(vscode.Uri.joinPath(folder, relative))) {
+		throw new Error(`${relative} cannot be written: it leads elsewhere through a symbolic link, or it is a settings file.`);
+	}
+}
+
+/** Moves the file `from` over `to`. On Windows another program, such as a virus scanner, can have that open for a moment. */
+export async function moveOver(from: string, to: string, rename: (from: string, to: string) => Promise<void> = fs.promises.rename): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await rename(from, to);
+		} catch (error) {
+			if (attempt === 10 || !['EACCES', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+				throw error;
+			}
+			await new Promise(resolve => setTimeout(resolve, attempt * 20));
+		}
+	}
+}
+
+/** Writes a file so that it keeps its old text when that fails, and is not cut off: the disk can be full. */
+export async function writeWhole(uri: vscode.Uri, text: string): Promise<void> {
+	if (uri.scheme !== 'file') {
+		return vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+	}
+	const next = `${uri.fsPath}.new`;
+	await fs.promises.mkdir(path.dirname(uri.fsPath), { recursive: true });
+	// A project can come with a link of this name that leads elsewhere.
+	await fs.promises.rm(next, { force: true });
+	try {
+		await fs.promises.writeFile(next, text, { flag: 'wx' });
+		await moveOver(next, uri.fsPath);
+	} catch (error) {
+		await fs.promises.rm(next, { force: true });
+		throw error;
 	}
 }
 

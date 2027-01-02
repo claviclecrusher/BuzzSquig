@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { IModelDecorationOptions, ITextModel } from '../../../../editor/common/model.js';
@@ -29,6 +30,9 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 	private readonly _models = this._register(new DisposableMap<string>());
 	private readonly _decorations = new Map<string, { readonly model: ITextModel; readonly id: string }>();
 
+	/** The items as they were given or last kept. Edits that are not saved can be dropped. */
+	private readonly _saved = new Map<string, T>();
+
 	constructor(
 		private readonly _options: IModelDecorationOptions,
 		private readonly _modelService: IModelService,
@@ -48,11 +52,31 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 				}
 			}
 		}
+		const ids = new Set(items.map(({ id }) => id));
+		for (const id of [...this._saved.keys()]) {
+			if (!ids.has(id)) {
+				this._saved.delete(id);
+			}
+		}
+		for (const item of items) {
+			if (!this._saved.has(item.id)) {
+				this._saved.set(item.id, item);
+			}
+		}
 		this._items.set(items, undefined);
 		for (const uri of new Set(items.map(item => item.uri.toString()))) {
 			const model = this._modelService.getModel(URI.parse(uri));
 			if (model) {
 				this._watch(model);
+			}
+		}
+	}
+
+	/** Called when a file is saved: its lines are then those on disk. */
+	keep(uri: URI): void {
+		for (const item of this._items.get()) {
+			if (!item.isLost && isEqual(item.uri, uri)) {
+				this._saved.set(item.id, item);
 			}
 		}
 	}
@@ -91,7 +115,7 @@ export class TrackedLines<T extends ITrackedLines> extends Disposable {
 			return;
 		}
 		const lines = model.getLinesContent();
-		const found = new Map(missing.map(item => [item.id, findMark(item, lines)]));
+		const found = new Map(missing.map(item => [item.id, findMark(item, lines) ?? findMark(this._saved.get(item.id)!, lines)]));
 		for (const [id, range] of found) {
 			if (range) {
 				this._place(model, id, range);

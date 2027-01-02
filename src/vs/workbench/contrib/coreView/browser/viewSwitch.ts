@@ -27,6 +27,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { CoreViewCommandId, ctxCoreMarksShown, ctxCoreViewActive, ICoreAcceptedService, ICoreMarksService } from '../common/coreView.js';
 import { AiViewInput, aiViewIcon, AlgorithmViewInput, algorithmViewIcon, ComparisonViewInput, comparisonViewIcon, CoreViewInput, coreViewIcon, ICoreViewOptions } from './coreViewInput.js';
 
@@ -69,7 +70,8 @@ export async function showView(accessor: ServicesAccessor, view: View): Promise<
 	if (!isView(group.activeEditor)) {
 		const editor = getCodeEditor(accessor.get(IEditorService).activeTextEditorControl);
 		const uri = editor?.getModel()?.uri;
-		origin = uri && { uri, line: editor?.getPosition()?.lineNumber ?? 1 };
+		// What is shown of a deleted file is not the file.
+		origin = uri && { uri: accessor.get(IAiReviewService).getFile(uri)?.uri ?? uri, line: editor?.getPosition()?.lineNumber ?? 1 };
 		left = group.activeEditor ?? undefined;
 	}
 	const options: ICoreViewOptions = { pinned: true, ...(origin ? { from: origin } : {}) };

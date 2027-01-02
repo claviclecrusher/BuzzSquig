@@ -16,16 +16,19 @@ import { Position } from '../../../../editor/common/core/position.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { ICursorSelectionChangedEvent } from '../../../../editor/common/cursorEvents.js';
+import { IModelContentChangedEvent } from '../../../../editor/common/textModelEvents.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
+import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { lineAddDecoration, onDidChangeTokenColors, renderRemovedLines } from '../../aiReview/browser/aiReviewController.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
-import { shownRange, shownSelections } from '../common/shownCode.js';
+import { firstHiddenChange, shownRange, shownSelections } from '../common/shownCode.js';
 import { IContainer } from '../common/structure.js';
 import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
@@ -158,9 +161,13 @@ export class BlockView extends Disposable {
 		super.dispose();
 	}
 
+	get editors(): readonly CoreViewCodeEditor[] {
+		return [...this._regions.values()].map(region => region.editor);
+	}
+
 	/** The code editor that the cursor is in. */
 	get focusedEditor(): ICodeEditor | undefined {
-		return [...this._regions.values()].find(region => region.editor.hasWidgetFocus())?.editor;
+		return this.editors.find(editor => editor.hasWidgetFocus());
 	}
 
 	region(id: string): RegionView | undefined {
@@ -429,6 +436,7 @@ export class RegionView extends Disposable {
 	private _moveButtons: { readonly up: HTMLButtonElement; readonly down: HTMLButtonElement } | undefined;
 	private readonly _changes = this._register(new MutableDisposable<IDisposable>());
 	private _region: ICoreRegion | undefined;
+	private _hiddenNotice: INotificationHandle | undefined;
 	private readonly _onDidFocus = this._register(new Emitter<void>());
 	readonly onDidFocus = this._onDidFocus.event;
 
@@ -440,6 +448,8 @@ export class RegionView extends Disposable {
 		@ICoreMarksService private readonly _marksService: ICoreMarksService,
 		@ITextResourceConfigurationService private readonly _configurationService: ITextResourceConfigurationService,
 		@ITextFileService private readonly _textFileService: ITextFileService,
+		@INotificationService private readonly _notificationService: INotificationService,
+		@IAiReviewService private readonly _reviewService: IAiReviewService,
 	) {
 		super();
 		const scoped = this._register(contextKeyService.createScoped(this._editorNode));
@@ -449,17 +459,24 @@ export class RegionView extends Disposable {
 		this._register(this.editor.onDidContentSizeChange(() => this.layout()));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (this._region && event.affectsConfiguration(this._region.uri, 'editor')) {
-				this.editor.updateOptions(this._options(this._region.uri));
+				this.editor.updateOptions(this._options(this._region.uri, this._region.isDeletedFile));
 			}
 		}));
 		this._register(this.editor.onDidChangeCursorSelection(event => this._selectOnlyShown(event)));
+		this._register(this.editor.onDidChangeModelContent(event => this._tellHiddenChanges(event)));
 		this._register(this.editor.onKeyDown(event => {
-			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')) {
-				// It would delete code that is not shown.
+			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
+			if (!isModifier && event.keyCode !== KeyCode.F3) {
+				// The search can have left the cursor in code that is not shown.
+				this._keepSelectionShown();
+			}
+			const movesLines = event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+			if (event.keyCode === KeyCode.Backspace && this._isAtEdge('start') || event.keyCode === KeyCode.Delete && this._isAtEdge('end')
+				|| movesLines && (event.keyCode === KeyCode.UpArrow && this._isInEdgeLine('start') || event.keyCode === KeyCode.DownArrow && this._isInEdgeLine('end'))) {
+				// It would delete code that is not shown, or move lines past it.
 				event.preventDefault();
 				event.stopPropagation();
 			}
-			const isModifier = event.keyCode === KeyCode.Ctrl || event.keyCode === KeyCode.Shift || event.keyCode === KeyCode.Alt || event.keyCode === KeyCode.Meta;
 			if (this._region && !isModifier && !event.altKey) {
 				this._host.hold(this._region);
 			}
@@ -483,7 +500,11 @@ export class RegionView extends Disposable {
 		super.dispose();
 	}
 
-	private _options(uri: URI | undefined): IEditorOptions & { overflowWidgetsDomNode: HTMLElement } {
+	get editors(): readonly CoreViewCodeEditor[] {
+		return [this.editor];
+	}
+
+	private _options(uri: URI | undefined, isReadonly = false): IEditorOptions & { overflowWidgetsDomNode: HTMLElement } {
 		return {
 			...this._configurationService.getValue<IEditorOptions>(uri, 'editor'),
 			automaticLayout: false,
@@ -496,6 +517,7 @@ export class RegionView extends Disposable {
 			overviewRulerLanes: 0,
 			overflowWidgetsDomNode: this._host.overflowNode,
 			padding: { top: 4, bottom: 4 },
+			readOnly: isReadonly,
 			renderLineHighlightOnlyWhenFocus: true,
 			rulers: [],
 			scrollBeyondLastLine: false,
@@ -512,7 +534,7 @@ export class RegionView extends Disposable {
 		const isNewModel = this.editor.getModel() !== region.model;
 		this._region = region;
 		if (isNewModel) {
-			this.editor.updateOptions(this._options(region.uri));
+			this.editor.updateOptions(this._options(region.uri, region.isDeletedFile));
 			this.editor.setModel(region.model);
 		}
 		const last = region.model.getLineCount();
@@ -540,12 +562,20 @@ export class RegionView extends Disposable {
 		return model ? shownRange(model, this.editor.getHiddenAreas()) : undefined;
 	}
 
-	/** Takes the code that is not shown out of the selection, which Ctrl+A has as well: the next key would change it. */
+	/** Ctrl+A selects the code that is not shown as well, and the next key would change it. */
 	private _selectOnlyShown({ selection, secondarySelections, source }: ICursorSelectionChangedEvent): void {
 		const shown = this._shownRange();
-		const selections = [selection, ...secondarySelections];
 		// The search goes on from where it found something, also when that is not shown.
-		if (!shown || source === 'api' && selections.every(selection => !Range.areIntersectingOrTouching(shown, selection))) {
+		if (shown && (source !== 'api' || [selection, ...secondarySelections].some(selection => Range.areIntersectingOrTouching(shown, selection)))) {
+			this._keepSelectionShown();
+		}
+	}
+
+	/** Takes the code that is not shown out of the selection. */
+	private _keepSelectionShown(): void {
+		const shown = this._shownRange();
+		const selections = this.editor.getSelections();
+		if (!shown || !selections) {
 			return;
 		}
 		const wanted = shownSelections(shown, selections);
@@ -558,6 +588,34 @@ export class RegionView extends Disposable {
 		const shown = this._shownRange();
 		const at = edge === 'start' ? shown?.getStartPosition() : shown?.getEndPosition();
 		return !!at && !!this.editor.getSelections()?.some(selection => selection.isEmpty() && selection.getPosition().equals(at));
+	}
+
+	/** Whether the selection reaches the first or the last line that is shown. */
+	private _isInEdgeLine(edge: 'start' | 'end'): boolean {
+		const shown = this._shownRange();
+		return !!shown && !!this.editor.getSelections()?.some(({ startLineNumber, endLineNumber }) => edge === 'start' ? startLineNumber <= shown.startLineNumber : endLineNumber >= shown.endLineNumber);
+	}
+
+	/** Tells of changes that the user made from here in code that is not shown, such as with Replace All, Undo or Format Document. */
+	private _tellHiddenChanges(event: IModelContentChangedEvent): void {
+		const model = this.editor.getModel();
+		const shown = this._shownRange();
+		// What the AI changes waits for review, and what another program changes does not come from here.
+		const isFromElsewhere = event.detailedReasons.some(({ metadata }) => metadata.source === 'reloadFromDisk' || metadata.source === 'unknown' && metadata.name === 'aiReview');
+		if (!model || !shown || event.isFlush || event.isEolChange || isFromElsewhere || !this.editor.hasWidgetFocus()) {
+			return;
+		}
+		const line = firstHiddenChange(model, shown, event.changes);
+		if (line === undefined) {
+			return;
+		}
+		const { uri } = model;
+		this._hiddenNotice?.close();
+		this._hiddenNotice = this._notificationService.prompt(
+			Severity.Warning,
+			localize('hiddenChange', "This also changed code of {0} that is not shown in this block, first in line {1}.", fileName(uri.toString()), line),
+			[{ label: localize('showHiddenChange', "Show"), run: () => this._host.openCode(uri, line) }]
+		);
 	}
 
 	/** Also to be called when the width is another one. */
@@ -608,25 +666,31 @@ export class RegionView extends Disposable {
 		reset(this._header);
 		const isMarked = !!region.marks.length;
 		this.domNode.classList.toggle('is-important', isMarked);
-		this.domNode.classList.toggle('is-ai', !!region.hunks.length);
+		this.domNode.classList.toggle('is-ai', !!region.hunks.length || !!region.isWholeFile);
 		this.domNode.classList.toggle('is-dirty', this._textFileService.isDirty(region.uri));
-		const star = addButton(this._header, 'star', '', isMarked ? localize('unmark', "No longer important") : localize('mark', "Mark as important code"), () => isMarked
+		const star = region.isDeletedFile ? undefined : addButton(this._header, 'star', '', isMarked ? localize('unmark', "No longer important") : localize('mark', "Mark as important code"), () => isMarked
 			? this._marksService.remove(region.marks.map(mark => mark.id))
 			: this._marksService.add(region.uri, region.startLine, region.endLine), store, this._hoverService);
-		star.append(renderIcon(isMarked ? Codicon.starFull : Codicon.starEmpty));
-		star.setAttribute('aria-pressed', String(isMarked));
+		star?.append(renderIcon(isMarked ? Codicon.starFull : Codicon.starEmpty));
+		star?.setAttribute('aria-pressed', String(isMarked));
 		const name = region.symbol?.name ?? fileName(region.uri.toString());
 		addButton(this._header, 'symbol', name, localize('openRegion', "Open in the editor view"), () => this._host.openCode(region.uri, region.startLine), store, this._hoverService);
 		const note = this._host.noteOf?.(region) ?? region.marks.map(mark => mark.note).filter(note => note).join(' · ');
 		append(this._header, $('span.note')).textContent = note;
-		if (region.hunks.length) {
+		if (region.isDeletedFile) {
+			append(this._header, $('span.tag.ai.deleted')).textContent = localize('deletedFile', "Deleted file");
+		} else if (region.hunks.length) {
 			append(this._header, $('span.tag.ai')).textContent = localize('aiChange', "AI change");
 		}
 		if (region.own.length || region.isNewFile && !region.hunks.length) {
 			append(this._header, $('span.tag.own')).textContent = region.isNewFile ? localize('newFile', "New file") : localize('uncommitted', "Uncommitted");
 		}
+		if (region.isWholeFile) {
+			addButton(this._header, 'text.primary', localize('accept', "Accept"), undefined, () => this._reviewService.acceptFile(region.uri), store, this._hoverService);
+			addButton(this._header, 'text', localize('reject', "Reject"), undefined, () => this._reviewService.rejectFile(region.uri), store, this._hoverService);
+		}
 		append(this._header, $('span.dirty', { title: localize('unsaved', "Not saved") }));
-		append(this._header, $('span.place')).textContent = region.startLine === region.endLine
+		append(this._header, $('span.place')).textContent = region.isDeletedFile ? fileName(region.uri.toString()) : region.startLine === region.endLine
 			? `${fileName(region.uri.toString())} ${region.startLine}`
 			: `${fileName(region.uri.toString())} ${region.startLine}-${region.endLine}`;
 		const remove = this._host.removalOf?.(region);

@@ -7,8 +7,12 @@ import { $, append, Dimension, getWindow, isHTMLElement, reset, scheduleAtNextAn
 import { DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { Selection } from '../../../../editor/common/core/selection.js';
 import { DetailedLineRangeMapping } from '../../../../editor/common/diff/rangeMapping.js';
+import { ITextModel } from '../../../../editor/common/model.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -16,11 +20,16 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AiReviewController } from '../../aiReview/browser/aiReviewController.js';
+import { IAiReviewService } from '../../aiReview/common/aiReview.js';
+import { shownRange } from '../common/shownCode.js';
 import { CoreRegions, ICoreRegion } from './coreRegions.js';
+import { CoreViewCodeEditor } from './coreViewCodeEditor.js';
+import { WaitingSection } from './waitingSection.js';
 
 interface IProjectViewPart extends IDisposable {
 	/** Draws what changed while the view was hidden, since a code editor outside of the page draws nothing. */
 	redraw(): void;
+	readonly editors: readonly CoreViewCodeEditor[];
 }
 
 /** What the views of the project have in common: a bar over a part that scrolls, in the structure view and the algorithm view with code editors that are only there while they are visible. */
@@ -33,6 +42,8 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 	/** For lists and hovers of the code editors, which would be cut off or misplaced in the part that scrolls. */
 	protected _overflow!: HTMLElement;
 
+	/** The suggestions of the AI, in a view that is not about the code of the project. */
+	protected _waiting: WaitingSection | undefined;
 	protected readonly _data = this._register(new MutableDisposable<DisposableStore>());
 	protected _regions: CoreRegions | undefined;
 	protected readonly _views = this._register(new DisposableMap<string, TView>());
@@ -44,6 +55,8 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 	private readonly _toolbarStore = this._register(new DisposableStore());
 	private readonly _frame = this._register(new MutableDisposable<IDisposable>());
 	private _needsUpdate = false;
+	/** Where the cursor was in a code editor that went away while the user was in it. */
+	private _lostCursor: { readonly model: ITextModel; readonly selection: Selection } | undefined;
 
 	constructor(
 		id: string,
@@ -52,6 +65,8 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		themeService: IThemeService,
 		storageService: IStorageService,
 		private readonly _editorService: IEditorService,
+		protected readonly _reviewService: IAiReviewService,
+		protected readonly _commandService: ICommandService,
 	) {
 		super(id, group, telemetryService, themeService, storageService);
 	}
@@ -80,6 +95,17 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		this._overflow = append(this._root, $('.core-view-overflow.monaco-editor'));
 	}
 
+	/** Puts the suggestions of the AI above `content`. */
+	protected _addWaitingSection(store: DisposableStore, content: HTMLElement, instantiationService: IInstantiationService): void {
+		this._waiting = store.add(instantiationService.createInstance(WaitingSection, {
+			overflowNode: this._overflow,
+			scroller: this._scroller,
+			openCode: (uri, line) => this._openCode(uri, line),
+			schedule: () => this._schedule(),
+		}));
+		content.before(this._waiting.domNode);
+	}
+
 	protected override setEditorVisible(visible: boolean): void {
 		super.setEditorVisible(visible);
 		if (visible) {
@@ -90,12 +116,14 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 		} else {
 			// Hidden code editors would still work with every key in the files they show.
 			this._views.clearAndDisposeAll();
+			this._waiting?.hide();
 		}
 	}
 
 	override dispose(): void {
 		// The code editors go before the texts they show.
 		this._views.clearAndDisposeAll();
+		this._waiting?.hide();
 		super.dispose();
 	}
 
@@ -112,6 +140,11 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 	}
 
 	protected _openCode(uri: URI, line: number): void {
+		if (this._reviewService.getFile(uri)?.isDeleted) {
+			// There is no such file. The editor shows what was in it.
+			this._commandService.executeCommand('_aiReview.reveal', uri, false);
+			return;
+		}
 		const options: ITextEditorOptions = { selection: { startLineNumber: line, startColumn: 1 }, pinned: true };
 		this._editorService.openEditor({ resource: uri, options }, this.group);
 	}
@@ -130,8 +163,39 @@ export abstract class ProjectViewPane<TView extends IProjectViewPart = IProjectV
 					this._needsUpdate = false;
 					this._update();
 				}
-				this._render();
+				this._keepCursor(() => this._render());
 			});
+		}
+	}
+
+	/**
+	 * The code of a class or function gets a new editor when its name changes, also while the user types that name.
+	 * What they type next has to arrive there. For a moment the symbol map can be without the code.
+	 */
+	private _keepCursor(render: () => void): void {
+		const { ownerDocument } = this._root;
+		const editors = () => [...this._views].flatMap(([, view]) => view.editors);
+		const focused = editors().find(editor => editor.hasWidgetFocus());
+		const model = focused?.getModel();
+		const selection = focused?.getSelection();
+		if (model && selection) {
+			this._lostCursor = { model, selection };
+		} else if (ownerDocument.activeElement !== this._root) {
+			this._lostCursor = undefined;
+		}
+		render();
+		const lost = this._lostCursor;
+		if (!lost || ownerDocument.activeElement !== this._root && ownerDocument.activeElement !== ownerDocument.body) {
+			return;
+		}
+		const line = lost.selection.positionLineNumber;
+		const editor = editors().find(editor => {
+			const shown = editor.getModel() === lost.model && !lost.model.isDisposed() ? shownRange(lost.model, editor.getHiddenAreas()) ?? lost.model.getFullModelRange() : undefined;
+			return !!shown && shown.startLineNumber <= line && line <= shown.endLineNumber;
+		});
+		if (editor) {
+			editor.setSelection(lost.selection);
+			editor.focus();
 		}
 	}
 

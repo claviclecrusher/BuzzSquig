@@ -39,6 +39,10 @@ export interface Step {
 	node?: string;
 	/** Of a command: the end of what it printed. */
 	output?: string;
+	/** Of a command: the files it changed, which wait for review. */
+	changes?: readonly { readonly uri: string; readonly path: string; readonly kind: 'changed' | 'created' | 'deleted' }[];
+	/** Of a command: what it did to files that do not wait for review. */
+	notes?: readonly string[];
 	/** What the user is asked to decide for a plan, and their answer. */
 	question?: Question;
 	answer?: string;

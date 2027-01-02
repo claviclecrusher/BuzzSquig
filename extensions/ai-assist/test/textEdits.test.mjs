@@ -45,6 +45,8 @@ test('text helpers', () => {
 		ownFence: cleanOutput('```py\nb\n```\n', '```py\r\na\r\n```'),
 		ownFenceInAnother: cleanOutput('```md\n```py\nb\n```\n```', '```py\na\n```'),
 		innerFence: cleanOutput('a\n```\nb\n```\nc'),
+		blankLines: cleanOutput('def f():\n    return 2\n', '\n\ndef f():\n    return 1  \n\n'),
+		onlyBlankLines: cleanOutput('x = 1\n', '\n  \n'),
 		numbered: numberedLines('a\nb\nc\nd', 2, 9),
 		numberedWithLimits: numberedLines('aaaaaa\nbb\ncc\ndd', 1, 4, 9, 4),
 	}, {
@@ -53,6 +55,8 @@ test('text helpers', () => {
 		ownFence: '```py\nb\n```',
 		ownFenceInAnother: '```py\nb\n```',
 		innerFence: 'a\n```\nb\n```\nc',
+		blankLines: '\n\ndef f():\n    return 2\n\n',
+		onlyBlankLines: 'x = 1',
 		numbered: { text: '2\tb\n3\tc\n4\td', lastLine: 4, cutLines: 0 },
 		numberedWithLimits: { text: '1\taaaa…\n2\tbb\n3\tcc', lastLine: 3, cutLines: 1 },
 	});
@@ -112,6 +116,7 @@ test('fitCompletion inserts only what is missing at the cursor', () => {
 		indented: fitCompletion('\tif (x) {\n\t\treturn;\n\t}', '', '', '', false),
 		repeatedNext: fitCompletion('a + b;\nreturn done;\nmore', 'x = ', '', '  return done;', false),
 		ownEnd: fitCompletion('t(() => {\n\t\ta();\n\t});\n});', '\t', '', '});', false),
+		repeatedBracket: fitCompletion('a();\n\t}\n\n\tb() {', '\t\t', '', '\t}', false),
 		repeatedIndent: fitCompletion('    a = 1\n    b = 2', '    ', '', '', false),
 		repeatedSuffix: fitCompletion('a, b)', 'add(', ')', '', false),
 		ownBracket: [fitCompletion('f(a)', 'add(', ')', '', false), fitCompletion('f(a))', 'add(', ')', '', false)],
@@ -124,6 +129,7 @@ test('fitCompletion inserts only what is missing at the cursor', () => {
 		indented: '\tif (x) {\n\t\treturn;\n\t}',
 		repeatedNext: 'a + b;',
 		ownEnd: 't(() => {\n\t\ta();\n\t});',
+		repeatedBracket: 'a();',
 		repeatedIndent: 'a = 1\n    b = 2',
 		repeatedSuffix: 'a, b',
 		ownBracket: ['f(a)', 'f(a)'],

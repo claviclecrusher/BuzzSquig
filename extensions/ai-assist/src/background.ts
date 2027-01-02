@@ -10,6 +10,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { environment, isWindows, powerShell, powerShellScript, shell } from './commands';
 import { RunNode } from './runLocation';
+import { moveOver } from './tempFiles';
 import { duration, lastLines } from './textEdits';
 
 // Commands that go on in the background, such as a training run or a dev server. They belong to the
@@ -144,7 +145,7 @@ class Entry {
 		const file = path.join(this.root, 'command.json');
 		this.writing = this.writing.catch(() => undefined).then(async () => {
 			await fs.promises.writeFile(`${file}.new`, JSON.stringify(this.stored));
-			await fs.promises.rename(`${file}.new`, file);
+			await moveOver(`${file}.new`, file);
 		});
 		return this.writing;
 	}

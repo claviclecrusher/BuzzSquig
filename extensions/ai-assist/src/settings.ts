@@ -203,8 +203,11 @@ export class Settings {
 		try {
 			models = (await this.listServerModels(baseUrl, await this.key('local'))).map(model => model.id);
 		} catch {
-			// No local server running: it offers no models. Those in use stay, or the chat would send the code to another provider.
-			const inUse = purposes.map(purpose => this.context.globalState.get<string>(rememberedName(purpose), ''));
+			// No local server running.
+		}
+		if (!models.length) {
+			// It offers no models. Those in use stay, or the chat would send the code to another provider.
+			const inUse = [...purposes.map(purpose => this.context.globalState.get<string>(rememberedName(purpose), '')), this.summaryModel];
 			models = [...new Set(inUse.filter(id => id.startsWith('local:')).map(id => id.slice('local:'.length)))];
 		}
 		this.localModels = { at: Date.now(), baseUrl, models };
@@ -294,6 +297,8 @@ export class Settings {
 	private preferred(purpose: Purpose, choices: readonly ModelChoice[]): ModelChoice {
 		const remembered = this.context.globalState.get<string>(rememberedName(purpose));
 		return choices.find(c => c.id === remembered)
+			// Another one of the same connection when that one is gone: another connection can cost money, and gets the code.
+			?? choices.find(c => remembered?.startsWith(`${c.provider}:`))
 			// A completion has to be there before the user has typed it, and there are many of them.
 			?? (purpose === 'completion' ? choices.find(c => /haiku/.test(c.model)) : undefined)
 			?? choices[0];

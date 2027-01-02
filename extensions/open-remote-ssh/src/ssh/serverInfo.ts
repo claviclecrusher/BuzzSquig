@@ -1,3 +1,4 @@
+import { bashCommand } from './bashCommand';
 import type { SSHClient } from './sshClient';
 import type { ConnectionTarget } from '../connectionError';
 import * as net from 'net';
@@ -19,7 +20,7 @@ export interface ServerInfo {
 
 // Each answer on a line of its own with a mark, because login files can print too. The driver of NVIDIA lists
 // its GPUs in /proc, which is faster than nvidia-smi, but not everywhere, such as in WSL.
-const COMMAND = `bash -c '
+const COMMAND = bashCommand(`
 say() { echo "nazar==$1==$2"; }
 say name "$(uname -n)"
 say connection "$SSH_CONNECTION"
@@ -29,7 +30,7 @@ while read -r key value _; do [ "$key" = MemTotal: ] && say memory "$value"; don
 gpus=$(sed -n "s/^Model:[[:space:]]*//p" /proc/driver/nvidia/gpus/*/information 2>/dev/null)
 [ -n "$gpus" ] || gpus=$(timeout 10 nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null) || gpus=
 [ -z "$gpus" ] || while read -r gpu; do say gpu "$gpu"; done <<<"$gpus"
-'`;
+`);
 
 /** Asks the server that `target` leads to about itself. */
 export async function readServerInfo(conn: Pick<SSHClient, 'exec'>, { hostname, port, user }: ConnectionTarget): Promise<ServerInfo> {

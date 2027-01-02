@@ -12,7 +12,7 @@
 	const vscode = acquireVsCodeApi();
 	const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 
-	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, project?: string, namedProjects?: string[], mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
+	/** @type {{history: any[], live?: any, queue: string[], references: any[], activeFile?: string, useActiveFile: boolean, models: {id: string, label: string}[], model?: string, missingKey?: string, onServer: boolean, runsOn?: string, project?: string, namedProjects?: string[], mode: string, busy: boolean, pending: {uri: string, path: string, isNew: boolean, isDeleted: boolean, linesAdded: number, linesRemoved: number}[], background: {id: number, command: string, folder: string, node?: string, state: string, exitCode?: number, elapsed: number}[], hasFolder: boolean, autoSummaries: boolean}} */
 	let state = { history: [], queue: [], references: [], useActiveFile: true, models: [], onServer: false, mode: 'edit', busy: false, pending: [], background: [], hasFolder: true, autoSummaries: false };
 	/** Size of the conversation in the last request. */
 	let tokens = 0;
@@ -140,6 +140,16 @@
 	/** What `literal` found, as it reads. @param {string} found */
 	const plain = found => /^\\[^([]$/.test(found) ? found[1] : found;
 
+	/** The path of a link, where a space or a Korean letter can be written as in an address. @param {string} path */
+	function decoded(path) {
+		try {
+			return decodeURIComponent(path);
+		} catch {
+			// A % that is part of the name.
+			return path;
+		}
+	}
+
 	/** @param {string} text @param {string[]} [literals] those that `text` has a number for */
 	function inline(text, literals = []) {
 		const out = document.createDocumentFragment();
@@ -159,7 +169,7 @@
 				// More than one ` at each end is for a ` in the code, with a space where it is next to them.
 				const body = found.replace(/^`+|`+$/g, '').replace(/^ (?=`)|(?<=`) $/g, '');
 				const code = el('code', {}, [body]);
-				const place = body.match(/^([\w./\\@-]+\.[\w]+)(?::(\d+)(?:-(\d+))?)?$/);
+				const place = body.match(/^([\p{L}\p{M}\p{N}_./\\@-]+\.\w+)(?::(\d+)(?:-(\d+))?)?$/u);
 				if (place) {
 					code.classList.add('link');
 					code.addEventListener('click', () => vscode.postMessage({ type: 'open', path: place[1], line: place[2] ? Number(place[2]) : undefined, endLine: place[3] ? Number(place[3]) : undefined }));
@@ -177,7 +187,7 @@
 				if (/^https?:\/\//.test(target)) {
 					out.append(el('a', { href: target, title: target }, [label]));
 				} else if (place) {
-					out.append(fileLink(place[1].replace(/%20/g, ' '), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
+					out.append(fileLink(decoded(place[1]), place[2] ? Number(place[2]) : undefined, place[3] ? Number(place[3]) : undefined, label));
 				} else {
 					out.append(label);
 				}
@@ -472,6 +482,22 @@
 				button('Always Run', 'always', 'Run exactly this command now, and from now on without asking, in this workspace'),
 				button('Skip', 'skip', 'Do not run it; the assistant goes on without it'),
 			]));
+		}
+		if (step.changes?.length || step.notes?.length) {
+			const list = el('div', { class: 'command-changes' });
+			if (step.changes?.length) {
+				list.append(el('div', { class: 'folder' }, [step.changes.length === 1 ? '1 file changed while it ran and waits for your review' : `${step.changes.length} files changed while it ran and wait for your review`]));
+			}
+			for (const change of step.changes ?? []) {
+				list.append(messageButton({ type: 'review', action: 'open', uri: change.uri }, { class: 'pending-file', title: `Go to the changes in ${change.path}` }, [
+					el('span', { class: 'name' }, [change.path]),
+					...(change.kind === 'changed' ? [] : [el('span', { class: change.kind === 'deleted' ? 'removed' : 'new' }, [change.kind === 'deleted' ? 'deleted' : 'new'])]),
+				]));
+			}
+			for (const note of step.notes ?? []) {
+				list.append(el('div', { class: 'reason' }, [note]));
+			}
+			node.append(list);
 		}
 		if (step.output?.trim()) {
 			const output = el('pre', { class: 'output' }, [step.output.trimEnd()]);
@@ -829,7 +855,7 @@
 			const open = messageButton(review('open'), { class: 'pending-file', title: `Go to the changes in ${file.path}` }, [
 				el('span', { class: 'name' }, [file.path.slice(slash + 1)]),
 				el('span', { class: 'folder' }, [slash > 0 ? file.path.slice(0, slash) : '']),
-				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : []),
+				...(file.isNew ? [el('span', { class: 'new' }, ['new'])] : file.isDeleted ? [el('span', { class: 'removed' }, ['deleted'])] : []),
 				...(file.linesAdded ? [el('span', { class: 'added' }, [`+${file.linesAdded}`])] : []),
 				...(file.linesRemoved ? [el('span', { class: 'removed' }, [`−${file.linesRemoved}`])] : []),
 			]);
