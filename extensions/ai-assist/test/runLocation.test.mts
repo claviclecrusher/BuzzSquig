@@ -75,3 +75,14 @@ test('stopping ends the command on the node, too', { skip: isOther }, async () =
 	}
 	assert.ok(fs.existsSync(mark));
 });
+
+test('a node that connects but does not start the command', { skip: isOther }, async () => {
+	const profile = path.join(root, '.bash_profile');
+	const before = fs.readFileSync(profile);
+	fs.writeFileSync(profile, 'sleep 11\n');
+	try {
+		assert.deepStrictEqual(await run('echo "ran$nazar_waiting"'), { output: '[node01 has not started the command after 10 seconds: its folder or its login files do not answer]\nran\n', code: 0 });
+	} finally {
+		fs.writeFileSync(profile, before);
+	}
+});
