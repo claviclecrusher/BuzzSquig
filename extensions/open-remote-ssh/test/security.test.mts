@@ -76,6 +76,59 @@ test('the variables of SendEnv arrive as they are', { skip: process.platform !==
 	assert.deepStrictEqual(execFileSync('bash', ['-c', `${start}\nprintf '%s\\n' ${names.map(name => `"$${name}"`).join(' ')}`], { encoding: 'utf8' }).split('\n').slice(1, -1), Object.values(sendEnvVars));
 });
 
+test('of the servers of earlier versions the last three stay, and those that can still run', { skip: process.platform !== 'linux' }, async () => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-old-'));
+	const data = path.join(home, 'my data');
+	const commitOf = (digit: string) => digit.repeat(40);
+	/** Makes the server of a version that was used `days` ago. */
+	const addServer = (name: string, days: number) => {
+		const folder = path.join(data, 'bin', name);
+		fs.mkdirSync(path.join(folder, 'bin'), { recursive: true });
+		fs.writeFileSync(path.join(folder, 'bin', 'fake-server'), '#!/bin/sh\necho "Extension host agent listening on 12345"\nsleep 5\n', { mode: 0o755 });
+		fs.writeFileSync(path.join(folder, 'product.json'), '{}');
+		const time = Date.now() / 1000 - days * 86400;
+		fs.utimesSync(folder, time, time);
+		return folder;
+	};
+	// The one that connects was installed first of all.
+	['1', '2', '3', '4', '5', '6', '7'].forEach((digit, index) => addServer(commitOf(digit), digit === '1' ? 90 : index));
+	addServer('my-own-server', 80);
+	addServer(`.${commitOf('8')}.old`, 80);
+	const state = (digit: string, host: string, days: number) => {
+		const file = path.join(data, `.${commitOf(digit)}.${host}.pid`);
+		fs.writeFileSync(file, '1');
+		fs.utimesSync(file, Date.now() / 1000 - days * 86400, Date.now() / 1000 - days * 86400);
+	};
+	state('4', os.hostname(), 3);
+	state('5', 'node-1', 3);
+	state('6', 'node-1', 60);
+	const running = spawn(path.join(data, 'bin', commitOf('7'), 'bin', 'fake-server'), { stdio: 'ignore' });
+	const script = generateBashInstallScript({
+		id: 'test', quality: 'stable', version: '1.0.0', commit: commitOf('1'), extensionIds: [], envVariables: [], sendEnvVars: {}, useSocketPath: false,
+		serverApplicationName: 'fake-server', serverDataFolderName: 'unused', serverDownloadUrlTemplate: 'https://localhost/none', customInstallPath: data,
+		serverValidation: 'strict', localServerDownload: 'off', serverPlatform: 'linux', serverArch: 'x64', scriptPreventExit: false,
+	});
+	try {
+		const output = execFileSync('bash', ['-c', script], { env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+		// They are removed in the background.
+		for (let attempt = 0; attempt < 50 && fs.readdirSync(path.join(data, 'bin')).some(name => name.endsWith('.old')); attempt++) {
+			await new Promise(resolve => setTimeout(resolve, 100));
+		}
+		assert.deepStrictEqual({
+			exitCode: /exitCode==(.*)==/.exec(output)?.[1],
+			servers: fs.readdirSync(path.join(data, 'bin')).sort(),
+			state: fs.readdirSync(data).filter(name => /^\.[2-9]/.test(name)).map(name => name[1]),
+		}, {
+			exitCode: '0',
+			servers: [...['1', '2', '3', '5', '7'].map(commitOf), 'my-own-server'],
+			state: ['5'],
+		});
+	} finally {
+		running.kill();
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+});
+
 test('a folder for the server can have a space in its name, and the server that runs there is found again', { skip: process.platform !== 'linux' }, async () => {
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-space-'));
 	const commit = 'd'.repeat(40);

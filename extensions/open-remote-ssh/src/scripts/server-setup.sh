@@ -453,6 +453,41 @@ if [[ -z $LISTENING_ON ]]; then
   fail_and_exit 1
 fi
 
+# Each update of the editor comes with another server of some 250 MB. Keeps the three that were used last, and those that still run.
+remove_old_servers() {
+  local processes commit dir recent=0
+  processes="$(list_processes)"
+  # Without this one in the list, it says nothing about the others either
+  [[ $processes == *"/bin/$DISTRO_COMMIT/"* ]] || return 0
+  # Connecting counts as using it
+  touch "$SERVER_DIR"
+
+  while IFS= read -r commit; do
+    # Only what this script made
+    [[ $commit =~ ^[0-9a-f]{40}$ && ! -L "$SERVER_DATA_DIR/bin/$commit" && -f "$SERVER_DATA_DIR/bin/$commit/product.json" ]] || continue
+    recent=$((recent + 1))
+    if [[ $recent -le 3 || $commit == "$DISTRO_COMMIT" || $processes == *"/bin/$commit/"* ]]; then
+      continue
+    fi
+    # It can run on another machine with the same home folder (NFS), such as a node of a cluster, whose processes are not seen here
+    if [[ -n "$(find "$SERVER_DATA_DIR" -maxdepth 1 -name ".$commit.*" ! -name ".$commit.$HOST_ID.*" -mtime -30 2>&1)" ]]; then
+      continue
+    fi
+    # First out of the way, so that a server is never there in part
+    if mv "$SERVER_DATA_DIR/bin/$commit" "$SERVER_DATA_DIR/bin/.$commit.old"; then
+      rm -f "$SERVER_DATA_DIR/.$commit".*
+    fi
+  done < <(ls -1t "$SERVER_DATA_DIR/bin")
+
+  # Also those that were not removed completely the last time
+  for dir in "$SERVER_DATA_DIR"/bin/.*.old; do
+    if [[ ${dir##*/} =~ ^\.[0-9a-f]{40}\.old$ && -d $dir && ! -L $dir ]]; then
+      (trap '' HUP; rm -rf "$dir") < /dev/null > /dev/null 2>&1 9>&- &
+    fi
+  done
+}
+remove_old_servers 2> /dev/null
+
 # Finish server setup
 print_install_results 0
 
