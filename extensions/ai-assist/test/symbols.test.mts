@@ -11,6 +11,7 @@ import { before, test } from 'node:test';
 const require = createRequire(import.meta.url);
 const { Parser, Language } = require('@vscode/tree-sitter-wasm');
 const { extract, forParser, languageOf } = require('../out/symbolExtract.js');
+const { withKept } = require('../out/symbolKept.js');
 const { SymbolModel } = require('../out/symbolModel.js');
 const { SymbolCalls } = require('../out/symbolCalls.js');
 const { listText, mapFiles, promptText, findText } = require('../out/symbolText.js');
@@ -635,5 +636,57 @@ test('C++: a method that a class only names is told from its code', async () => 
 	assert.deepStrictEqual([...model.files.values()].flat().map(({ id, isDeclaration, parent }) => `${id}${isDeclaration ? ' declared' : ''}${parent ? ` in ${parent}` : ''}`), [
 		'net.h#Net', 'net.h#Net.Net declared in net.h#Net', 'net.h#Net.~Net in net.h#Net', 'net.h#Net.get declared in net.h#Net', 'net.h#Net.one in net.h#Net',
 		'net.cpp#Net.Net in net.h#Net', 'net.cpp#Net.get in net.h#Net',
+	]);
+});
+
+test('A syntax error does not hide what is still in the file, but what was deleted is gone', async () => {
+	const source = `class MLP(nn.Module):
+    def __init__(self):
+        self.scale = 4
+
+    def forward(self, x):
+        return x * self.scale
+
+
+class Block(nn.Module):
+    @torch.no_grad()
+    def forward(self, x):
+        return self.mlp(x)
+
+    def crop(self):
+        pass
+
+
+def train():
+    pass
+`;
+	const before = (await parse({ 'model.py': source })).get('model.py');
+	const after = async (change: (text: string) => string) => {
+		const text = change(source);
+		const parser = new Parser();
+		parser.setLanguage(await Language.load(path.join(grammars, 'tree-sitter-python.wasm')));
+		const root = parser.parse(text).rootNode;
+		const model = new SymbolModel();
+		model.update(new Map([['model.py', withKept(extract(root, 'python', [], text), before, root, text)]]));
+		return [root.hasError, ...listText(model.files).split('\n').slice(1)];
+	};
+	const half = (text: string) => text.replace('x * self.scale', 'self.act(\n');
+	const kept = ' (as before a syntax error in the file)';
+	const start = [
+		true,
+		'- class **MLP** extends nn.Module :1-9',
+		'  - `__init__(self)` :2-3',
+		'  - `forward(self, x)` :5-9',
+		`- class **Block** extends nn.Module :10-16${kept}`,
+		`  - \`forward(self, x)\` :11-13${kept}`,
+	];
+	assert.deepStrictEqual([
+		await after(half),
+		await after(text => half(text).replace('    def crop(self):\n        pass\n', '')),
+		await after(text => half(text).replace('def crop', '# def crop')),
+	], [
+		[...start, `  - \`crop(self)\` :15-16${kept}`, '- `train()` :19-20'],
+		[...start, '- `train()` :17-18'],
+		[...start, '- `train()` :19-20'],
 	]);
 });

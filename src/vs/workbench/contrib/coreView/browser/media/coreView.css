@@ -393,6 +393,17 @@
 	min-width: 0;
 }
 
+.core-container-header .syntax-error,
+.core-container-header .syntax-error .codicon {
+	color: var(--vscode-errorForeground);
+	flex: none;
+}
+
+.core-container-header .syntax-error {
+	display: flex;
+	margin-left: 4px;
+}
+
 .core-container.is-file .core-container-header .name {
 	font-weight: normal;
 }

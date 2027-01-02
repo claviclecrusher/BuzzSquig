@@ -39,7 +39,7 @@ const progressDelay = 200;
 /** The parser takes memory; it goes when it has nothing to do for this long. */
 const idleTime = 60_000;
 /** Raise it when `RawFile` or what is found in a file changes. */
-const cacheVersion = 7;
+const cacheVersion = 8;
 const skipped = /(?:^|\/)(?:node_modules|\.git|\.hg|\.svn|\.venv|__pycache__|\.nazar)\//;
 
 const agentFolder = '.nazar';
@@ -267,7 +267,7 @@ export class SymbolMap implements vscode.Disposable {
 			// A deleted file is not in the map.
 			if (language && (this.uris.has(name) || text !== undefined)) {
 				known.set(name, uri);
-				before.set(name, text === undefined ? undefined : (await this.parser.parse({ language, text })).file);
+				before.set(name, text === undefined ? undefined : (await this.parser.parse({ language, text, before: this.model.rawFiles.get(name) })).file);
 			}
 		}
 		if (!before.size) {
@@ -353,7 +353,7 @@ export class SymbolMap implements vscode.Disposable {
 		this.apply(changes);
 	}
 
-	private async parse(uri: vscode.Uri, language: Language, options: Pick<ParseRequest, 'known' | 'withCodes'>): Promise<ParseAnswer> {
+	private async parse(uri: vscode.Uri, language: Language, options: Pick<ParseRequest, 'known' | 'withCodes' | 'before'>): Promise<ParseAnswer> {
 		const answer = await this.parser.parse(uri.scheme === 'file'
 			? { ...options, language, path: uri.fsPath }
 			: { ...options, language, text: new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)) });
@@ -366,7 +366,7 @@ export class SymbolMap implements vscode.Disposable {
 	private async read(uri: vscode.Uri, name: string, known: CachedFile | undefined): Promise<RawFile | undefined> {
 		const language = languageOf(uri.path)!;
 		try {
-			const answer = await this.parse(uri, language, { known: known?.version });
+			const answer = await this.parse(uri, language, { known: known?.version, before: known?.file ?? this.model.rawFiles.get(name) });
 			const file = answer.unchanged ? known!.file : answer.file!;
 			if (uri.scheme === 'file') {
 				this.versions.set(name, { version: answer.unchanged ? known!.version : answer.version!, file });

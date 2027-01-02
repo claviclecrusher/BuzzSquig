@@ -373,7 +373,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 		const notes = this._regions?.notes ?? [];
 		this._updateGraph(regions, notes);
 		const { _graph: graph } = this;
-		const changes = this._changes?.structure.get().changes ?? new Map<string, StructureChange>();
+		const { changes = new Map<string, StructureChange>(), files: symbols } = this._changes?.structure.get() ?? {};
 		const edited = this._changes?.edited.get() ?? new Set<string>();
 
 		const structure = this._structure;
@@ -412,6 +412,7 @@ export class CoreViewPane extends ProjectViewPane<BlockView> {
 					isOpen: this._open.has(id),
 					isRelated: related.has(id),
 					change: container.kind === 'file' ? changes.get(container.uri) : undefined,
+					kept: container.kind === 'file' ? symbols?.get(container.uri)?.filter(({ isKept }) => isKept).length ?? 0 : 0,
 					added: changesOf.get(id)?.added ?? 0,
 					removed: changesOf.get(id)?.removed ?? 0,
 					important: inside.filter(region => region.marks.length).length,
