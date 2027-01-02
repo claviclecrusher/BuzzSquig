@@ -626,3 +626,14 @@ func other() { server := find(); server.Start() }
 		'main.go#main > main.go#step',
 	]);
 });
+
+test('C++: a method that a class only names is told from its code', async () => {
+	const model = await mapOf({
+		'net.h': 'class Net {\npublic:\n\tNet(int size);\n\tvirtual ~Net() = default;\n\ttemplate <typename T> T get(T a) const;\n\tint one() { return 1; }\n\tint size;\n};\nint free(int a);\n',
+		'net.cpp': '#include "net.h"\nNet::Net(int s) : size(s) {}\ntemplate <typename T> T Net::get(T b) const { return b; }\n',
+	});
+	assert.deepStrictEqual([...model.files.values()].flat().map(({ id, isDeclaration, parent }) => `${id}${isDeclaration ? ' declared' : ''}${parent ? ` in ${parent}` : ''}`), [
+		'net.h#Net', 'net.h#Net.Net declared in net.h#Net', 'net.h#Net.~Net in net.h#Net', 'net.h#Net.get declared in net.h#Net', 'net.h#Net.one in net.h#Net',
+		'net.cpp#Net.Net in net.h#Net', 'net.cpp#Net.get in net.h#Net',
+	]);
+});

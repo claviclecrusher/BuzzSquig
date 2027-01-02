@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { agentLoop, friendly, isCancellation, ToolInput, ToolOutcome } from './model';
+import { isInFolder } from './projectPaths';
 import { Projects, Scope } from './projects';
 import { ruleCheckMessage, ruleCheckPrompt } from './prompts';
 import { ReadFiles, withoutChat } from './readFiles';
@@ -181,7 +182,7 @@ export class RuleChecker implements vscode.Disposable {
 					return { ok: false, text: document };
 				}
 				const { uri } = document;
-				if (vscode.workspace.getWorkspaceFolder(uri)?.uri.toString() !== folder) {
+				if (!isInFolder(uri.toString(), folder)) {
 					return { ok: false, text: `${path} is not in the project of this rule.` };
 				}
 				lines.push({ uri, startLine, endLine });

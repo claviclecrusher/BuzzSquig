@@ -30,7 +30,7 @@ import { IAiReviewService } from '../../aiReview/common/aiReview.js';
 import { ctxInCoreView, ICoreMarksService } from '../common/coreView.js';
 import { firstHiddenChange, shownRange, shownSelections } from '../common/shownCode.js';
 import { IContainer } from '../common/structure.js';
-import { fileName, ICoreNode, ISymbolEntry, StructureChange } from '../common/symbolMap.js';
+import { fileName, ICoreMember, ICoreNode, StructureChange } from '../common/symbolMap.js';
 import { ICoreNote, ICoreRegion } from './coreRegions.js';
 import { CoreViewCodeEditor } from './coreViewCodeEditor.js';
 
@@ -97,9 +97,13 @@ export interface IBlockHost extends IRegionHost {
 /** The functions of a file have no header: the block of the file around them has one. */
 const headHeight = ({ node }: IBlock) => node.kind === 'class' ? headerHeight + (node.otherBases.length ? subtitleHeight : 0) : padding;
 
-function membersOf(block: IBlock): readonly ISymbolEntry[] {
-	const { node, changes, edited, showsAllMembers } = block;
-	return showsAllMembers ? node.members : node.members.filter(({ id }, index) => index < maxMembers || !node.change && (changes.has(id) || edited.has(id)));
+function isEdited({ edited }: IBlock, { id, declaration }: Pick<ICoreMember, 'id' | 'declaration'>): boolean {
+	return edited.has(id) || !!declaration && edited.has(declaration);
+}
+
+function membersOf(block: IBlock): readonly ICoreMember[] {
+	const { node, changes, showsAllMembers } = block;
+	return showsAllMembers ? node.members : node.members.filter((member, index) => index < maxMembers || !node.change && (changes.has(member.id) || isEdited(block, member)));
 }
 
 /** Whether there is a row to show more or fewer. */
@@ -182,7 +186,7 @@ export class BlockView extends Disposable {
 			return;
 		}
 		const { node } = block;
-		const uri = URI.parse(node.file);
+		const classUri = URI.parse(node.file);
 		this._content.clear();
 		this._selectable.length = 0;
 		reset(this._top);
@@ -190,7 +194,7 @@ export class BlockView extends Disposable {
 		this.domNode.classList.toggle('is-file', node.kind === 'file');
 		this.domNode.classList.toggle('has-code', !!block.regions.length);
 		setChange(this.domNode, node.change ?? (block.edited.has(node.id) ? 'edited' : undefined));
-		const openCode = (line: number, change: StructureChange | undefined) => change === 'removed' ? this._host.openRemoved(uri, line) : this._host.openCode(uri, line);
+		const openCode = (line: number, change: StructureChange | undefined, uri = classUri) => change === 'removed' ? this._host.openRemoved(uri, line) : this._host.openCode(uri, line);
 
 		if (node.kind === 'class') {
 			const header = append(this._top, $('.core-block-header'));
@@ -203,12 +207,13 @@ export class BlockView extends Disposable {
 
 		for (const member of membersOf(block)) {
 			const row = append(this._top, $('.core-block-row'));
+			const uri = member.file === undefined ? classUri : URI.parse(member.file);
 			const change = node.change ?? block.changes.get(member.id);
-			setChange(row, node.change ? undefined : change ?? (block.edited.has(member.id) ? 'edited' : undefined));
+			setChange(row, node.change ? undefined : change ?? (isEdited(block, member) ? 'edited' : undefined));
 			const name = member.name.slice(member.name.lastIndexOf('.') + 1);
 			const label = name || localize('outerCode', "Code outside of functions");
-			this._selectButton(row, name ? 'member' : 'member.outer', label, row, withChange(localize('selectMember', "Show what {0} calls and what calls it", label), change), member.id, () => openCode(member.startLine, change));
-			this._openButton(row, label, () => openCode(member.startLine, change));
+			this._selectButton(row, name ? 'member' : 'member.outer', label, row, withChange(localize('selectMember', "Show what {0} calls and what calls it", label), change), member.id, () => openCode(member.startLine, change, uri));
+			this._openButton(row, label, () => openCode(member.startLine, change, uri));
 			if (name && change !== 'removed') {
 				const mark = this._button(row, 'mark', '', localize('markMember', "Mark {0} as important code", member.name), () => this._marksService.add(uri, member.startLine, member.endLine));
 				mark.append(renderIcon(Codicon.starEmpty));
@@ -420,7 +425,7 @@ export function addButton(parent: HTMLElement, kind: string, label: string, tip:
 
 function isSameBlock(a: IBlock, b: IBlock): boolean {
 	return a.node === b.node && a.showsAllMembers === b.showsAllMembers
-		&& [a.node, ...a.node.members].every(({ id }) => a.edited.has(id) === b.edited.has(id))
+		&& [a.node, ...a.node.members].every(member => isEdited(a, member) === isEdited(b, member))
 		&& a.notes.length === b.notes.length && a.notes.every((note, index) => note === b.notes[index])
 		&& a.regions.length === b.regions.length && a.regions.every((region, index) => region === b.regions[index]);
 }

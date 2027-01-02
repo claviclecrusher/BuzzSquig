@@ -11,6 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
+import { EditSources, TextModelEditSource } from '../../../../../editor/common/textModelEditSource.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { createFileSystemProviderError, FileChangeType, FileSystemProviderErrorCode, FileType, IFileChange, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
@@ -107,7 +108,7 @@ suite('CoreMarksService', () => {
 		};
 	}
 
-	const edit = (model: ITextModel, range: Range, text: string) => model.pushEditOperations(null, [{ range, text }], () => null);
+	const edit = (model: ITextModel, range: Range, text: string, source?: TextModelEditSource) => model.pushEditOperations(null, [{ range, text }], () => null, undefined, source);
 
 	test('does not replace marks that could not be read', async () => {
 		const { files, service, saved } = await setup([two, other], true);
@@ -258,5 +259,45 @@ suite('CoreMarksService', () => {
 		edit(model, new Range(6, 1, 6, 1), 'y = 1');
 		assert.deepStrictEqual(shown(), ['a.py 6-6']);
 		await close();
+	});
+
+	test('a mark grows with what the user types at its ends, and not with what others add there', async () => {
+		const { open, shown, close } = await setup([two]);
+		const model = await open();
+		const states: string[] = [];
+		const type = (range: Range, text: string) => edit(model, range, text, EditSources.cursor({ kind: 'type' }));
+		const steps: [string, () => unknown][] = [
+			['added below', () => edit(model, new Range(7, 13, 7, 13), '\n    print(2)')],
+			['added above', () => edit(model, new Range(6, 1, 6, 1), '@cached\n')],
+			['typed below', () => type(new Range(8, 13, 8, 13), '\n')],
+			['typed there', () => type(new Range(9, 1, 9, 1), '    x = 1')],
+			['typed above', () => type(new Range(7, 1, 7, 1), '# two\n')],
+			['undone', async () => { await model.undo(); }],
+			['undone again', async () => { await model.undo(); await model.undo(); }],
+			['redone', async () => { await model.redo(); await model.redo(); await model.redo(); }],
+			['the last line replaced', () => edit(model, new Range(10, 5, 10, 10), 'y = 1\n    return y')],
+			['the last line kept in more', () => edit(model, new Range(11, 5, 11, 13), 'y += 1\n    return y\n    print(y)')],
+			['taken back', async () => { await model.undo(); }],
+		];
+		for (const [name, step] of steps) {
+			model.pushStackElement();
+			await step();
+			model.pushStackElement();
+			states.push(`${name}: ${shown()}`);
+		}
+		await close();
+		assert.deepStrictEqual(states, [
+			'added below: a.py 6-7',
+			'added above: a.py 7-8',
+			'typed below: a.py 7-9',
+			'typed there: a.py 7-9',
+			'typed above: a.py 7-10',
+			'undone: a.py 7-9',
+			'undone again: a.py 7-8',
+			'redone: a.py 7-10',
+			'the last line replaced: a.py 7-11',
+			'the last line kept in more: a.py 7-12',
+			'taken back: a.py 7-11',
+		]);
 	});
 });

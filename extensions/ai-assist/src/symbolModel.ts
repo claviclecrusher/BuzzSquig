@@ -26,6 +26,8 @@ export interface MapSymbol {
 	readonly startLine: number;
 	readonly endLine: number;
 	readonly signature?: string;
+	/** C++: a method that the class only names. Its code is elsewhere. */
+	readonly isDeclaration?: true;
 	/** The id of the class around it. */
 	readonly parent?: string;
 	readonly bases?: readonly Relation[];
@@ -416,7 +418,7 @@ export class SymbolModel {
 			return { name, ...(target ? { target } : {}) };
 		};
 		return file.symbols.map((symbol, index): MapSymbol => {
-			const { name, kind, startLine, endLine, signature } = symbol;
+			const { name, kind, startLine, endLine, signature, isDeclaration } = symbol;
 			const bases = [...(symbol.bases ?? []), ...(path.endsWith('.rs') && kind === 'class' ? this.traitsOf(name, path) : [])]
 				.map(base => relation(base, ids[index]));
 			const has = (symbol.has ?? []).map(({ attribute, name, isInside }) => ({ attribute, ...relation(name), ...(isInside ? { isInside } : {}) }))
@@ -427,6 +429,7 @@ export class SymbolModel {
 			return {
 				id: ids[index], name, kind, startLine, endLine,
 				...(signature ? { signature } : {}),
+				...(isDeclaration ? { isDeclaration } : {}),
 				...(parent ? { parent } : {}),
 				...(bases.length ? { bases } : {}),
 				...(has.length ? { has } : {}),

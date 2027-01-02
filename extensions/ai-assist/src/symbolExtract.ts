@@ -34,6 +34,8 @@ export interface RawSymbol {
 	readonly endLine: number;
 	/** What follows the name of a function: parameters and the type of the result. */
 	readonly signature?: string;
+	/** C++: a method that the class only names. Its code is elsewhere. */
+	readonly isDeclaration?: true;
 	/** The classes it extends or implements, as written. */
 	readonly bases?: readonly string[];
 	/** The classes its fields hold, as written. */
@@ -113,6 +115,7 @@ class Collector {
 			startLine: range.startPosition.row + 1,
 			endLine: range.endPosition.row + 1,
 			...(more.signature ? { signature: more.signature } : {}),
+			...(more.isDeclaration ? { isDeclaration: true } : {}),
 			...(more.bases?.length ? { bases: [...new Set(more.bases)] } : {}),
 			...(more.has?.length ? { has: [...new Map(more.has.map(entry => [`${entry.attribute} ${entry.name}`, entry])).values()] } : {}),
 		});
@@ -407,7 +410,7 @@ function cppBlock(block: SyntaxNode | null, scope: string, inClass: boolean, out
 			if (declarator && name) {
 				// After an unknown macro the type can be taken for a part of the name: `float f`.
 				const own = cppName(name).replace(/^(?!operator\b)\w+\s+(?=\w+$)/, '');
-				out.add(inClass || (name.type === 'qualified_identifier' && own.includes('.')) ? 'method' : 'function', inside(scope, own), child, { signature: signature(node, name) });
+				out.add(inClass || (name.type === 'qualified_identifier' && own.includes('.')) ? 'method' : 'function', inside(scope, own), child, { signature: signature(node, name), ...(node.type !== 'function_definition' ? { isDeclaration: true } : {}) });
 			}
 			cppClass(node.childForFieldName('type'), child, scope, out);
 		} else if (node.type === 'declaration' || node.type === 'type_definition' || node.type === 'field_declaration') {

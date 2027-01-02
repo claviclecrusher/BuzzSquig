@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { posix } from 'path';
 import * as vscode from 'vscode';
 import { hasLink } from './protectedFiles';
 import { exists } from './tempFiles';
@@ -65,6 +66,13 @@ export interface RulesFolder {
 	readonly isOwnOnly?: boolean;
 }
 
+/** Where the rules for the project `current` are, or for everything. It has its own; those of the opened folder are about everything in it, except what other tools read there. */
+export function rulesFolders(current: vscode.Uri | undefined): RulesFolder[] {
+	const folders = vscode.workspace.workspaceFolders ?? [];
+	const around = current && vscode.workspace.getWorkspaceFolder(current);
+	return !current || !around ? [...folders] : around.uri.path === current.path ? [around] : [{ uri: current }, { uri: around.uri, isOwnOnly: true }];
+}
+
 /** The project rules of `folders` and the global rules, or undefined when there are none. `display` names a file. */
 export async function readRules(folders: readonly RulesFolder[], globalRules: string, display: (uri: vscode.Uri) => string): Promise<Rules | undefined> {
 	const found = new Map<string /* text */, string /* path */>();
@@ -97,14 +105,23 @@ export async function readRules(folders: readonly RulesFolder[], globalRules: st
 	};
 }
 
-/** Opens the rules file of the project, and makes it first when there is none. */
-export async function openProjectRules(): Promise<void> {
-	const folders = vscode.workspace.workspaceFolders ?? [];
+async function pickFolder(folders: readonly RulesFolder[]): Promise<RulesFolder | undefined> {
+	const items = folders.map(async folder => ({
+		label: vscode.workspace.workspaceFolders?.find(({ uri }) => uri.toString() === folder.uri.toString())?.name ?? posix.basename(folder.uri.path),
+		description: await exists(vscode.Uri.joinPath(folder.uri, ownFile)) ? ownFile : vscode.l10n.t("No rules yet"),
+		folder,
+	}));
+	return (await vscode.window.showQuickPick(Promise.all(items), { placeHolder: vscode.l10n.t("The project whose rules you want to edit") }))?.folder;
+}
+
+/** Opens the rules file of the project `current`, and makes it first when there is none. With more than one that holds, the user chooses. */
+export async function openProjectRules(current: vscode.Uri | undefined): Promise<void> {
+	const folders = rulesFolders(current);
 	if (!folders.length) {
 		vscode.window.showInformationMessage(vscode.l10n.t("Open a folder first. Project rules are saved in it."));
 		return;
 	}
-	const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({ placeHolder: vscode.l10n.t("The project whose rules you want to edit") });
+	const folder = folders.length === 1 ? folders[0] : await pickFolder(folders);
 	if (!folder) {
 		return;
 	}
