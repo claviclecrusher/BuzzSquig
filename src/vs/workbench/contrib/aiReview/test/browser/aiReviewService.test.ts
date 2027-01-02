@@ -9,6 +9,7 @@ import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { derived, waitForState } from '../../../../../base/common/observable.js';
+import { isWindows } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -639,7 +640,10 @@ suite('AiReviewService', () => {
 		const read = async (file: URI) => await fileService.exists(file) ? (await fileService.readFile(file)).value.toString() : undefined;
 		const all = [changed, pending, created, deleted, empty, back];
 		const summary = (service: AiReviewService) => service.summary().map(({ uri, isNew, isDeleted, hunks, linesAdded, linesRemoved }) => [uri.path, isNew ? 'new' : isDeleted ? 'deleted' : 'changed', hunks, `+${linesAdded}`, `-${linesRemoved}`].join(' ')).sort();
-		await Promise.all([changed, pending, deleted, back].map(file => write(file, text)));
+		// The line breaks that are not those of the system.
+		const deletedText = text.replaceAll('\n', isWindows ? '\n' : '\r\n');
+		await Promise.all([changed, pending, back].map(file => write(file, text)));
+		await write(deleted, deletedText);
 		await write(empty, '');
 
 		const waiting = await inWindow(async service => {
@@ -675,7 +679,7 @@ suite('AiReviewService', () => {
 			},
 			next: {
 				restored: waiting.summary,
-				rejected: [text, text, undefined, text, '', text],
+				rejected: [text, text, undefined, deletedText, '', text],
 				again: ['/deleted.txt deleted 1 +0 -5'],
 				isThere: undefined,
 				accepted: [[], undefined],

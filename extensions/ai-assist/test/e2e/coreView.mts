@@ -910,7 +910,13 @@ const steps: Record<string, () => Promise<void>> = {
 	},
 	async 'what a command does waits in all views'() {
 		write('utils/__init__.py', '');
-		write('change.py', `import os
+		// Python is not on every server, and the shell of Windows is another one.
+		const isShell = isRemote || process.platform !== 'win32';
+		write(isShell ? 'change.sh' : 'change.py', isShell ? `sed -i 's/return 0/return 1/' data.py
+sed -i 's/return model/return None/' train.py
+rm utils/text/clean.py utils/__init__.py
+printf 'class Sampler:\\n    def draw(self):\\n        return 1\\n' > sampler.py
+` : `import os
 for name, old, new in [('data.py', 'return 0', 'return 1'), ('train.py', 'return model', 'return None')]:
     text = open(name).read()
     open(name, 'w').write(text.replace(old, new))
@@ -921,7 +927,7 @@ open('sampler.py', 'w').write('class Sampler:\\n    def draw(self):\\n        re
 		await goTo('editor');
 		const chat = await chatOf(page);
 		await chat.locator('.select.mode select').selectOption('auto');
-		scripts['Run the change'] = [[{ tool: 'run_command', input: { command: `${process.platform === 'win32' ? 'python' : 'python3'} change.py` } }], [{ text: 'Ran.' }]];
+		scripts['Run the change'] = [[{ tool: 'run_command', input: { command: isShell ? 'sh change.sh' : 'python change.py' } }], [{ text: 'Ran.' }]];
 		await send('Run the change');
 		const listed = async () => (await chat.locator('.command-changes .pending-file').allInnerTexts()).map(text => text.replace(/\s+/g, ' ').trim()).sort();
 		await editor.until('the files below the command', async () => (await listed()).length === 5, 2 * soon);

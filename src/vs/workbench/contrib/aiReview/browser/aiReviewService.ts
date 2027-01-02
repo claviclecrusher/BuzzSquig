@@ -711,6 +711,8 @@ export class AiReviewService extends Disposable implements IAiReviewService, ITe
 		const language = this._languageService.createByFilepathOrFirstLine(uri, text.split('\n', 1)[0]);
 		const original = this._modelService.createModel(text, language, this._newTextUri(uri));
 		const modified = this._modelService.createModel('', language, this._newTextUri(uri));
+		// An empty text has the line breaks of the system, and the original takes over those: the file would come back with other ones.
+		modified.setEOL(original.getEndOfLineSequence());
 		const file = this._instantiationService.createInstance(AiReviewFile, original, modified, false, by, uri);
 		if (reasons) {
 			file.setReasons(reasons);
